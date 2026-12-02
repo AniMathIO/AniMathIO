@@ -36,7 +36,7 @@ fn edits_fit_aliases_and_refuses_unrequested_overwrites() {
     animathio_format::save_amio(
         &input,
         &project,
-        &BTreeMap::from([(id, b"encoded asset".to_vec())]),
+        &BTreeMap::from([(id, animathio_core::AssetBytes::from(&b"encoded asset"[..]))]),
     )
     .unwrap();
     let original = std::fs::read(&input).unwrap();

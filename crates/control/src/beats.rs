@@ -3,9 +3,10 @@
 
 use crate::{ControlError, SourceLimits, autocut::resolve_selection};
 use animathio_audio::{BeatParams, detect_beats, downbeat_indices};
+use animathio_core::AssetMap;
 use animathio_core::{
-    AssetId, Clip, ClipId, Command, FrameRate, Marker, MarkerColor, Project, Rounding,
-    TICKS_PER_SECOND, Time, TimeRange, TrackId,
+    Clip, ClipId, Command, FrameRate, Marker, MarkerColor, Project, Rounding, TICKS_PER_SECOND,
+    Time, TimeRange, TrackId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,7 +80,7 @@ pub struct BeatDetection {
 /// worker thread in a GUI. Deterministic: the same project and assets give the same beats.
 pub fn analyze_beats(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &BeatDetectParams,
 ) -> Result<BeatDetection, ControlError> {
     if params.beats_per_bar == 0 || params.beats_per_bar > 32 {

@@ -4,8 +4,8 @@
 //! the editor's UI loop and holds no GPUI types so it stays unit-testable.
 use crate::export_worker::ExportTask;
 use animathio_control::ExportParams;
-use animathio_core::{AssetId, Project};
-use std::collections::BTreeMap;
+use animathio_core::AssetMap;
+use animathio_core::Project;
 use std::path::PathBuf;
 use std::sync::{Arc, atomic::Ordering};
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 /// Everything an export needs, frozen at enqueue time.
 pub(crate) struct JobSpec {
     pub(crate) project: Project,
-    pub(crate) assets: Arc<BTreeMap<AssetId, Vec<u8>>>,
+    pub(crate) assets: Arc<AssetMap>,
     pub(crate) params: ExportParams,
     /// Short label such as `1080p, 00:00:00:00 to 00:00:05:00`.
     pub(crate) summary: String,

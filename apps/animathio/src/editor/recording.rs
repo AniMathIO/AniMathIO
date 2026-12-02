@@ -450,7 +450,7 @@ impl Editor {
             if let Some(source) = &source {
                 let _ = self.pool.insert(id.clone(), source);
             }
-            Arc::make_mut(&mut self.assets).insert(id.clone(), wav);
+            Arc::make_mut(&mut self.assets).insert(id.clone(), wav.into());
         }
         // The take is the user's work: when it cannot be placed on the timeline, keep it as
         // a library-only asset instead of dropping the audio.

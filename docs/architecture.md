@@ -371,8 +371,11 @@ flowchart LR
 ```
 
 - **Load.** `format::read_amio`/`read_json` produce a `Bundle` (validated `Project`
-  plus content-addressed asset bytes keyed by BLAKE3). The CLI moves asset bytes
-  into `RenderCtx::ResourcePool`; the editor additionally feeds `audio::AudioPool`.
+  plus content-addressed asset bytes keyed by BLAKE3). Encoded bytes are a
+  `core::AssetMap` of shared `core::AssetBytes` (`Arc<[u8]>`): `read_amio` reads each
+  entry straight into its `Arc`, and the project, the editor, `RenderCtx::from_assets`
+  (preview and render), `export::Exporter::new` and the control server clone the `Arc`s,
+  never the bytes. The editor additionally feeds `audio::AudioPool`.
 - **Edit.** Every mutation is a `Command::apply`. `Project` stays plain data;
   nothing evaluated is cached inside it.
 - **Evaluate.** `core::evaluate(&Project, Time)` selects the active clips

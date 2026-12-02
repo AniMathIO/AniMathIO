@@ -1,5 +1,6 @@
 //! `duck` reviews without touching the input, applies atomically and is undoable over MCP.
 #![allow(clippy::cast_possible_truncation)]
+use animathio_core::AssetMap;
 use animathio_core::{
     Asset, AssetId, Clip, ClipId, ClipKind, Command, Project, TICKS_PER_SECOND, Time, TimeRange,
     Track, TrackId,
@@ -33,7 +34,7 @@ fn wav(parts: &[(i16, usize)]) -> Vec<u8> {
     wav
 }
 
-fn source() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+fn source() -> (Project, AssetMap) {
     let voice = wav(&[(16_000, 1000), (0, 1000), (16_000, 1000)]);
     let music = wav(&[(8_000, 3000)]);
     let (vid, mid) = (AssetId::of(&voice), AssetId::of(&music));
@@ -60,7 +61,10 @@ fn source() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
         });
     }
     Command::Batch { commands }.apply(&mut project).unwrap();
-    (project, BTreeMap::from([(vid, voice), (mid, music)]))
+    (
+        project,
+        AssetMap::from([(vid, voice.into()), (mid, music.into())]),
+    )
 }
 
 fn gain_keys(project: &Project) -> usize {

@@ -1,5 +1,6 @@
 //! Portable project templates, separate from the versioned project schema.
 use crate::{ControlError, TitleAddParams, title_preset_command};
+use animathio_core::AssetMap;
 use animathio_core::{
     AssetId, ClipId, ClipKind, Command, FrameRate, Project, TICKS_PER_SECOND, Time, TimeRange,
 };
@@ -72,7 +73,7 @@ pub struct ProjectTemplate {
     /// Resource-free project model.
     pub project: Project,
     /// Content-addressed media bytes.
-    pub assets: BTreeMap<AssetId, Vec<u8>>,
+    pub assets: AssetMap,
     /// Template metadata.
     pub manifest: TemplateManifest,
 }
@@ -407,7 +408,7 @@ pub struct TemplateFill {
     /// One `Command::Batch` applying every replacement.
     pub command: Command,
     /// Bytes for newly referenced assets, for the runtime asset pool.
-    pub assets: BTreeMap<AssetId, Vec<u8>>,
+    pub assets: AssetMap,
 }
 
 impl ProjectTemplate {
@@ -444,7 +445,7 @@ impl ProjectTemplate {
             let (asset, bytes, command) = draft.fill_media(*id, &item.path, item.cover)?;
             command.apply(&mut draft.project)?;
             commands.push(command);
-            assets.insert(asset, bytes);
+            assets.insert(asset, bytes.into());
         }
         if !text.is_empty() {
             commands.push(self.fill_text(text)?);

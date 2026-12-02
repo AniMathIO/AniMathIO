@@ -1,5 +1,6 @@
 //! Bounded, asynchronous low-resolution timeline thumbnail cache.
 use super::*;
+use animathio_core::AssetMap;
 use animathio_media::{FilmCraftBackend, MediaBackend, VideoDecoder};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
@@ -100,7 +101,7 @@ type ResultImage = (Key, Option<Thumbnail>);
 struct Request {
     key: Key,
     image: bool,
-    assets: Arc<BTreeMap<AssetId, Vec<u8>>>,
+    assets: Arc<AssetMap>,
 }
 
 pub(super) struct Thumbnails {
@@ -168,7 +169,7 @@ impl Thumbnails {
         time: Time,
         height: u32,
         image: bool,
-        assets: &Arc<BTreeMap<AssetId, Vec<u8>>>,
+        assets: &Arc<AssetMap>,
     ) -> Option<Thumbnail> {
         let key = (asset.clone(), if image { Time(0) } else { time }, height);
         if let Some(found) = self.images.get(&key) {
@@ -205,9 +206,7 @@ fn decode(request: &Request, caches: &mut WorkerCaches) -> Option<Thumbnail> {
         if caches.decoders.get(asset).is_none() {
             // One shared copy of the encoded asset, reused if the decoder is reopened.
             if caches.bytes.get(asset).is_none() {
-                caches
-                    .bytes
-                    .insert(asset.clone(), Arc::from(bytes.as_slice()));
+                caches.bytes.insert(asset.clone(), bytes.clone());
             }
             let shared = Arc::clone(caches.bytes.get(asset)?);
             let decoder = FilmCraftBackend.open_video_bytes("timeline", shared).ok()?;
@@ -252,7 +251,7 @@ mod tests {
         let request = Request {
             key: (asset.clone(), Time(0), 24),
             image: true,
-            assets: Arc::new(BTreeMap::from([(asset, bytes)])),
+            assets: Arc::new(BTreeMap::from([(asset, bytes.into())])),
         };
         let tile = decode(&request, &mut WorkerCaches::new()).unwrap();
         assert_eq!(tile.source_size, (640, 480));
@@ -281,7 +280,7 @@ mod tests {
         let request = |time: i64| Request {
             key: (video.clone(), Time(time), 24),
             image: false,
-            assets: Arc::new(BTreeMap::from([(video.clone(), bytes.clone())])),
+            assets: Arc::new(BTreeMap::from([(video.clone(), bytes.clone().into())])),
         };
         let mut caches = WorkerCaches::new();
         assert!(decode(&request(0), &mut caches).is_some());
@@ -340,13 +339,13 @@ mod tests {
     fn image_tiles_repeat_and_video_samples_decode_on_worker() {
         let bytes = include_bytes!("../../../../crates/media/tests/fixtures/sample.mp4").to_vec();
         let video = AssetId::of(&bytes);
-        let mut assets = BTreeMap::from([(video.clone(), bytes)]);
+        let mut assets = BTreeMap::from([(video.clone(), animathio_core::AssetBytes::from(bytes))]);
         let mut png = std::io::Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(48, 24, image::Rgba([200, 100, 40, 255]))
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
         let still = AssetId::of(png.get_ref());
-        assets.insert(still.clone(), png.into_inner());
+        assets.insert(still.clone(), png.into_inner().into());
         let assets = Arc::new(assets);
         let mut cache = Thumbnails::default();
         assert!(cache.get(&still, Time(0), 24, true, &assets).is_none());

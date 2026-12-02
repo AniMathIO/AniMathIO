@@ -10,10 +10,12 @@
 )]
 
 use super::*;
+use animathio_core::AssetMap;
 use animathio_core::{Asset, Clip, ClipId, Command, Track, TrackId};
+use std::collections::BTreeMap;
 use std::process::Command as Process;
 
-fn project() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+fn project() -> (Project, AssetMap) {
     let bytes = include_bytes!("../../media/tests/fixtures/sample.mp4").to_vec();
     let id = AssetId::of(&bytes);
     let mut project = Project::default();
@@ -63,7 +65,7 @@ fn project() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
         .apply(&mut project)
         .unwrap();
     }
-    (project, BTreeMap::from([(id, bytes)]))
+    (project, BTreeMap::from([(id, bytes.into())]))
 }
 
 #[test]
@@ -137,6 +139,21 @@ fn two_second_video_text_audio_export_has_aligned_streams() {
     assert!((number(video, "duration") - 2.0).abs() <= half_frame);
     assert!((number(audio, "duration") - 2.0).abs() <= half_frame);
     assert!((number(video, "start_time") - number(audio, "start_time")).abs() <= half_frame);
+}
+
+/// #413: the project's asset map, a preview context and an export hold one shared
+/// allocation per encoded asset, so a large sequence is never copied per consumer.
+#[test]
+fn preview_and_export_share_the_project_asset_allocation() {
+    let (project, assets) = project();
+    let (id, bytes) = assets.iter().next().unwrap();
+    let preview = RenderCtx::from_assets(assets.clone()).unwrap();
+    let exporter = Exporter::new(&project, &assets).unwrap();
+    assert!(Arc::ptr_eq(bytes, preview.resources.encoded(id).unwrap()));
+    assert!(Arc::ptr_eq(
+        bytes,
+        exporter.ctx.resources.encoded(id).unwrap()
+    ));
 }
 
 #[test]
@@ -383,7 +400,7 @@ fn failed_export_leaves_no_partial_file_and_no_temp_file() {
 
 fn export_with_plugins(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     range: TimeRange,
     settings: Settings,
     progress: impl FnMut(Progress) -> bool,
@@ -395,7 +412,7 @@ fn export_with_plugins(
 
 fn export_file_with_plugins(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     range: TimeRange,
     settings: Settings,
     destination: &Destination,

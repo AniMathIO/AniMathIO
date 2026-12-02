@@ -19,6 +19,7 @@
 //! Plugin-backed scenarios call [`require_plugins`] and skip when `scripts/build-plugins.sh`
 //! has not produced `target/plugins` (CI always builds it first).
 
+use animathio_core::AssetMap;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -116,11 +117,7 @@ pub(super) struct Ui {
 
 impl Ui {
     /// Open the editor on `project` in a fresh headless window.
-    pub(super) fn open(
-        cx: &mut TestAppContext,
-        project: Project,
-        assets: BTreeMap<AssetId, Vec<u8>>,
-    ) -> Self {
+    pub(super) fn open(cx: &mut TestAppContext, project: Project, assets: AssetMap) -> Self {
         Self::open_with_env(cx, project, assets, test_env())
     }
 
@@ -128,7 +125,7 @@ impl Ui {
     pub(super) fn open_with_env(
         cx: &mut TestAppContext,
         project: Project,
-        assets: BTreeMap<AssetId, Vec<u8>>,
+        assets: AssetMap,
         env: EditorEnv,
     ) -> Self {
         Self::open_sized(cx, project, assets, env, None)
@@ -139,7 +136,7 @@ impl Ui {
     pub(super) fn open_sized(
         cx: &mut TestAppContext,
         project: Project,
-        assets: BTreeMap<AssetId, Vec<u8>>,
+        assets: AssetMap,
         env: EditorEnv,
         window_size: Option<gpui::Size<gpui::Pixels>>,
     ) -> Self {

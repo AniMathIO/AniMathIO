@@ -20,7 +20,8 @@ fn golden(project: &str, frame: i64, name: &str) {
                 (
                     id.clone(),
                     std::fs::read(input.parent().unwrap().join("assets").join(id.as_str()))
-                        .unwrap(),
+                        .unwrap()
+                        .into(),
                 )
             })
             .collect();

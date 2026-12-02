@@ -1,16 +1,16 @@
 //! Persisted denoise learning from a bounded timeline selection.
 use crate::ControlError;
+use animathio_core::AssetMap;
 use animathio_core::{
-    AssetId, AudioChain, ClipId, ClipKind, Command, EffectId, Project, TICKS_PER_SECOND, TimeRange,
+    AudioChain, ClipId, ClipKind, Command, EffectId, Project, TICKS_PER_SECOND, TimeRange,
 };
 use animathio_transcribe::prepare::{Selection, mix_selection};
-use std::collections::BTreeMap;
 
 /// Learn sixteen 500 Hz power-density bands (the last band also covers higher frequencies).
 /// The caller applies the returned batch through its history.
 pub fn learn_noise_command(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     clip: ClipId,
     effect: EffectId,
     range: TimeRange,

@@ -2,6 +2,7 @@
 //! and tests work without a GUI. Assets are kept as content-addressed bytes
 //! and fed to a fresh [`animathio_render::RenderCtx`] per frame render.
 
+use animathio_core::AssetMap;
 use std::{
     collections::BTreeMap,
     fs,
@@ -36,7 +37,7 @@ use crate::{
 pub struct HeadlessHandler {
     project: Project,
     history: History,
-    assets: BTreeMap<AssetId, Vec<u8>>,
+    assets: AssetMap,
     path: Option<PathBuf>,
     playhead: Time,
     playing: bool,
@@ -94,7 +95,7 @@ impl HeadlessHandler {
 
     /// Read access to the loaded asset bytes.
     #[must_use]
-    pub fn assets(&self) -> &BTreeMap<AssetId, Vec<u8>> {
+    pub fn assets(&self) -> &AssetMap {
         &self.assets
     }
 
@@ -119,7 +120,7 @@ impl HeadlessHandler {
             .file_name()
             .map_or_else(|| "asset".to_owned(), |n| n.to_string_lossy().into_owned());
         let media_type = media_type_of(&name).to_owned();
-        self.assets.insert(id.clone(), bytes);
+        self.assets.insert(id.clone(), bytes.into());
         Ok(AssetInfo {
             id,
             name,
@@ -131,13 +132,8 @@ impl HeadlessHandler {
         &mut self,
         params: RenderFrameParams,
     ) -> Result<RenderFrameResult, ControlError> {
-        // Borrow-and-share: one `Arc` copy per asset, never a clone of the whole map.
-        let mut ctx = RenderCtx::from_shared_assets(
-            self.assets
-                .iter()
-                .map(|(id, bytes)| (id.clone(), std::sync::Arc::from(bytes.as_slice())))
-                .collect(),
-        )?;
+        // Cloning the map clones `Arc`s: the render context shares the handler's bytes.
+        let mut ctx = RenderCtx::from_assets(self.assets.clone())?;
         let scene = self.resolve_scene(
             evaluate(&self.project, params.time),
             (params.width, params.height),
@@ -343,7 +339,7 @@ impl HeadlessHandler {
         }
         self.assets = assets
             .into_iter()
-            .map(|asset| (asset.id, asset.bytes))
+            .map(|asset| (asset.id, asset.bytes.into()))
             .collect();
         self.project = project;
         self.history = History::default();
@@ -474,14 +470,14 @@ impl ControlHandler for HeadlessHandler {
                     source_hash.as_deref(),
                 )?;
                 self.history.execute(&mut self.project, &command)?;
-                self.assets.insert(id, bytes);
+                self.assets.insert(id, bytes.into());
                 result
             }
             Call::MediaAddSequence { params } => {
                 let (id, bytes, command, result) =
                     crate::prepare_sequence_import(&self.project, &params)?;
                 self.history.execute(&mut self.project, &command)?;
-                self.assets.insert(id, bytes);
+                self.assets.insert(id, bytes.into());
                 result
             }
             Call::AssetsImport { path } => serde_json::to_value(self.import_asset(&path)?)?,
@@ -635,7 +631,7 @@ impl ControlHandler for HeadlessHandler {
 }
 
 /// Load a `.amio` archive or a `project.json` with `assets/<hash>` beside it.
-fn load_project(path: &Path) -> Result<(Project, BTreeMap<AssetId, Vec<u8>>), ControlError> {
+fn load_project(path: &Path) -> Result<(Project, AssetMap), ControlError> {
     let canonical = validate_existing_file(path)?;
     let reader = BufReader::new(fs::File::open(&canonical)?);
     if canonical
@@ -667,7 +663,7 @@ fn load_project(path: &Path) -> Result<(Project, BTreeMap<AssetId, Vec<u8>>), Co
                 asset_path.display()
             )));
         }
-        assets.insert(id.clone(), bytes);
+        assets.insert(id.clone(), bytes.into());
     }
     Ok((project, assets))
 }
@@ -736,7 +732,9 @@ mod tests {
     fn json_project_with_asset(bytes: &[u8]) -> HeadlessHandler {
         let id = AssetId::of(bytes);
         let mut handler = HeadlessHandler::new();
-        handler.assets.insert(id.clone(), bytes.to_vec());
+        handler
+            .assets
+            .insert(id.clone(), animathio_core::AssetBytes::from(bytes));
         handler
             .handle(Call::CommandApply {
                 command: Command::AddAsset {
@@ -785,7 +783,9 @@ mod tests {
                 command: Command::RemoveAsset { id: id.clone() },
             })
             .unwrap();
-        handler.assets.insert(next_id.clone(), next.to_vec());
+        handler
+            .assets
+            .insert(next_id.clone(), animathio_core::AssetBytes::from(&next[..]));
         handler
             .handle(Call::CommandApply {
                 command: Command::AddAsset {
@@ -835,9 +835,10 @@ mod tests {
                 command: Command::RemoveAsset { id },
             })
             .unwrap();
-        handler
-            .assets
-            .insert(replacement_id.clone(), replacement.to_vec());
+        handler.assets.insert(
+            replacement_id.clone(),
+            animathio_core::AssetBytes::from(&replacement[..]),
+        );
         handler
             .handle(Call::CommandApply {
                 command: Command::AddAsset {
@@ -884,7 +885,9 @@ mod tests {
         let mut ids = Vec::new();
         for bytes in [b"first".as_slice(), b"second".as_slice()] {
             let id = AssetId::of(bytes);
-            handler.assets.insert(id.clone(), bytes.to_vec());
+            handler
+                .assets
+                .insert(id.clone(), animathio_core::AssetBytes::from(bytes));
             handler
                 .handle(Call::CommandApply {
                     command: Command::AddAsset {

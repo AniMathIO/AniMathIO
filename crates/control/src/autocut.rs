@@ -2,6 +2,7 @@
 //! one batch of scoped ripple edits, guarded against a stale project snapshot.
 
 use crate::{ControlError, TrimSilenceResult};
+use animathio_core::AssetMap;
 use animathio_core::{
     AssetId, ClipId, ClipKind, Command, History, Project, TICKS_PER_SECOND, Time, TimeRange,
     TrackId,
@@ -9,7 +10,7 @@ use animathio_core::{
 use animathio_transcribe::{ModelSize, TranscribeOptions, Word, prepare::Selection};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -398,7 +399,7 @@ fn target_tracks(project: &Project, params: &AutocutParams, selection: Selection
 /// This synchronous operation belongs on a worker thread in a GUI.
 pub fn propose_autocuts(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &AutocutParams,
 ) -> Result<AutocutProposal, ControlError> {
     propose_autocuts_cancellable(project, assets, params, &Arc::new(AtomicBool::new(false)))
@@ -408,7 +409,7 @@ pub fn propose_autocuts(
 /// model downloads and Whisper decoding; audio preparation completes its current mix.
 pub fn propose_autocuts_cancellable(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &AutocutParams,
     cancel: &animathio_transcribe::Cancel,
 ) -> Result<AutocutProposal, ControlError> {

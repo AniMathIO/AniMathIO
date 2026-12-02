@@ -453,8 +453,8 @@ fn imports_plain_json_without_deflate_compression() {
 fn round_trips_through_the_amio_container() {
     let (bytes, _, _, _) = fixture();
     let (project, assets) = import_v1(&bytes).unwrap();
-    let asset_bytes: std::collections::BTreeMap<AssetId, Vec<u8>> =
-        assets.into_iter().map(|a| (a.id, a.bytes)).collect();
+    let asset_bytes: animathio_core::AssetMap =
+        assets.into_iter().map(|a| (a.id, a.bytes.into())).collect();
     let mut cursor =
         animathio_format::write_amio(std::io::Cursor::new(Vec::new()), &project, &asset_bytes)
             .unwrap();

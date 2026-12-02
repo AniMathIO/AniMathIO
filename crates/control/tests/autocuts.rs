@@ -3,6 +3,7 @@ use animathio_control::{
     AutocutParams, AutocutReason, SilenceMetric, apply_autocuts, detect_filler_words,
     detect_silent_samples, propose_autocuts,
 };
+use animathio_core::AssetMap;
 use animathio_core::{
     Asset, AssetId, Clip, ClipId, ClipKind, Command, History, Project, TICKS_PER_SECOND, Time,
     TimeRange, Track, TrackId,
@@ -135,7 +136,7 @@ fn fillers_support_phrases_hungarian_repeats_false_starts_and_overrides() {
     assert_eq!(detect_filler_words(&distant, "en", &[]).len(), 0);
 }
 
-fn recording() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+fn recording() -> (Project, AssetMap) {
     let samples: Vec<i16> = (0..48_000)
         .map(|i| {
             if (16_000..32_000).contains(&i) {
@@ -200,7 +201,7 @@ fn recording() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
         .apply(&mut project)
         .unwrap();
     }
-    (project, BTreeMap::from([(id, wav)]))
+    (project, BTreeMap::from([(id, wav.into())]))
 }
 #[test]
 fn linked_video_selection_review_apply_undo_redo_and_stale_guard() {

@@ -5,6 +5,7 @@ use animathio_control::{
     DuckParams, apply_duck, detect_voice_samples, duck_command, duck_envelope, merge_voice,
     propose_duck,
 };
+use animathio_core::AssetMap;
 use animathio_core::{
     Asset, AssetId, Clip, ClipId, ClipKind, Command, History, Interpolation, Keyframe, ParamValue,
     Project, TICKS_PER_SECOND, Target, Time, TimeRange, Track, TrackId,
@@ -62,7 +63,7 @@ fn options() -> DuckParams {
 
 /// Voice track 1: speech 0-1 s and 2-3 s over a 4 s clip. Music track 2: a 4 s clip of
 /// constant 0.25 starting at 0 and a second clip 4-6 s.
-fn session() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+fn session() -> (Project, AssetMap) {
     let voice = wav(&pcm(&[(0.5, 1000), (0.0, 1000), (0.5, 1000), (0.0, 1000)]));
     let music = wav(&pcm(&[(0.25, 6000)]));
     let (voice_id, music_id) = (AssetId::of(&voice), AssetId::of(&music));
@@ -104,7 +105,7 @@ fn session() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
     Command::Batch { commands }.apply(&mut project).unwrap();
     (
         project,
-        BTreeMap::from([(voice_id, voice), (music_id, music)]),
+        BTreeMap::from([(voice_id, voice.into()), (music_id, music.into())]),
     )
 }
 
@@ -128,7 +129,7 @@ fn gain_keys(project: &Project, clip: ClipId) -> Vec<(i64, f64)> {
 }
 
 /// RMS of the music alone over `[from, to)` milliseconds, through the real mixer.
-fn music_rms(project: &Project, assets: &BTreeMap<AssetId, Vec<u8>>, from: i64, to: i64) -> f64 {
+fn music_rms(project: &Project, assets: &AssetMap, from: i64, to: i64) -> f64 {
     let mut solo = project.clone();
     Command::RemoveTrack { id: TrackId(1) }
         .apply(&mut solo)
@@ -409,7 +410,7 @@ fn many_phrases_are_chunked_into_one_valid_batch() {
         });
     }
     Command::Batch { commands }.apply(&mut project).unwrap();
-    let assets = BTreeMap::from([(voice_id, voice), (music_id, music)]);
+    let assets = BTreeMap::from([(voice_id, voice.into()), (music_id, music.into())]);
     let original = project.clone();
     let proposal = propose_duck(&project, &assets, &options()).unwrap();
     assert_eq!(proposal.voice.len(), 200);

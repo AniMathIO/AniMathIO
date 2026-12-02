@@ -11,6 +11,7 @@ mod retime;
 mod scenes;
 mod transcribe;
 
+use animathio_core::AssetMap;
 use animathio_core::{AssetId, Project, Rounding, TICKS_PER_SECOND, Time, evaluate};
 use animathio_format::{Bundle, Limits, read_amio, read_json, save_amio};
 use animathio_render::{RenderCtx, render, sample};
@@ -391,9 +392,9 @@ fn run(cli: Cli) -> Result<()> {
             for warning in report.warnings() {
                 eprintln!("warning: {warning}");
             }
-            let asset_map: BTreeMap<AssetId, Vec<u8>> = assets
+            let asset_map: AssetMap = assets
                 .into_iter()
-                .map(|asset| (asset.id, asset.bytes))
+                .map(|asset| (asset.id, asset.bytes.into()))
                 .collect();
             save_amio(&output, &project, &asset_map)?;
             println!(
@@ -639,9 +640,9 @@ fn run_import_manim(input: &Path, scene: Option<&str>, output: &Path) -> Result<
         eprintln!("info: {info}");
     }
     let (project, assets) = (imported.project, imported.assets);
-    let asset_map: BTreeMap<AssetId, Vec<u8>> = assets
+    let asset_map: AssetMap = assets
         .into_iter()
-        .map(|asset| (asset.id, asset.bytes))
+        .map(|asset| (asset.id, asset.bytes.into()))
         .collect();
     save_amio(output, &project, &asset_map)?;
     println!(
@@ -724,7 +725,7 @@ async fn run_mcp(project: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn context(assets: BTreeMap<AssetId, Vec<u8>>) -> Result<RenderCtx> {
+fn context(assets: AssetMap) -> Result<RenderCtx> {
     Ok(RenderCtx::from_assets(assets)?)
 }
 
@@ -784,7 +785,7 @@ fn load(path: &Path) -> Result<Bundle> {
         if AssetId::of(&bytes) != *id {
             return Err(format!("asset hash mismatch: {}", path.display()).into());
         }
-        assets.insert(id.clone(), bytes);
+        assets.insert(id.clone(), bytes.into());
     }
     Ok(Bundle { project, assets })
 }
@@ -919,7 +920,7 @@ fn import_media(input: &Path, output: &Path) -> Result<()> {
         });
     }
     Command::Batch { commands }.apply(&mut project)?;
-    save_amio(output, &project, &BTreeMap::from([(id, bytes)]))?;
+    save_amio(output, &project, &AssetMap::from([(id, bytes.into())]))?;
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 //! Projects the UI tests open: the shared sample, a voice + music mix and a captioned clip.
 
 use animathio_control::{CaptionStyleParams, subtitle_command};
+use animathio_core::AssetMap;
 use animathio_core::{
     Asset, Clip, ClipId, ClipKind, Command, Project, TICKS_PER_SECOND, Time, TimeRange, Track,
     TrackId,
@@ -12,7 +13,7 @@ use super::*;
 pub(super) const MS: i64 = TICKS_PER_SECOND / 1000;
 
 /// The CLI/golden sample: image, text, shapes and a path over three seconds.
-pub(super) fn sample() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+pub(super) fn sample() -> (Project, AssetMap) {
     let sample = animathio_render::sample::build().expect("build sample project");
     (sample.project, sample.assets)
 }
@@ -55,7 +56,7 @@ pub(super) const VOICE_CLIP: ClipId = ClipId(10);
 pub(super) const MUSIC_CLIP: ClipId = ClipId(11);
 
 /// A 3 s voice (tone, 1 s of silence, tone) over a steady 3 s music bed, each on its own track.
-pub(super) fn voice_and_music() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+pub(super) fn voice_and_music() -> (Project, AssetMap) {
     let voice = wav(&[(0.5, 1000), (0.0, 1000), (0.5, 1000)]);
     let music = wav(&[(0.2, 3000)]);
     let (voice_id, music_id) = (AssetId::of(&voice), AssetId::of(&music));
@@ -99,7 +100,7 @@ pub(super) fn voice_and_music() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
     .expect("voice + music project");
     (
         project,
-        BTreeMap::from([(voice_id, voice), (music_id, music)]),
+        BTreeMap::from([(voice_id, voice.into()), (music_id, music.into())]),
     )
 }
 
@@ -110,7 +111,7 @@ pub(super) const PAIR_SECOND: ClipId = ClipId(21);
 
 /// A 4 s tone on one track as two consecutive 2 s clips, for edits that move the
 /// tail (speed changes, ripple trims).
-pub(super) fn voice_pair() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+pub(super) fn voice_pair() -> (Project, AssetMap) {
     let tone = wav(&[(0.5, 4000)]);
     let asset_id = AssetId::of(&tone);
     let half = TimeRange::new(Time(0), Time(2000 * MS)).expect("range");
@@ -141,7 +142,7 @@ pub(super) fn voice_pair() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
     }
     .apply(&mut project)
     .expect("voice pair project");
-    (project, BTreeMap::from([(asset_id, tone)]))
+    (project, BTreeMap::from([(asset_id, tone.into())]))
 }
 
 /// Two caption cues (one with word timings) as one command, like Generate subtitles applies.
@@ -162,7 +163,7 @@ pub(super) fn caption_command(project: &Project) -> Command {
 }
 
 /// A project with one four-second video clip of the three-shot test movie, and its bytes.
-pub(super) fn scenes_fixture() -> (Project, BTreeMap<animathio_core::AssetId, Vec<u8>>) {
+pub(super) fn scenes_fixture() -> (Project, animathio_core::AssetMap) {
     use animathio_core::{Asset, AssetId, Clip, ClipKind, TICKS_PER_SECOND, TimeRange, TrackId};
     let bytes = include_bytes!("../../../../../crates/control/tests/scenes.mp4").to_vec();
     let asset = AssetId::of(&bytes);
@@ -192,5 +193,5 @@ pub(super) fn scenes_fixture() -> (Project, BTreeMap<animathio_core::AssetId, Ve
     }
     .apply(&mut project)
     .unwrap();
-    (project, BTreeMap::from([(asset, bytes)]))
+    (project, BTreeMap::from([(asset, bytes.into())]))
 }

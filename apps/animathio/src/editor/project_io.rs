@@ -1,6 +1,7 @@
 //! Project io.
 
 use super::*;
+use animathio_core::AssetMap;
 use animathio_media::MediaBackend;
 
 impl Editor {
@@ -305,7 +306,7 @@ impl Editor {
         next: &mut u64,
         paths: &[PathBuf],
         placement: Option<(TrackId, Time)>,
-    ) -> (Command, BTreeMap<AssetId, Vec<u8>>, Vec<String>) {
+    ) -> (Command, AssetMap, Vec<String>) {
         let mut draft = project.clone();
         let mut commands = Vec::new();
         let mut imported = BTreeMap::new();
@@ -338,7 +339,7 @@ impl Editor {
                         commands.push(command);
                     }
                     *next = (*next).max(next_id(&draft));
-                    imported.insert(id, bytes);
+                    imported.insert(id, bytes.into());
                     if let Some((track, _)) = placement {
                         placement = Some((track, end));
                     }

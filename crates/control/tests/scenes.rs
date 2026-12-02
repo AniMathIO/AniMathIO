@@ -46,7 +46,7 @@ fn hard_cut_fade_linked_audio_and_exact_undo() {
     let original = project.clone();
     let draft = detect_scenes(
         &project,
-        &BTreeMap::from([(asset.clone(), bytes.clone())]),
+        &BTreeMap::from([(asset.clone(), bytes.clone().into())]),
         &SceneParams {
             clip: Some(ClipId(1)),
             ..SceneParams::default()
@@ -74,7 +74,7 @@ fn hard_cut_fade_linked_audio_and_exact_undo() {
     .unwrap();
     let locked_draft = detect_scenes(
         &locked,
-        &BTreeMap::from([(asset.clone(), bytes.clone())]),
+        &BTreeMap::from([(asset.clone(), bytes.clone().into())]),
         &SceneParams {
             clip: Some(ClipId(1)),
             ..SceneParams::default()
@@ -93,7 +93,7 @@ fn hard_cut_fade_linked_audio_and_exact_undo() {
     assert_eq!(project, original);
     let delete_draft = detect_scenes(
         &project,
-        &BTreeMap::from([(asset, bytes)]),
+        &BTreeMap::from([(asset, bytes.into())]),
         &SceneParams {
             clip: Some(ClipId(1)),
             delete_shorter_than_frames: 31,

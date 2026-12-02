@@ -42,10 +42,11 @@ mod timecode;
 mod timeline;
 mod window_state;
 
+use animathio_core::AssetMap;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use animathio_core::{AssetId, Project};
+use animathio_core::Project;
 use animathio_render::sample;
 use gpui::{prelude::*, *};
 
@@ -163,7 +164,7 @@ fn bench_viewport_enabled() -> bool {
 
 /// `animathio [--control] [--bench-viewport] [file.amio]` opens a project; no
 /// argument opens the shared sample.
-fn initial_project() -> (Project, BTreeMap<AssetId, Vec<u8>>, Option<PathBuf>, bool) {
+fn initial_project() -> (Project, AssetMap, Option<PathBuf>, bool) {
     let Some(arg) = std::env::args().skip(1).find(|arg| !arg.starts_with("--")) else {
         if std::env::args().any(|arg| arg == "--sample" || arg == "--bench-viewport") {
             let sample = sample::build().expect("build sample project");

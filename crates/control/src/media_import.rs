@@ -689,7 +689,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             handler.assets().get(&animathio_core::AssetId::of(&bytes)),
-            Some(&bytes)
+            Some(&animathio_core::AssetBytes::from(bytes))
         );
         assert_ne!(handler.project().tracks(), []);
         assert!(handler.history_undo().unwrap());
@@ -817,7 +817,7 @@ mod tests {
         };
         let bytes = handler.assets().get(asset_id).unwrap().clone();
         let info = animathio_media::FilmCraftBackend::new()
-            .probe_bytes("seq", bytes.into())
+            .probe_bytes("seq", bytes)
             .unwrap();
         assert_eq!(info.kind, MediaKind::Sequence);
         assert_eq!(info.video.unwrap().frame_rate, fps);

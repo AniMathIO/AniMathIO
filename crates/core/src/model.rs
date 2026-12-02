@@ -46,6 +46,14 @@ impl From<AssetId> for String {
     }
 }
 
+/// Encoded asset bytes, shared rather than copied. The project file, the editor,
+/// preview, export and the control server all hold clones of one `Arc`, so a large
+/// asset (a PNG sequence can reach the container cap) lives in memory once.
+pub type AssetBytes = std::sync::Arc<[u8]>;
+
+/// Encoded assets keyed by content hash. Cloning the map clones `Arc`s, never bytes.
+pub type AssetMap = BTreeMap<AssetId, AssetBytes>;
+
 /// Resource-free asset metadata. Bytes live in the format/engine layers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asset {
