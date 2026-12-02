@@ -1,6 +1,6 @@
-use crate::{Backend, Error, Frame, FrameSource, ResourcePool, Size, check_size};
+use crate::{Backend, Error, Frame, FrameSource, ImageCache, ResourcePool, Size, check_size};
 use animathio_core::{
-    ClipKind, Color as CoreColor, PathVerb, Scene, SceneClip, SceneTransition, StrokeCap,
+    AssetId, ClipKind, Color as CoreColor, PathVerb, Scene, SceneClip, SceneTransition, StrokeCap,
     StrokeJoin, StrokeStyle, TextElement, Transform, TransitionKind, TransitionRole, VectorElement,
     VectorScene, WipeDirection,
 };
@@ -8,6 +8,8 @@ use animathio_text_layout::{
     Align, MAX_FONT_SIZE, TextLayouter, block_offset,
     parley::{self, PositionedLayoutItem},
 };
+#[cfg(test)]
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use vello_cpu::{
     Glyph, Image, ImageSource, Level, PixelMetadata, Pixmap, RenderContext, RenderSettings,
@@ -17,14 +19,31 @@ use vello_cpu::{
     peniko::{ImageAlphaType, ImageSampler},
 };
 
-/// Single-threaded scalar Vello CPU reference backend, with embedded fonts only.
+/// Single-threaded Vello CPU reference backend, with embedded fonts only.
 #[derive(Default)]
 pub struct CpuBackend {
     pub(crate) canvas: Size,
     /// The shared text layout (`animathio-text-layout`), the same one the plugin host's
     /// `text-layout` import runs.
     text: TextLayouter,
+    /// Renderer resources reused across frames: `vello_cpu`'s glyph prep and atlas caches
+    /// maintain bounded entries across renders, so text-heavy scenes reuse glyph work.
+    resources: Resources,
+    /// Decoded-image paints keyed by asset, bounded by [`crate::IMAGE_PAINT_CACHE_ENTRIES`]
+    /// and pruned whenever [`ResourcePool::gc`] drops an image.
+    images: ImageCache<Arc<Pixmap>>,
 }
+
+/// Render settings shared by every CPU render: runtime-detected SIMD (`Level::fallback`
+/// pinned the backend to `vello_cpu`'s scalar pipeline even on AVX2/NEON hardware) and a
+/// single thread, matching the deterministic reference semantics.
+fn render_settings() -> RenderSettings {
+    RenderSettings {
+        level: Level::try_detect().unwrap_or_else(Level::baseline),
+        num_threads: 0,
+    }
+}
+
 impl Backend for CpuBackend {
     fn render(
         &mut self,
@@ -34,19 +53,12 @@ impl Backend for CpuBackend {
         size: Size,
     ) -> Result<Frame, Error> {
         self.canvas = fit_canvas(scene.canvas, size);
+        self.images.prune(pool);
         let (width, height) = check_size(size)?;
-        // Rebuild drawing state each frame. Only immutable media/font data may be cached.
-        let mut ctx = RenderContext::new_with(
-            width,
-            height,
-            RenderSettings {
-                level: Level::fallback(),
-                num_threads: 0,
-            },
-        );
+        // Rebuild drawing state each frame. Only bounded immutable media/font caches persist.
+        let mut ctx = RenderContext::new_with(width, height, render_settings());
         ctx.set_paint(color(scene.background));
         ctx.fill_rect(&Rect::new(0.0, 0.0, f64::from(width), f64::from(height)));
-        let mut resources = Resources::new();
         let mut paired = vec![false; scene.clips.len()];
         for (index, clip) in scene.clips.iter().enumerate() {
             if paired[index] {
@@ -96,18 +108,18 @@ impl Backend for CpuBackend {
                 ctx.set_transform(Affine::IDENTITY);
                 #[allow(clippy::cast_possible_truncation)] // Core validates opacity in [0, 1].
                 ctx.push_opacity_layer(clip.transform.opacity as f32);
-                composite_layer(&mut ctx, &layer)?;
+                composite_layer(&mut ctx, layer)?;
                 ctx.pop_layer();
             } else {
                 #[allow(clippy::cast_possible_truncation)] // Core validates opacity in [0, 1].
                 ctx.push_opacity_layer(clip.transform.opacity as f32);
-                self.draw_clip(&mut ctx, &mut resources, size, clip, pool, video)?;
+                self.draw_clip(&mut ctx, size, clip, pool, video)?;
                 ctx.pop_layer();
             }
         }
         ctx.flush();
         let mut target = Pixmap::new(width, height);
-        ctx.render(&mut target, &mut resources);
+        ctx.render(&mut target, &mut self.resources);
         Ok(Frame {
             size,
             pixels: target.take_rgba8(ImageAlphaType::Alpha),
@@ -243,16 +255,29 @@ fn transparent(size: Size) -> Frame {
     }
 }
 
-fn composite_layer(ctx: &mut RenderContext, frame: &Frame) -> Result<(), Error> {
-    frame.validate()?;
-    let (width, height) = check_size(frame.size)?;
-    let pixels = frame.pixels.as_slice().to_vec();
-    let pixmap = Pixmap::from_parts(
+/// Move `frame.pixels` into a premultiplied Vello pixmap without copying when its
+/// capacity is 4-byte aligned (falling back to an exact copy only when required by
+/// `vello_cpu`'s `bytemuck::try_cast_vec` invariant).
+fn into_pixmap(frame: Frame, width: u16, height: u16) -> Pixmap {
+    let pixels = if frame.pixels.capacity().is_multiple_of(4) {
+        frame.pixels
+    } else {
+        frame.pixels.as_slice().to_vec()
+    };
+    Pixmap::from_parts(
         pixels,
         width,
         height,
         PixelMetadata::new(ImageAlphaType::Alpha, true),
-    );
+    )
+}
+
+/// Composite one canvas-sized layer over the current context, consuming its buffer
+/// without a full-resolution copy.
+fn composite_layer(ctx: &mut RenderContext, frame: Frame) -> Result<(), Error> {
+    frame.validate()?;
+    let (width, height) = check_size(frame.size)?;
+    let pixmap = into_pixmap(frame, width, height);
     ctx.set_paint(Image {
         image: ImageSource::Pixmap(Arc::new(pixmap)),
         sampler: ImageSampler::default(),
@@ -263,27 +288,41 @@ fn composite_layer(ctx: &mut RenderContext, frame: &Frame) -> Result<(), Error> 
     Ok(())
 }
 
-fn draw_image(
+/// Draw one owned decoded frame (video and multi-tap mixes): the pixel vector is
+/// consumed directly, so the frame is not copied a second time before painting.
+fn draw_owned_image(
     ctx: &mut RenderContext,
-    frame: &Frame,
+    frame: Frame,
     clip: &SceneClip,
     size: Size,
 ) -> Result<(), Error> {
     frame.validate()?;
     let (width, height) = check_size(frame.size)?;
-    // Use a fresh exactly-sized vector: Vello's cast requires capacity divisible by four.
-    let pixels = frame.pixels.as_slice().to_vec();
-    let pixmap = Pixmap::from_parts(
-        pixels,
-        width,
-        height,
-        PixelMetadata::new(ImageAlphaType::Alpha, true),
+    let pixmap = Arc::new(into_pixmap(frame, width, height));
+    draw_pixmap(
+        ctx,
+        (u32::from(width), u32::from(height)),
+        pixmap,
+        clip,
+        size,
     );
+    Ok(())
+}
+
+/// Place a premultiplied pixmap in the clip's unit-square fit rectangle.
+fn draw_pixmap(
+    ctx: &mut RenderContext,
+    frame_size: Size,
+    pixmap: Arc<Pixmap>,
+    clip: &SceneClip,
+    size: Size,
+) {
+    let (width, height) = (frame_size.0, frame_size.1);
     ctx.set_paint(Image {
-        image: ImageSource::Pixmap(Arc::new(pixmap)),
+        image: ImageSource::Pixmap(pixmap),
         sampler: ImageSampler::default(),
     });
-    let (x, y, w, h) = media_fit_rect(clip, size, frame.size);
+    let (x, y, w, h) = media_fit_rect(clip, size, frame_size);
     ctx.set_paint_transform(
         Affine::translate((x, y))
             * Affine::scale_non_uniform(w / f64::from(width), h / f64::from(height)),
@@ -295,14 +334,37 @@ fn draw_image(
         (y + h).min(1.),
     ));
     ctx.set_paint_transform(Affine::IDENTITY);
-    Ok(())
 }
 
 impl CpuBackend {
+    /// Draw a decoded image clip, reusing the cached paint when the resource pool
+    /// hands back the same decoded frame (it does for every frame of a still image).
+    fn draw_cached_image(
+        &mut self,
+        ctx: &mut RenderContext,
+        pool: &mut ResourcePool,
+        id: &AssetId,
+        clip: &SceneClip,
+        size: Size,
+    ) -> Result<(), Error> {
+        let frame = pool.image(id)?;
+        frame.validate()?;
+        let pixmap = self.images.get_or_insert_with(id, &frame, |frame| {
+            let (width, height) = check_size(frame.size)?;
+            Ok(Arc::new(Pixmap::from_parts(
+                frame.pixels.clone(),
+                width,
+                height,
+                PixelMetadata::new(ImageAlphaType::Alpha, true),
+            )))
+        })?;
+        draw_pixmap(ctx, frame.size, pixmap, clip, size);
+        Ok(())
+    }
+
     fn draw_clip(
         &mut self,
         ctx: &mut RenderContext,
-        resources: &mut Resources,
         size: Size,
         clip: &SceneClip,
         pool: &mut ResourcePool,
@@ -310,33 +372,34 @@ impl CpuBackend {
     ) -> Result<(), Error> {
         // Aspect fitting follows the physical render target, including rounded
         // preview sizes; only native pixels need the project's full resolution.
-        let canvas = if clip.fit == animathio_core::Fit::Original {
+        let fit = if clip.fit == animathio_core::Fit::Original {
             self.canvas
         } else {
             size
         };
         match &clip.kind {
-            ClipKind::Image(id) => draw_image(ctx, pool.image(id)?.as_ref(), clip, canvas)?,
+            ClipKind::Image(id) => {
+                self.draw_cached_image(ctx, pool, id, clip, fit)?;
+            }
             ClipKind::Video(id) => {
                 if let Some(frame) = crate::video_frame(video, id, clip) {
-                    draw_image(ctx, &frame, clip, canvas)?;
+                    draw_owned_image(ctx, frame, clip, fit)?;
                 } else {
                     self.placeholder(
                         ctx,
-                        resources,
                         size,
                         &format!("VIDEO {}\n{} ticks", &id.as_str()[..8], clip.source_time.0),
                     )?;
                 }
             }
             ClipKind::Plugin { plugin_id, .. } => {
-                self.placeholder(ctx, resources, size, &format!("PLUGIN\n{plugin_id}"))?;
+                self.placeholder(ctx, size, &format!("PLUGIN\n{plugin_id}"))?;
             }
             ClipKind::Vector(scene) => {
-                self.vector_scene(ctx, resources, size, scene)?;
+                self.vector_scene(ctx, size, scene)?;
             }
             ClipKind::Error(message) => {
-                self.placeholder(ctx, resources, size, &format!("ERROR\n{message}"))?;
+                self.placeholder(ctx, size, &format!("ERROR\n{message}"))?;
             }
             ClipKind::Audio(_) => {}
         }
@@ -391,7 +454,7 @@ impl CpuBackend {
         let p = state.progress;
         ctx.set_transform(Affine::IDENTITY);
         match state.kind {
-            TransitionKind::CrossDissolve => composite_layer(ctx, &mix(&from, &to, p))?,
+            TransitionKind::CrossDissolve => composite_layer(ctx, mix(&from, &to, p))?,
             TransitionKind::DipToBlack | TransitionKind::DipToWhite => {
                 let level = if state.kind == TransitionKind::DipToBlack {
                     0
@@ -404,7 +467,7 @@ impl CpuBackend {
                 } else {
                     mix(&middle, &to, p * 2.0 - 1.0)
                 };
-                composite_layer(ctx, &blended)?;
+                composite_layer(ctx, blended)?;
             }
             TransitionKind::Wipe { direction } => {
                 let (w, h) = (f64::from(size.0), f64::from(size.1));
@@ -421,16 +484,18 @@ impl CpuBackend {
                     WipeDirection::BottomToTop => Rect::new(0.0, 0.0, w, (1.0 - p) * h),
                 };
                 ctx.push_clip_layer(&inverse.to_path(0.1));
-                composite_layer(ctx, &from)?;
+                composite_layer(ctx, from)?;
                 ctx.pop_layer();
                 ctx.push_clip_layer(&mask.to_path(0.1));
-                composite_layer(ctx, &to)?;
+                composite_layer(ctx, to)?;
                 ctx.pop_layer();
             }
         }
         Ok(())
     }
 
+    /// Render one clip into its own canvas-sized layer. Shared with the GPU backend
+    /// so effect chains rasterize the same clip content on the CPU.
     pub(crate) fn render_effect_layer(
         &mut self,
         clip: &SceneClip,
@@ -439,57 +504,43 @@ impl CpuBackend {
         size: Size,
         transform: Affine,
     ) -> Result<Frame, Error> {
+        self.images.prune(pool);
         let (width, height) = check_size(size)?;
-        let mut ctx = RenderContext::new_with(
-            width,
-            height,
-            RenderSettings {
-                level: Level::fallback(),
-                num_threads: 0,
-            },
-        );
-        let mut resources = Resources::new();
+        let mut ctx = RenderContext::new_with(width, height, render_settings());
         ctx.set_transform(transform);
-        self.draw_clip(&mut ctx, &mut resources, size, clip, pool, video)?;
+        self.draw_clip(&mut ctx, size, clip, pool, video)?;
         ctx.flush();
         let mut target = Pixmap::new(width, height);
-        ctx.render(&mut target, &mut resources);
+        ctx.render(&mut target, &mut self.resources);
         Ok(Frame {
             size,
             pixels: target.take_rgba8(ImageAlphaType::Alpha),
         })
     }
 
+    /// The checkerboard placeholder frame the media pool shows for undecodable video.
     pub(crate) fn placeholder_frame(
         &mut self,
         asset: &animathio_core::AssetId,
         time: animathio_core::Time,
     ) -> Result<Frame, Error> {
         let size = (320, 180);
-        let mut ctx = RenderContext::new_with(
-            320,
-            180,
-            RenderSettings {
-                level: Level::fallback(),
-                num_threads: 0,
-            },
-        );
-        let mut resources = Resources::new();
+        let mut ctx = RenderContext::new_with(320, 180, render_settings());
         ctx.set_transform(unit_transform(Transform::default(), size)?);
         self.placeholder(
             &mut ctx,
-            &mut resources,
             size,
             &format!("VIDEO {}\n{} ticks", &asset.as_str()[..8], time.0),
         )?;
         ctx.flush();
         let mut target = Pixmap::new(320, 180);
-        ctx.render(&mut target, &mut resources);
+        ctx.render(&mut target, &mut self.resources);
         Ok(Frame {
             size,
             pixels: target.take_rgba8(ImageAlphaType::Alpha),
         })
     }
+
     /// Shape `text` with the embedded font. Shared by the CPU and GPU backends so both
     /// position identical glyphs.
     #[cfg(feature = "gpu")]
@@ -502,6 +553,8 @@ impl CpuBackend {
         self.shape_aligned(text, font_size, size, animathio_core::TextAlignment::Left)
     }
 
+    /// Shape `text` with the embedded font for the GPU backend's text path.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     pub(crate) fn shape_aligned(
         &mut self,
         text: &str,
@@ -556,14 +609,14 @@ impl CpuBackend {
 
     fn layout_text(
         &mut self,
-        text: &str,
+        value: &str,
         font_size: f32,
         size: Size,
         align: animathio_core::TextAlignment,
     ) -> Result<parley::Layout<()>, Error> {
         let width = f32::from(check_size(size)?.0);
         Ok(self.text.layout(
-            text,
+            value,
             font_size,
             width,
             match align {
@@ -574,37 +627,20 @@ impl CpuBackend {
         ))
     }
 
-    fn fill_runs(
-        ctx: &mut RenderContext,
-        resources: &mut Resources,
-        runs: &[ShapedRun],
-    ) -> Result<(), Error> {
-        for run in runs {
-            ctx.glyph_run(resources, &run.font)
-                .font_size(run.font_size)
-                .hint(false)
-                .fill_glyphs(run.glyphs.iter().map(|&(id, x, y)| Glyph { id, x, y }))
-                .map_err(|e| Error::Glyph(e.to_string()))?;
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::cast_possible_truncation)] // Pixel-space font dimensions are bounded below.
+    /// Draw a plain text run (placeholder labels).
     fn text(
         &mut self,
         ctx: &mut RenderContext,
-        resources: &mut Resources,
         size: Size,
-        text: &str,
+        value: &str,
         font_size: f64,
         fill: [u8; 4],
     ) -> Result<(), Error> {
         self.normalized_text(
             ctx,
-            resources,
             size,
             &TextElement {
-                text: text.into(),
+                text: value.into(),
                 font_size,
                 x: 0.0,
                 y: 0.0,
@@ -615,11 +651,11 @@ impl CpuBackend {
         )
     }
 
-    #[allow(clippy::cast_possible_truncation)]
+    /// Draw normalized-space text: shape with the shared layouter, scale into the clip box.
+    #[allow(clippy::cast_possible_truncation)] // Bounded by `relative_text_pixel_size`.
     fn normalized_text(
         &mut self,
         ctx: &mut RenderContext,
-        resources: &mut Resources,
         size: Size,
         text: &TextElement,
         centered: bool,
@@ -635,7 +671,7 @@ impl CpuBackend {
             unit * Affine::scale_non_uniform(1.0 / f64::from(size.0), 1.0 / f64::from(size.1)),
         );
         ctx.set_paint(color_core(text.color));
-        Self::fill_runs(ctx, resources, &runs)?;
+        self.fill_runs(ctx, &runs)?;
         ctx.set_transform(unit);
         Ok(())
     }
@@ -643,7 +679,6 @@ impl CpuBackend {
     fn vector_scene(
         &mut self,
         ctx: &mut RenderContext,
-        resources: &mut Resources,
         size: Size,
         scene: &VectorScene,
     ) -> Result<(), Error> {
@@ -662,10 +697,10 @@ impl CpuBackend {
                     if scene.coordinate_space == animathio_core::CoordinateSpace::Normalized {
                         let t = *ctx.transform();
                         ctx.set_transform(t * Affine::translate((text.x, text.y)));
-                        self.normalized_text(ctx, resources, size, text, true)?;
+                        self.normalized_text(ctx, size, text, true)?;
                         ctx.set_transform(t);
                     } else {
-                        self.vector_text(ctx, resources, size, text)?;
+                        self.vector_text(ctx, size, text)?;
                     }
                 }
             }
@@ -677,7 +712,6 @@ impl CpuBackend {
     fn vector_text(
         &mut self,
         ctx: &mut RenderContext,
-        resources: &mut Resources,
         size: Size,
         text: &TextElement,
     ) -> Result<(), Error> {
@@ -686,15 +720,15 @@ impl CpuBackend {
         let unit = *ctx.transform();
         ctx.set_transform(unit * Affine::translate((text.x, text.y)));
         ctx.set_paint(color_core(text.color));
-        Self::fill_runs(ctx, resources, &runs)?;
+        self.fill_runs(ctx, &runs)?;
         ctx.set_transform(unit);
         Ok(())
     }
 
+    /// The checkerboard placeholder for media the CPU backend cannot decode.
     fn placeholder(
         &mut self,
         ctx: &mut RenderContext,
-        resources: &mut Resources,
         size: Size,
         label: &str,
     ) -> Result<(), Error> {
@@ -714,8 +748,20 @@ impl CpuBackend {
         ctx.fill_rect(&Rect::new(0.0, 0.25, 1.0, 0.75));
         let unit = *ctx.transform();
         ctx.set_transform(unit * Affine::translate((0.04, 0.3)));
-        self.text(ctx, resources, size, label, 0.12, [255; 4])?;
+        self.text(ctx, size, label, 0.12, [255; 4])?;
         ctx.set_transform(unit);
+        Ok(())
+    }
+
+    /// Fill shaped glyph runs, keeping rasterized glyphs in the reused `Resources`.
+    fn fill_runs(&mut self, ctx: &mut RenderContext, runs: &[ShapedRun]) -> Result<(), Error> {
+        for run in runs {
+            ctx.glyph_run(&mut self.resources, &run.font)
+                .font_size(run.font_size)
+                .hint(false)
+                .fill_glyphs(run.glyphs.iter().map(|&(id, x, y)| Glyph { id, x, y }))
+                .map_err(|e| Error::Glyph(e.to_string()))?;
+        }
         Ok(())
     }
 }
@@ -733,4 +779,86 @@ pub(crate) fn fit_canvas(canvas: Size, output: Size) -> Size {
 pub(crate) fn media_fit_rect(clip: &SceneClip, canvas: Size, source: Size) -> (f64, f64, f64, f64) {
     let [x, y, w, h] = clip.fit.rect(source, canvas, clip.transform);
     (x, y, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::IMAGE_PAINT_CACHE_ENTRIES;
+    use animathio_core::{ClipId, Fit, Project, Time, TrackId};
+
+    fn png_bytes(seed: u8) -> Vec<u8> {
+        let frame = Frame {
+            size: (8, 8),
+            pixels: vec![seed; 8 * 8 * 4],
+        };
+        let mut bytes = Vec::new();
+        frame.write_png(&mut bytes).expect("encode png");
+        bytes
+    }
+
+    fn image_scene(id: AssetId) -> Scene {
+        Scene {
+            canvas: (64, 64),
+            background: [0, 0, 0, 255],
+            clips: vec![SceneClip {
+                track: TrackId(0),
+                id: ClipId(0),
+                kind: ClipKind::Image(id),
+                source_time: Time(0),
+                source_taps: Vec::new(),
+                transform: Transform::default(),
+                fit: Fit::Stretch,
+                params: BTreeMap::new(),
+                effects: Vec::new(),
+                transition: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn image_cache_evicts_lru_and_prunes_gc_entries() {
+        let mut backend = CpuBackend::default();
+        let mut pool = ResourcePool::default();
+        let mut video = crate::PlaceholderFrameSource::default();
+        let ids: Vec<AssetId> = (0..=IMAGE_PAINT_CACHE_ENTRIES)
+            .map(|i| pool.add(png_bytes(u8::try_from(i).expect("small"))))
+            .collect();
+        // Fill the cache in insertion order; `ids[0]` is oldest.
+        for id in &ids[..IMAGE_PAINT_CACHE_ENTRIES] {
+            backend
+                .render(&image_scene(id.clone()), &mut pool, &mut video, (64, 64))
+                .expect("render");
+        }
+        assert_eq!(backend.images.len(), IMAGE_PAINT_CACHE_ENTRIES);
+        // Touch `ids[0]` so `ids[1]` becomes the least-recently-used entry,
+        // independent of BLAKE3 `AssetId` sort order.
+        backend
+            .render(
+                &image_scene(ids[0].clone()),
+                &mut pool,
+                &mut video,
+                (64, 64),
+            )
+            .expect("touch oldest");
+        backend
+            .render(
+                &image_scene(ids[IMAGE_PAINT_CACHE_ENTRIES].clone()),
+                &mut pool,
+                &mut video,
+                (64, 64),
+            )
+            .expect("insert one past cap");
+        assert_eq!(backend.images.len(), IMAGE_PAINT_CACHE_ENTRIES);
+        assert!(backend.images.entries.contains_key(&ids[0]));
+        assert!(!backend.images.entries.contains_key(&ids[1]));
+
+        let weak = Arc::downgrade(&pool.image(&ids[0]).expect("decoded"));
+        pool.gc(&Project::default());
+        assert_eq!(weak.strong_count(), 0, "backend must not keep Frame alive");
+        backend
+            .render(&Scene::default(), &mut pool, &mut video, (64, 64))
+            .expect("render after gc");
+        assert_eq!(backend.images.len(), 0, "gc'd image paints must be pruned");
+    }
 }
