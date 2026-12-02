@@ -865,6 +865,10 @@ impl PluginHost {
         config.wasm_component_model(true);
         config.consume_fuel(true);
         config.epoch_interruption(true);
+        // Relaxed SIMD instructions may otherwise lower to whatever the host CPU does
+        // fastest; deterministic lowering keeps plugin pixels identical across machines,
+        // so preview, export and golden tests agree everywhere.
+        config.relaxed_simd_deterministic(true);
 
         let engine = Engine::new(&config)?;
         let mut linker: Linker<HostState> = Linker::new(&engine);

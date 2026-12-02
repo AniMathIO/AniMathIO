@@ -10,11 +10,21 @@ pub const MAX_RASTER_PIXELS: u64 = 32 * 1024 * 1024;
 /// The pixels are shared, so cloning a resolved scene never copies them. A frame is
 /// only ever created while resolving a scene for rendering; projects never store one
 /// (see [`crate::ClipKind::Raster`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RasterFrame {
     width: u32,
     height: u32,
     pixels: Arc<[u8]>,
+}
+
+/// Dimensions only: the pixel buffer can be tens of MiB and is useless in logs.
+impl std::fmt::Debug for RasterFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RasterFrame")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RasterFrame {

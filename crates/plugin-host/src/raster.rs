@@ -103,15 +103,21 @@ impl RasterPlugin {
             .map_err(|e| HostError::Trapped(e.to_string()))?;
         let frame =
             result.map_err(|e| HostError::InvalidOutput(format!("{}: {}", e.code, e.message)))?;
-        if u64::from(frame.width) * u64::from(frame.height) > pixels {
-            return Err(HostError::InvalidOutput(format!(
-                "raster frame {}x{} has more pixels than the {}x{} canvas",
-                frame.width, frame.height, size.0, size.1
-            )));
-        }
-        RasterFrame::new(frame.width, frame.height, frame.pixels)
-            .map_err(|e| HostError::InvalidOutput(e.to_string()))
+        validate_frame(frame, size)
     }
+}
+
+/// Accept a plugin's frame only if it fits the requested canvas and its buffer holds
+/// exactly `width * height` RGBA8 pixels; anything else is the plugin's error.
+fn validate_frame(frame: wit::RasterFrame, size: (u32, u32)) -> Result<RasterFrame, HostError> {
+    if u64::from(frame.width) * u64::from(frame.height) > u64::from(size.0) * u64::from(size.1) {
+        return Err(HostError::InvalidOutput(format!(
+            "raster frame {}x{} has more pixels than the {}x{} canvas",
+            frame.width, frame.height, size.0, size.1
+        )));
+    }
+    RasterFrame::new(frame.width, frame.height, frame.pixels)
+        .map_err(|e| HostError::InvalidOutput(e.to_string()))
 }
 
 fn render_export(
@@ -239,6 +245,34 @@ mod tests {
 
     fn frame(width: u32) -> RasterFrame {
         RasterFrame::new(width, 1, vec![0; width as usize * 4]).unwrap()
+    }
+
+    fn plugin_frame(width: u32, height: u32, bytes: usize) -> wit::RasterFrame {
+        wit::RasterFrame {
+            width,
+            height,
+            pixels: vec![0; bytes],
+        }
+    }
+
+    /// A plugin frame of the wrong size is rejected as invalid output (which scene
+    /// resolution turns into an error clip), never drawn.
+    #[test]
+    fn wrong_size_plugin_frames_are_invalid_output() {
+        let ok = validate_frame(plugin_frame(4, 2, 32), (4, 2)).unwrap();
+        assert_eq!(ok.size(), (4, 2));
+        for (frame, canvas) in [
+            // More pixels than the canvas.
+            (plugin_frame(8, 2, 64), (4, 2)),
+            // Buffer shorter and longer than width * height * 4.
+            (plugin_frame(4, 2, 31), (4, 2)),
+            (plugin_frame(4, 2, 36), (4, 2)),
+            // Empty.
+            (plugin_frame(0, 2, 0), (4, 2)),
+        ] {
+            let error = validate_frame(frame, canvas).unwrap_err();
+            assert!(matches!(error, HostError::InvalidOutput(_)), "{error}");
+        }
     }
 
     #[test]

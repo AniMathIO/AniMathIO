@@ -868,7 +868,7 @@ Pixel-effect calls use a frame-scaled budget (`SandboxLimits`):
 
 | Limit | Default |
 | --- | --- |
-| Frame size | 16 Mpx (`max_effect_pixels`); larger frames are rejected before any plugin code runs |
+| Frame size | 32 Mpx (`max_effect_pixels`); larger frames are rejected before any plugin code runs |
 | Memory | 64 MiB + 48 bytes per pixel, capped at 1 GiB (`effect_memory_bytes`) |
 | Fuel | `fuel_per_call` + 4,096 per pixel (`effect_fuel_per_pixel`) |
 | Epoch deadline | 1,000 ticks → ~10 s backstop (`effect_epoch_deadline_ticks`) |

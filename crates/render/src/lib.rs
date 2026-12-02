@@ -370,6 +370,14 @@ pub trait FrameSource {
 /// one wide sum per pixel of the frame.
 const BLEND_CHUNK_PIXELS: usize = 1 << 14;
 
+/// Copy a plugin's transient raster frame into a renderer frame; it is drawn like an image.
+pub(crate) fn raster_frame(raster: &animathio_core::RasterFrame) -> Frame {
+    Frame {
+        size: raster.size(),
+        pixels: raster.pixels().to_vec(),
+    }
+}
+
 /// The video frame a scene clip shows. Normally the frame due at `source_time`. When the
 /// source clock outruns the output frame rate, `evaluate` lists `source_taps` instead and
 /// the frames due at those times are averaged: a box filter over the source interval one
@@ -379,14 +387,6 @@ const BLEND_CHUNK_PIXELS: usize = 1 << 14;
 /// work); the blend reads the shared frames in place and accumulates a chunk of pixels at
 /// a time. The result depends only on the scene and the frame source, so preview, export
 /// and tests agree.
-/// Copy a plugin's transient raster frame into a renderer frame; it is drawn like an image.
-pub(crate) fn raster_frame(raster: &animathio_core::RasterFrame) -> Frame {
-    Frame {
-        size: raster.size(),
-        pixels: raster.pixels().to_vec(),
-    }
-}
-
 pub(crate) fn video_frame(
     video: &mut dyn FrameSource,
     asset: &AssetId,
