@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Cursor, Write},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 pub use cpu::CpuBackend;
@@ -176,6 +176,11 @@ impl ResourcePool {
     pub fn decoded_images(&self) -> usize {
         self.images.len()
     }
+    /// Whether `asset` currently has a decoded image retained in the pool.
+    #[must_use]
+    pub(crate) fn has_decoded_image(&self, asset: &AssetId) -> bool {
+        self.images.contains_key(asset)
+    }
     /// Number of registered encoded assets.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -199,6 +204,74 @@ impl ResourcePool {
             .collect();
         self.encoded.retain(|id, _| live.contains(id));
         self.images.retain(|id, _| live.contains(id));
+    }
+}
+
+/// Retained decoded-image paints, one per distinct image asset in the scene.
+pub(crate) const IMAGE_PAINT_CACHE_ENTRIES: usize = 32;
+
+/// Bounded LRU cache for backend-specific decoded-image paints (`Arc<Pixmap>` on CPU,
+/// `ImageData` on GPU), keyed by asset and checked against the source `Arc<Frame>`.
+pub(crate) struct ImageCache<V> {
+    clock: u64,
+    pub(crate) entries: BTreeMap<AssetId, (u64, Weak<Frame>, V)>,
+}
+
+impl<V> Default for ImageCache<V> {
+    fn default() -> Self {
+        Self {
+            clock: 0,
+            entries: BTreeMap::new(),
+        }
+    }
+}
+
+impl<V: Clone> ImageCache<V> {
+    /// Drop entries whose assets were collected by [`ResourcePool::gc`].
+    pub(crate) fn prune(&mut self, pool: &ResourcePool) {
+        self.entries
+            .retain(|id, (_, weak, _)| pool.has_decoded_image(id) && weak.strong_count() > 0);
+    }
+
+    /// Look up `id` matching `frame`, or build and cache a new entry under the LRU cap.
+    pub(crate) fn get_or_insert_with(
+        &mut self,
+        id: &AssetId,
+        frame: &Arc<Frame>,
+        build: impl FnOnce(&Arc<Frame>) -> Result<V, Error>,
+    ) -> Result<V, Error> {
+        if let Some((stamp, weak, value)) = self.entries.get_mut(id)
+            && weak
+                .upgrade()
+                .is_some_and(|cached| Arc::ptr_eq(&cached, frame))
+        {
+            self.clock += 1;
+            *stamp = self.clock;
+            return Ok(value.clone());
+        }
+        let value = build(frame)?;
+        if self.entries.len() >= IMAGE_PAINT_CACHE_ENTRIES && !self.entries.contains_key(id) {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (stamp, _, _))| *stamp)
+                .map(|(k, _)| k.clone());
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.clock += 1;
+        self.entries.insert(
+            id.clone(),
+            (self.clock, Arc::downgrade(frame), value.clone()),
+        );
+        Ok(value)
+    }
+
+    /// Number of currently cached decoded-image paints.
+    #[allow(dead_code)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
     }
 }
 
