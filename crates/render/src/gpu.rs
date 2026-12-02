@@ -11,11 +11,11 @@ use crate::cpu::{
     ShapedRun, check_vector_font_size, pixel_transform, relative_text_pixel_size, unit_transform,
     vector_path, vector_stroke,
 };
-use crate::{Backend, CpuBackend, Error, Frame, FrameSource, ResourcePool, Size, check_size};
-use animathio_core::{
-    AssetId, ClipKind, Color as CoreColor, Scene, SceneClip, VectorElement, VectorScene,
+use crate::{
+    Backend, CpuBackend, Error, Frame, FrameSource, ImageCache, ResourcePool, Size, check_size,
 };
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc, time::Duration};
+use animathio_core::{ClipKind, Color as CoreColor, Scene, SceneClip, VectorElement, VectorScene};
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 use vello::{
     AaConfig, AaSupport, Glyph, RenderParams, Renderer, RendererOptions, Scene as VelloScene,
     kurbo::{Affine, Rect},
@@ -45,7 +45,7 @@ pub struct GpuBackend {
     /// Text shaping, placeholder video frames and the CPU effect path.
     cpu: CpuBackend,
     /// Stable blobs for still images so the Vello image cache can key on them.
-    images: BTreeMap<AssetId, (Arc<Frame>, ImageData)>,
+    images: ImageCache<ImageData>,
     adapter: String,
 }
 
@@ -90,7 +90,7 @@ impl GpuBackend {
             scene: VelloScene::new(),
             target: None,
             cpu: CpuBackend::default(),
-            images: BTreeMap::new(),
+            images: ImageCache::default(),
             adapter: format!("{} ({:?})", info.name, info.backend),
         })
     }
@@ -151,6 +151,7 @@ impl GpuBackend {
         size: Size,
     ) -> Result<(), Error> {
         self.cpu.canvas = crate::cpu::fit_canvas(scene.canvas, size);
+        self.images.prune(pool);
         self.scene.reset();
         let canvas = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
         self.scene.fill(
@@ -213,14 +214,9 @@ impl GpuBackend {
         match &clip.kind {
             ClipKind::Image(id) => {
                 let frame = pool.image(id)?;
-                let image = match self.images.get(id) {
-                    Some((cached, image)) if Arc::ptr_eq(cached, &frame) => image.clone(),
-                    _ => {
-                        let image = image_data(frame.clone())?;
-                        self.images.insert(id.clone(), (frame, image.clone()));
-                        image
-                    }
-                };
+                let image = self
+                    .images
+                    .get_or_insert_with(id, &frame, |frame| image_data(frame.clone()))?;
                 self.draw_unit_image(t, image, clip, size);
             }
             ClipKind::Video(id) => {

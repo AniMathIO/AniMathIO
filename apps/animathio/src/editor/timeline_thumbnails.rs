@@ -46,7 +46,8 @@ impl<K: Ord + Clone, V> Lru<K, V> {
         Some(&*value)
     }
 
-    fn insert(&mut self, key: K, value: V) {
+    fn insert(&mut self, key: K, value: V) -> Option<V> {
+        let mut evicted = None;
         if self.entries.len() >= self.capacity && !self.entries.contains_key(&key) {
             let oldest = self
                 .entries
@@ -54,11 +55,15 @@ impl<K: Ord + Clone, V> Lru<K, V> {
                 .min_by_key(|(_, (stamp, _))| *stamp)
                 .map(|(key, _)| key.clone());
             if let Some(oldest) = oldest {
-                self.entries.remove(&oldest);
+                evicted = self.entries.remove(&oldest).map(|(_, v)| v);
             }
         }
         self.clock += 1;
-        self.entries.insert(key, (self.clock, value));
+        let replaced = self
+            .entries
+            .insert(key, (self.clock, value))
+            .map(|(_, v)| v);
+        evicted.or(replaced)
     }
 }
 
@@ -104,6 +109,8 @@ pub(super) struct Thumbnails {
     /// Decoded tiles, least recently used evicted first.
     images: Lru<Key, Option<Thumbnail>>,
     pending: BTreeSet<Key>,
+    /// Evicted/replaced images queued so the UI thread can drop them from GPUI's atlas.
+    evicted: Vec<Arc<RenderImage>>,
 }
 impl Default for Thumbnails {
     fn default() -> Self {
@@ -130,6 +137,7 @@ impl Default for Thumbnails {
             rx,
             images: Lru::new(MAX_TILES),
             pending: BTreeSet::new(),
+            evicted: Vec::new(),
         }
     }
 }
@@ -145,7 +153,13 @@ impl Thumbnails {
     }
     /// Store a decoded tile, evicting the least recently used one when full.
     fn insert(&mut self, key: Key, image: Option<Thumbnail>) {
-        self.images.insert(key, image);
+        if let Some(Some(old)) = self.images.insert(key, image) {
+            self.evicted.push(old.image);
+        }
+    }
+
+    pub(super) fn drain_evicted(&mut self) -> Vec<Arc<RenderImage>> {
+        std::mem::take(&mut self.evicted)
     }
 
     pub(super) fn get(
@@ -298,6 +312,28 @@ mod tests {
         assert_eq!(cache.images.len(), MAX_TILES);
         assert!(cache.images.contains_key(&key(0)));
         assert!(!cache.images.contains_key(&key(1)));
+    }
+
+    #[test]
+    fn evicted_tiles_are_queued_for_window_drop() {
+        let mut cache = Thumbnails::default();
+        let asset = AssetId::of(b"evict");
+        let make = |v: u8| {
+            let rgba = image::RgbaImage::from_pixel(4, 4, image::Rgba([v, 0, 0, 255]));
+            Some(Thumbnail {
+                image: Arc::new(RenderImage::new([image::Frame::new(rgba)])),
+                source_size: (4, 4),
+            })
+        };
+        for i in 0..=MAX_TILES {
+            cache.insert(
+                (asset.clone(), Time(i64::try_from(i).unwrap()), 24),
+                make(u8::try_from(i & 0xff).unwrap()),
+            );
+        }
+        let evicted = cache.drain_evicted();
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(cache.drain_evicted().len(), 0);
     }
 
     #[test]

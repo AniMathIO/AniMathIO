@@ -647,6 +647,9 @@ pub(crate) struct Editor {
     /// The markers and beat-sync panel (see `editor/markers.rs`).
     marker_panel: Option<markers::Panel>,
     scene_panel: Option<scenes::ScenePanel>,
+    /// Retired `RenderImage`s (such as closed scene-review cut thumbnails) queued
+    /// for `window.drop_image` on the next `pump_results` pass.
+    retired_images: Vec<Arc<RenderImage>>,
     reframe_panel: Option<reframe::ReframePanel>,
     /// A queued-export spec waiting for the user to confirm replacing its file.
     pending_export: Option<(crate::export_queue::JobSpec, bool)>,
@@ -1020,6 +1023,7 @@ impl Editor {
             duck_review: None,
             marker_panel: None,
             scene_panel: None,
+            retired_images: Vec::new(),
             reframe_panel: None,
             pending_export: None,
             last_export_tick: Instant::now(),
