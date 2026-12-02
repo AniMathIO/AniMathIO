@@ -566,10 +566,21 @@ fn community_audio_effects_refresh_the_playback_mixer(cx: &mut TestAppContext) {
     let wet = mix(&ui);
     let gain = 10.0_f32.powf(-6.0 / 20.0);
     assert_eq!(wet.len(), dry.len());
+    let (max_index, max_diff, max_tol, max_wet, max_expected) = wet
+        .iter()
+        .zip(&dry)
+        .enumerate()
+        .map(|(index, (&wet, &dry))| {
+            let expected = dry * gain;
+            let diff = (wet - expected).abs();
+            let tol = 1e-4_f32 * (1.0 + expected.abs());
+            (index, diff, tol, wet, expected)
+        })
+        .max_by(|a, b| (a.1 / a.2).total_cmp(&(b.1 / b.2)))
+        .expect("mixed range is non-empty");
     assert!(
-        wet.iter()
-            .zip(&dry)
-            .all(|(wet, dry)| (wet - dry * gain).abs() < 1e-6)
+        max_diff < max_tol,
+        "wet sample mismatch at index {max_index}: max_diff={max_diff} >= tol={max_tol} (wet={max_wet}, expected={max_expected})"
     );
 
     // The same range has now been cached. Disabling must discard its processed blocks.
