@@ -382,7 +382,7 @@ impl SequenceDir {
             fd
         };
         #[cfg(windows)]
-        let _handle = {
+        let dir_handle = {
             use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
             const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
             const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -413,7 +413,7 @@ impl SequenceDir {
             #[cfg(unix)]
             fd,
             #[cfg(windows)]
-            _handle,
+            _handle: dir_handle,
         })
     }
 
