@@ -52,6 +52,9 @@ impl Editor {
         for evicted in self.thumbnails.borrow_mut().drain_evicted() {
             let _ = window.drop_image(evicted);
         }
+        for retired in self.retired_images.drain(..) {
+            let _ = window.drop_image(retired);
+        }
         for warning in self.playback_effects.take_warnings() {
             self.notices.push(crate::style::Toast::warning(format!(
                 "Audio effect unavailable: {warning}"

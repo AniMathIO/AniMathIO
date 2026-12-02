@@ -96,6 +96,102 @@ fn scene_review_split_and_undo(cx: &mut TestAppContext) {
     assert_eq!(ui.read(|e| e.project.clone()), before);
 }
 
+/// Leak cycle for the scene review's cut thumbnails: every way the review ends
+/// (close button, re-analysis, apply, project reset) must release the window
+/// sprite-atlas tiles, so repeated open/close cycles keep the live count flat.
+#[gpui::test]
+fn scene_review_open_close_retires_atlas_images(cx: &mut TestAppContext) {
+    use gpui::RenderImage;
+    use std::sync::Arc;
+
+    let (project, assets) = scenes_fixture();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| e.select_only(ClipId(1), cx));
+
+    let current_thumbs = |ui: &Ui| -> Vec<Arc<RenderImage>> {
+        ui.read(|e| {
+            let panel = e.scene_panel.as_ref().expect("scene panel open");
+            assert!(!panel.busy);
+            panel.thumbnails().iter().flatten().cloned().collect()
+        })
+    };
+    let live = |ui: &mut Ui, images: &[Arc<RenderImage>]| -> usize {
+        ui.cx.update(|window, _| {
+            images
+                .iter()
+                .filter(|img| window.has_image_atlas_entry(img))
+                .count()
+        })
+    };
+    // Every thumbnail the review has ever produced: none may stay in the atlas
+    // once its review is gone, and the retire queue must drain.
+    let mut seen: Vec<Arc<RenderImage>> = Vec::new();
+    let assert_released = |ui: &mut Ui, seen: &[Arc<RenderImage>], how: &str| {
+        assert!(ui.read(|e| e.scene_panel.is_none()), "{how}: panel closed");
+        assert_eq!(live(ui, seen), 0, "{how}: atlas tiles released");
+        assert!(
+            ui.read(|e| e.retired_images.is_empty()),
+            "{how}: retire queue drained"
+        );
+    };
+
+    // Repeated open/close through the panel's close button: the per-cycle tile
+    // count is stable and nothing from earlier cycles survives.
+    let mut per_cycle = None;
+    for cycle in 0..3 {
+        ui.dispatch(actions::SceneCuts);
+        ui.settle();
+        let thumbs = current_thumbs(&ui);
+        assert!(!thumbs.is_empty(), "scene review produces cut thumbnails");
+        assert_eq!(live(&mut ui, &thumbs), thumbs.len(), "thumbnails painted");
+        assert_eq!(*per_cycle.get_or_insert(thumbs.len()), thumbs.len());
+        seen.extend(thumbs);
+        assert_eq!(live(&mut ui, &seen), per_cycle.unwrap_or_default());
+
+        let close = ui
+            .cx
+            .debug_bounds("tool-panel-close")
+            .expect("scene review close button");
+        ui.click(close.center(), gpui::Modifiers::default());
+        assert_released(&mut ui, &seen, &format!("close cycle {cycle}"));
+    }
+
+    // Re-analysing replaces the panel's thumbnails and releases the old ones.
+    ui.dispatch(actions::SceneCuts);
+    ui.settle();
+    let before = current_thumbs(&ui);
+    seen.extend(before.iter().cloned());
+    let high = ui
+        .cx
+        .debug_bounds("scene-sensitivity-high")
+        .expect("sensitivity high option");
+    ui.click(high.center(), gpui::Modifiers::default());
+    ui.settle();
+    assert_eq!(live(&mut ui, &before), 0, "re-analysis releases old tiles");
+    let after = current_thumbs(&ui);
+    assert!(!after.is_empty(), "re-analysis produces cut thumbnails");
+    seen.extend(after.iter().cloned());
+    assert_eq!(live(&mut ui, &seen), after.len());
+
+    // Applying the cuts closes the review and releases its tiles.
+    ui.update(|e, _, cx| e.apply_scenes(true, cx));
+    ui.settle();
+    assert_released(&mut ui, &seen, "apply");
+
+    // Resetting the project session with the review open releases its tiles.
+    ui.update(|e, _, cx| e.open_scenes(cx));
+    ui.settle();
+    let thumbs = current_thumbs(&ui);
+    assert_eq!(live(&mut ui, &thumbs), thumbs.len());
+    seen.extend(thumbs);
+    ui.update(|e, _, cx| {
+        e.reset_project_session();
+        cx.notify();
+    });
+    ui.settle();
+    assert_released(&mut ui, &seen, "project reset");
+}
+
 #[gpui::test]
 fn screenshot_panels_use_real_analysis(cx: &mut TestAppContext) {
     let (project, assets) = voice_and_music();

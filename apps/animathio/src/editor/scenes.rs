@@ -31,6 +31,11 @@ impl ScenePanel {
     pub(super) fn params(&self) -> &SceneParams {
         &self.params
     }
+
+    /// The cut thumbnail `RenderImage`s currently held by the panel.
+    pub(super) fn thumbnails(&self) -> &[Option<Arc<RenderImage>>] {
+        &self.thumbnails
+    }
 }
 
 impl Drop for ScenePanel {
@@ -39,6 +44,29 @@ impl Drop for ScenePanel {
     }
 }
 impl Editor {
+    /// Close the scene review panel (if open) and retire its cut thumbnails from
+    /// the window sprite atlas.
+    pub(super) fn retire_scene_panel(&mut self, window: Option<&mut Window>) {
+        if let Some(mut panel) = self.scene_panel.take() {
+            let thumbnails = std::mem::take(&mut panel.thumbnails);
+            self.retire_scene_thumbnails(thumbnails, window);
+        }
+    }
+
+    fn retire_scene_thumbnails(
+        &mut self,
+        thumbnails: Vec<Option<Arc<RenderImage>>>,
+        mut window: Option<&mut Window>,
+    ) {
+        for image in thumbnails.into_iter().flatten() {
+            if let Some(w) = window.as_deref_mut() {
+                let _ = w.drop_image(image);
+            } else {
+                self.retired_images.push(image);
+            }
+        }
+    }
+
     pub(super) fn open_scenes(&mut self, cx: &mut Context<Self>) {
         if self.scene_panel.is_some() {
             return;
@@ -63,21 +91,26 @@ impl Editor {
     fn start_scenes(&mut self, params: SceneParams, cx: &mut Context<Self>) {
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU32::new(0));
-        // A new analysis keeps the scroll position and the keyboard focus of the controls.
-        let (scroll, sensitivity_focus, min_focus, delete_focus) = match &self.scene_panel {
-            Some(p) => (
-                p.scroll.clone(),
-                p.sensitivity_focus.clone(),
-                p.min_focus.clone(),
-                p.delete_focus.clone(),
-            ),
-            None => (
-                ScrollHandle::new(),
-                tool_panel::focus_handles(3, cx),
-                tool_panel::focus_handles(4, cx),
-                tool_panel::focus_handles(4, cx),
-            ),
-        };
+        // A new analysis keeps the scroll position and the keyboard focus of the controls,
+        // while retiring any previous cut thumbnails from the window sprite atlas.
+        let (scroll, sensitivity_focus, min_focus, delete_focus, old_thumbnails) =
+            match self.scene_panel.as_mut() {
+                Some(p) => (
+                    p.scroll.clone(),
+                    p.sensitivity_focus.clone(),
+                    p.min_focus.clone(),
+                    p.delete_focus.clone(),
+                    std::mem::take(&mut p.thumbnails),
+                ),
+                None => (
+                    ScrollHandle::new(),
+                    tool_panel::focus_handles(3, cx),
+                    tool_panel::focus_handles(4, cx),
+                    tool_panel::focus_handles(4, cx),
+                    Vec::new(),
+                ),
+            };
+        self.retire_scene_thumbnails(old_thumbnails, None);
         self.scene_panel = Some(ScenePanel {
             draft: None,
             thumbnails: Vec::new(),
@@ -103,14 +136,14 @@ impl Editor {
                 })
                 .await;
             let _ = this.update(cx, |editor, cx| {
-                if let Some(panel) = editor.scene_panel.as_mut()
+                let stale = if let Some(panel) = editor.scene_panel.as_mut()
                     && Arc::ptr_eq(&panel.cancel, &identity)
                 {
                     panel.busy = false;
                     match result {
                         Ok(draft) => {
                             panel.message = format!("{} proposed cuts", draft.cuts.len());
-                            panel.thumbnails = draft
+                            let thumbnails = draft
                                 .cuts
                                 .iter()
                                 .map(|cut| {
@@ -124,9 +157,18 @@ impl Editor {
                                 })
                                 .collect();
                             panel.draft = Some(draft);
+                            Some(std::mem::replace(&mut panel.thumbnails, thumbnails))
                         }
-                        Err(e) => panel.message = e.to_string(),
+                        Err(e) => {
+                            panel.message = e.to_string();
+                            None
+                        }
                     }
+                } else {
+                    None
+                };
+                if let Some(stale) = stale {
+                    editor.retire_scene_thumbnails(stale, None);
                 }
                 cx.notify();
             });
@@ -144,7 +186,7 @@ impl Editor {
             match result {
                 Ok(command) => {
                     if self.try_execute(&command, cx) {
-                        self.scene_panel = None;
+                        self.retire_scene_panel(None);
                     }
                 }
                 Err(e) => self.error = Some(e.to_string()),
@@ -334,8 +376,8 @@ impl Editor {
                 style::secondary_button("scene-close", cx)
                     .small()
                     .label("Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.scene_panel = None;
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.retire_scene_panel(Some(window));
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -365,8 +407,8 @@ impl Editor {
         let mut tool =
             style::ToolPanel::new("scene-review", IconName::Scissors, "Split at scene changes")
                 .bottom_height(self.dock.bottom_height)
-                .on_close(cx.listener(|this, _, _, cx| {
-                    this.scene_panel = None;
+                .on_close(cx.listener(|this, _, window, cx| {
+                    this.retire_scene_panel(Some(window));
                     cx.notify();
                 }))
                 .body(panel.scroll.clone(), body);
