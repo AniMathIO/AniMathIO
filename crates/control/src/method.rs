@@ -593,6 +593,7 @@ pub fn clip_kind_label(kind: &animathio_core::ClipKind) -> String {
             _ => format!("plugin {plugin_id}"),
         },
         animathio_core::ClipKind::Vector(_) => "vector".to_owned(),
+        animathio_core::ClipKind::Raster(_) => "raster".to_owned(),
         animathio_core::ClipKind::Error(_) => "error".to_owned(),
     }
 }

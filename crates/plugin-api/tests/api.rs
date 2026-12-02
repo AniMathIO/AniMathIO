@@ -229,7 +229,7 @@ fn rejects_the_incompatible_previous_component_abi() {
 fn abi_negotiation_is_strict_and_rejects_future_requirements() {
     let mut manifest = PluginManifestToml::parse(MINIMAL_MANIFEST).unwrap();
     for api in [
-        "0.2.0", "0.2.1", "0.2.2", "1.0.0", "1.1.0", "1.2.0", "1.3.0",
+        "0.2.0", "0.2.1", "0.2.2", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0",
     ] {
         manifest.api_version = api.into();
         assert!(manifest.validate().is_ok(), "{api}");
@@ -245,7 +245,8 @@ fn abi_negotiation_is_strict_and_rejects_future_requirements() {
         "1.1.1",
         "1.2.1",
         "1.3.1",
-        "1.4.0",
+        "1.4.1",
+        "1.5.0",
         "2.0.0",
         "1.0.0-rc.1",
         "1.0.0+local",
@@ -272,6 +273,23 @@ fn abi_negotiation_is_strict_and_rejects_future_requirements() {
         manifest.kinds = vec![kind, PluginKind::ClipSource];
         assert!(manifest.validate().is_err());
     }
+    // The 1.4 raster-source world needs 1.4.0 and must stand alone too.
+    manifest.kinds = vec![PluginKind::RasterSource];
+    for api in ["1.0.0", "1.1.0", "1.2.0", "1.3.0"] {
+        manifest.api_version = api.into();
+        assert!(
+            manifest.validate().is_err(),
+            "raster-source needs 1.4.0, not {api}"
+        );
+    }
+    manifest.api_version = "1.4.0".into();
+    assert!(manifest.validate().is_ok());
+    assert_eq!(PluginKind::RasterSource.as_str(), "raster-source");
+    manifest.kinds = vec![PluginKind::RasterSource, PluginKind::ClipSource];
+    assert!(manifest.validate().is_err());
+    manifest.kinds = vec![PluginKind::RasterSource, PluginKind::Effect];
+    assert!(manifest.validate().is_err());
+    manifest.api_version = "1.1.0".into();
     manifest.kinds = vec![PluginKind::Animation];
     assert!(manifest.validate().is_err());
     manifest.kinds = vec![PluginKind::ClipSource, PluginKind::ClipSource];

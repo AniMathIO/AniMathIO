@@ -232,6 +232,10 @@ impl GpuBackend {
             ClipKind::Plugin { plugin_id, .. } => {
                 self.placeholder(t, size, &format!("PLUGIN\n{plugin_id}"))?;
             }
+            ClipKind::Raster(raster) => {
+                let image = image_data(Arc::new(crate::raster_frame(raster)))?;
+                self.draw_unit_image(t, image, clip, size);
+            }
             ClipKind::Vector(scene) => self.vector_scene(t, size, scene)?,
             ClipKind::Error(message) => {
                 self.placeholder(t, size, &format!("ERROR\n{message}"))?;

@@ -647,6 +647,7 @@ pub(super) fn kind_display(kind: &ClipKind) -> String {
             other => sentence_case(other.rsplit('.').next().unwrap_or(other)),
         },
         ClipKind::Vector(_) => "Vector".into(),
+        ClipKind::Raster(_) => "Raster".into(),
         ClipKind::Error(_) => "Error".into(),
     }
 }

@@ -396,6 +396,9 @@ impl CpuBackend {
             ClipKind::Plugin { plugin_id, .. } => {
                 self.placeholder(ctx, size, &format!("PLUGIN\n{plugin_id}"))?;
             }
+            ClipKind::Raster(raster) => {
+                draw_owned_image(ctx, crate::raster_frame(raster), clip, fit)?;
+            }
             ClipKind::Vector(scene) => {
                 self.vector_scene(ctx, size, scene)?;
             }

@@ -1,0 +1,7 @@
+api_version = "1.3.0"
+id = "com.example.glyphs"
+name = "Glyphs"
+version = "1.0.0"
+description = "Frozen ABI 1.3 fixture: text-layout glyph clusters drawn as fills"
+kinds = ["clip-source"]
+capabilities = []

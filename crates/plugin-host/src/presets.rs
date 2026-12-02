@@ -124,7 +124,7 @@ impl PresetDescriptor {
 }
 
 /// Stable kind id of a clip for preset matching: `video`, `image`, `audio`,
-/// `vector`, `error` or `plugin:<plugin-id>`.
+/// `vector`, `raster` (a resolved raster-source frame), `error` or `plugin:<plugin-id>`.
 #[must_use]
 pub fn clip_kind_id(kind: &ClipKind) -> String {
     match kind {
@@ -132,6 +132,7 @@ pub fn clip_kind_id(kind: &ClipKind) -> String {
         ClipKind::Image(_) => "image".into(),
         ClipKind::Audio(_) => "audio".into(),
         ClipKind::Vector(_) => "vector".into(),
+        ClipKind::Raster(_) => "raster".into(),
         ClipKind::Error(_) => "error".into(),
         ClipKind::Plugin { plugin_id, .. } => format!("plugin:{plugin_id}"),
     }

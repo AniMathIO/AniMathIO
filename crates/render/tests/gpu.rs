@@ -178,3 +178,37 @@ fn gpu_matches_cpu_project_background() {
     let gpu = render(&scene, &mut ctx(&BTreeMap::new(), Some(gpu)), (32, 24)).unwrap();
     compare("project-background", &cpu, &gpu);
 }
+
+#[test]
+fn gpu_matches_cpu_raster_source_clips() {
+    let Some(gpu) = gpu() else { return };
+    let scene = Scene {
+        background: [20, 20, 30, 255],
+        canvas: (0, 0),
+        clips: vec![SceneClip {
+            track: TrackId(0),
+            id: ClipId(0),
+            kind: ClipKind::Plugin {
+                plugin_id: "com.example.orbit-sphere".into(),
+                params: serde_json::json!({ "spin": 45.0 }),
+            },
+            source_time: Time(705_600_000 / 2),
+            source_taps: Vec::new(),
+            fit: animathio_core::Fit::Contain,
+            transform: Transform {
+                opacity: 0.8,
+                ..Transform::default()
+            },
+            params: BTreeMap::new(),
+            effects: Vec::new(),
+            transition: None,
+        }],
+    };
+    let mut gpu_ctx = ctx(&BTreeMap::new(), Some(gpu));
+    let mut cpu_ctx = ctx(&BTreeMap::new(), None);
+    for size in [(320, 180), (333, 187)] {
+        let cpu = render(&scene, &mut cpu_ctx, size).unwrap();
+        let gpu = render(&scene, &mut gpu_ctx, size).unwrap();
+        compare(&format!("raster-sphere-{}x{}", size.0, size.1), &cpu, &gpu);
+    }
+}

@@ -67,3 +67,7 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 [[test]]
 name = "char_slide"
 required-features = ["test-support"]
+
+[[test]]
+name = "raster"
+required-features = ["test-support"]

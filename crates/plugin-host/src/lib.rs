@@ -96,6 +96,18 @@ mod text_layout_world {
     });
 }
 
+/// ABI 1.4 adds the raster-source world: clip sources that return RGBA8 frames.
+mod raster_world {
+    wasmtime::component::bindgen!({
+        path: "../plugin-api/wit",
+        world: "raster-source-plugin",
+        with: {
+            "animathio:plugin/types": crate::animathio::plugin::types,
+            "animathio:plugin/host": crate::animathio::plugin::host,
+        },
+    });
+}
+
 mod audio;
 mod community;
 mod compat;
@@ -104,6 +116,7 @@ mod effect_params;
 mod effects;
 mod importers;
 mod presets;
+mod raster;
 mod text_layout;
 pub use audio::AudioEffectHandle;
 pub use community::{
@@ -239,6 +252,17 @@ pub struct SandboxLimits {
     /// Most keyframes one animation-preset call may return, over all curves
     /// (default: 1,000).
     pub max_preset_keys: usize,
+    /// Largest canvas, in pixels, a raster-source plugin may render (default: 32 Mpx).
+    /// Larger requests fail before any plugin code runs.
+    pub max_raster_pixels: usize,
+    /// Ceiling on the memory of one raster-source call (default: 1 GiB). The limit actually
+    /// applied is 64 MiB plus 48 bytes per requested pixel, capped here.
+    pub raster_memory_bytes: usize,
+    /// Extra fuel per requested pixel for raster-source calls, added to `fuel_per_call`
+    /// (default: 4,096, the pixel-effect allowance).
+    pub raster_fuel_per_pixel: u64,
+    /// Epoch deadline ticks for raster-source calls (default: 1,000, a ~10 s backstop).
+    pub raster_epoch_deadline_ticks: u64,
 }
 
 impl Default for SandboxLimits {
@@ -267,6 +291,10 @@ impl Default for SandboxLimits {
             max_sibling_total_bytes: 256 * 1024 * 1024,
             max_sibling_files: 256,
             max_preset_keys: 1_000,
+            max_raster_pixels: 32 * 1024 * 1024,
+            raster_memory_bytes: 1024 * 1024 * 1024,
+            raster_fuel_per_pixel: 4096,
+            raster_epoch_deadline_ticks: 1000,
         }
     }
 }
@@ -776,6 +804,8 @@ pub struct PluginHost {
     font_data: Vec<u8>,
     typeset: Arc<TypesetEngine>,
     output_cache: LruCache<[u8; 32], VectorScene>,
+    /// Frames rendered by raster-source plugins, bounded by entries and pixel bytes.
+    raster_cache: raster::RasterCache,
     cache_hits: AtomicUsize,
     cache_misses: AtomicUsize,
     /// Registry and sandboxed runner for pixel-effect plugins, shared with every
@@ -787,6 +817,8 @@ pub struct PluginHost {
     presets: BTreeMap<String, presets::PresetPlugin>,
     /// Importer plugins (API 1.1) by plugin id.
     importers: BTreeMap<String, importers::ImporterPlugin>,
+    /// Raster-source plugins (API 1.4) by plugin id.
+    rasters: BTreeMap<String, raster::RasterPlugin>,
     /// Held only so its `Drop` stops and joins the epoch ticker thread.
     _epoch_ticker: Arc<EpochTicker>,
     /// One message per plugin package that was found but could not be loaded.
@@ -833,6 +865,10 @@ impl PluginHost {
         config.wasm_component_model(true);
         config.consume_fuel(true);
         config.epoch_interruption(true);
+        // Relaxed SIMD instructions may otherwise lower to whatever the host CPU does
+        // fastest; deterministic lowering keeps plugin pixels identical across machines,
+        // so preview, export and golden tests agree everywhere.
+        config.relaxed_simd_deterministic(true);
 
         let engine = Engine::new(&config)?;
         let mut linker: Linker<HostState> = Linker::new(&engine);
@@ -883,12 +919,17 @@ impl PluginHost {
             audio_effects,
             presets: BTreeMap::new(),
             importers: BTreeMap::new(),
+            rasters: BTreeMap::new(),
             disk_cache,
             plugins: BTreeMap::new(),
             limits,
             font_data,
             typeset,
             output_cache,
+            raster_cache: raster::RasterCache::new(
+                raster::RASTER_CACHE_ENTRIES,
+                raster::RASTER_CACHE_BYTES,
+            ),
             cache_hits: AtomicUsize::new(0),
             cache_misses: AtomicUsize::new(0),
             _epoch_ticker: epoch_ticker,
@@ -913,9 +954,10 @@ impl PluginHost {
         self.cache_misses.load(Ordering::Relaxed)
     }
 
-    /// Clear output cache.
+    /// Clear the output caches (vector scenes and raster frames).
     pub fn clear_output_cache(&mut self) {
         self.output_cache.clear();
+        self.raster_cache.clear();
     }
 
     /// Load an `.amplugin` file from disk.
@@ -1053,7 +1095,7 @@ impl PluginHost {
             }
         }
         if report.changed() {
-            self.output_cache.clear();
+            self.clear_output_cache();
         }
         report
     }
@@ -1068,6 +1110,7 @@ impl PluginHost {
         self.audio_effects.unregister(plugin_id);
         self.presets.remove(plugin_id);
         self.importers.remove(plugin_id);
+        self.rasters.remove(plugin_id);
         self.community_ids.remove(plugin_id);
         existed
     }
@@ -1191,6 +1234,16 @@ impl PluginHost {
             .map_err(|e| HostError::CompilationFailed(format!("importer plugin {id}: {e}")))?;
             self.importers.insert(id.clone(), plugin);
             manifest
+        } else if package.manifest.kinds.contains(&PluginKind::RasterSource) {
+            let (plugin, manifest) = raster::RasterPlugin::register(
+                &self.linker,
+                &package.manifest,
+                &component,
+                &mut store,
+            )
+            .map_err(|e| HostError::CompilationFailed(format!("raster-source plugin {id}: {e}")))?;
+            self.rasters.insert(id.clone(), plugin);
+            manifest
         } else {
             let pre = compat::Pre::new(self.linker.instantiate_pre(&component)?, legacy);
             let instance = pre.instantiate(&mut store)?;
@@ -1294,6 +1347,58 @@ impl PluginHost {
         EffectHandle::new(Arc::clone(&self.effects))
     }
 
+    /// Whether `plugin_id` is a loaded raster-source plugin (API 1.4), which renders
+    /// with [`Self::render_raster_clip`] instead of [`Self::render_clip`].
+    #[must_use]
+    pub fn is_raster_source(&self, plugin_id: &str) -> bool {
+        self.rasters.contains_key(plugin_id)
+    }
+
+    /// Execute a raster-source plugin under sandbox protection and return its RGBA8 frame.
+    ///
+    /// Memory and fuel scale with `canvas_size` (see [`SandboxLimits::max_raster_pixels`]);
+    /// frames are cached by component, parameters, time and size.
+    pub fn render_raster_clip(
+        &mut self,
+        plugin_id: &str,
+        params: &BTreeMap<String, animathio_core::ParamValue>,
+        opaque_params: &serde_json::Value,
+        time_ticks: i64,
+        canvas_size: (u32, u32),
+    ) -> Result<animathio_core::RasterFrame, HostError> {
+        let plugin = self
+            .plugins
+            .get(plugin_id)
+            .ok_or_else(|| HostError::NotFound(plugin_id.to_string()))?;
+        let raster = self
+            .rasters
+            .get(plugin_id)
+            .ok_or_else(|| HostError::NotFound(format!("{plugin_id} (raster source)")))?;
+        let cache_key = compute_cache_key(
+            &plugin.wasm_hash,
+            time_ticks,
+            canvas_size,
+            params,
+            opaque_params,
+        );
+        if let Some(cached) = self.raster_cache.get(&cache_key) {
+            self.cache_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(cached);
+        }
+        self.cache_misses.fetch_add(1, Ordering::Relaxed);
+        let wit_params = build_wit_params(&plugin.wit_manifest, params, opaque_params);
+        let frame = raster.render(
+            &self.engine,
+            &self.typeset,
+            self.limits,
+            &wit_params,
+            time_ticks,
+            canvas_size,
+        )?;
+        self.raster_cache.put(cache_key, frame.clone());
+        Ok(frame)
+    }
+
     /// Execute a clip-source plugin under sandbox protection and return a VectorScene.
     pub fn render_clip(
         &mut self,
@@ -1307,6 +1412,11 @@ impl PluginHost {
             .plugins
             .get(plugin_id)
             .ok_or_else(|| HostError::NotFound(plugin_id.to_string()))?;
+        if self.rasters.contains_key(plugin_id) {
+            return Err(HostError::InvalidOutput(format!(
+                "{plugin_id} is a raster-source plugin; it renders pixels, not a vector scene"
+            )));
+        }
 
         // 1. Check output cache
         let cache_key = compute_cache_key(
@@ -1357,7 +1467,8 @@ impl PluginHost {
         Ok(core_scene)
     }
 
-    /// Resolve an evaluated scene by running all plugin clips and replacing them with vector scenes.
+    /// Resolve an evaluated scene by running all plugin clips and replacing them with vector
+    /// scenes, or with transient raster frames for raster-source plugins.
     /// Render can then draw it without knowing about plugins.
     /// Trapped or missing plugins are converted to `ClipKind::Error` without crashing the host.
     pub fn resolve(&mut self, scene: &CoreScene, canvas_size: (u32, u32)) -> CoreScene {
@@ -1375,15 +1486,28 @@ impl PluginHost {
                 ref params,
             } = clip.kind
             {
-                match self.render_clip(
-                    plugin_id,
-                    &clip.params,
-                    params,
-                    clip.source_time.0,
-                    canvas_size,
-                ) {
-                    Ok(vector_scene) => {
-                        resolved_clip.kind = ClipKind::Vector(vector_scene);
+                let rendered = if self.rasters.contains_key(plugin_id) {
+                    self.render_raster_clip(
+                        plugin_id,
+                        &clip.params,
+                        params,
+                        clip.source_time.0,
+                        canvas_size,
+                    )
+                    .map(ClipKind::Raster)
+                } else {
+                    self.render_clip(
+                        plugin_id,
+                        &clip.params,
+                        params,
+                        clip.source_time.0,
+                        canvas_size,
+                    )
+                    .map(ClipKind::Vector)
+                };
+                match rendered {
+                    Ok(kind) => {
+                        resolved_clip.kind = kind;
                     }
                     Err(err) => {
                         log::warn!("Plugin '{}' failed to evaluate: {}", plugin_id, err);
@@ -2621,6 +2745,13 @@ impl SandboxLimits {
             ("max-sibling-total-bytes", self.max_sibling_total_bytes),
             ("max-sibling-files", self.max_sibling_files as u64),
             ("max-preset-keys", self.max_preset_keys as u64),
+            ("max-raster-pixels", self.max_raster_pixels as u64),
+            ("raster-memory-bytes", self.raster_memory_bytes as u64),
+            ("raster-fuel-per-pixel", self.raster_fuel_per_pixel),
+            (
+                "raster-epoch-deadline-ticks",
+                self.raster_epoch_deadline_ticks,
+            ),
         ]
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
@@ -2646,6 +2777,7 @@ fn validate_kinds(manifest: &wit_types::Manifest, expected: &[&str]) -> Result<(
         "audio-effect",
         "animation-preset",
         "importer",
+        "raster-source",
     ];
     if known
         .iter()

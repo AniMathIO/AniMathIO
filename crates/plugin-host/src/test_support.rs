@@ -24,6 +24,7 @@ fn packages() -> &'static (tempfile::TempDir, Vec<PluginPackage>) {
             "animations",
             "import-manim",
             "examples/hello",
+            "examples/orbit-sphere",
         ] {
             let mut command = if cfg!(target_os = "linux") {
                 let mut command = Command::new("nice");
@@ -72,7 +73,8 @@ pub fn packages_for_tests() -> &'static [PluginPackage] {
     &packages().1
 }
 
-/// A host with the first-party text, shapes, LaTeX, graph, effects, animations and importer plugins, built once per test process.
+/// A host with the first-party text, shapes, LaTeX, graph, effects, animations and importer
+/// plugins plus the `hello` and `orbit-sphere` (raster-source) examples, built once per test process.
 pub fn host() -> PluginHost {
     let (cache, packages) = packages();
     let mut host = PluginHost::new(cache.path()).unwrap();

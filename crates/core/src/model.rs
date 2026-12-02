@@ -250,6 +250,11 @@ pub enum ClipKind {
     },
     /// Resolved vector scene, e.g. produced by a plugin or vector clip source.
     Vector(crate::VectorScene),
+    /// Pixels a raster-source plugin rendered for one frame. Transient: only plugin
+    /// resolution creates it, project validation rejects it and it never serializes,
+    /// so the project schema is unchanged.
+    #[serde(skip)]
+    Raster(crate::RasterFrame),
     /// Errored clip, containing an error message.
     Error(String),
 }
@@ -689,6 +694,9 @@ impl Project {
                     }
                     ClipKind::Plugin { .. } | ClipKind::Error(_) => {}
                     ClipKind::Vector(scene) => scene.validate()?,
+                    ClipKind::Raster(_) => {
+                        return Err(invalid("raster frames are transient render output"));
+                    }
                 }
                 validate_clip_effects_and_animations(clip)?;
                 let parameter_values = clip.params.values().chain(

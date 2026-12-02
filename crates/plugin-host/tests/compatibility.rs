@@ -194,3 +194,34 @@ fn frozen_1_2_colored_source_world_still_loads_and_renders_inline_colour() {
         "the 1.2 per-path colours reach the scene: {colours:?}"
     );
 }
+
+#[test]
+fn frozen_1_3_text_layout_world_still_loads_and_renders_on_the_1_4_host() {
+    let (_cache, mut host, id) = host(include_bytes!("fixtures/glyphs-1.0.0.amplugin"));
+    assert_eq!(id, "com.example.glyphs");
+    let plugin = host.get_plugin(&id).unwrap();
+    assert_eq!(plugin.manifest.api_version, "1.3.0");
+    assert_eq!(plugin.wit_manifest.kinds, ["clip-source"]);
+    assert!(!host.is_raster_source(&id));
+    let scene = host
+        .render_clip(
+            &id,
+            &BTreeMap::new(),
+            &serde_json::json!({ "text": "Hi!" }),
+            0,
+            (320, 180),
+        )
+        .unwrap();
+    // The 1.3 `layout-text` import still answers: one colour per glyph cluster, alternating.
+    let colours: Vec<_> = scene
+        .elements
+        .iter()
+        .filter_map(|element| match element {
+            animathio_core::VectorElement::FillPath { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert!(colours.len() >= 3, "{colours:?}");
+    assert!(colours.contains(&animathio_core::Color::rgba(240, 80, 60, 255)));
+    assert!(colours.contains(&animathio_core::Color::rgba(60, 140, 240, 255)));
+}
