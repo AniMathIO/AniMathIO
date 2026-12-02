@@ -29,8 +29,9 @@ pub struct CpuBackend {
     /// Renderer resources reused across frames: `vello_cpu`'s glyph prep and atlas caches
     /// maintain bounded entries across renders, so text-heavy scenes reuse glyph work.
     resources: Resources,
-    /// Decoded-image paints keyed by asset, bounded by [`crate::IMAGE_PAINT_CACHE_ENTRIES`]
-    /// and pruned whenever [`ResourcePool::gc`] drops an image.
+    /// Decoded-image paints keyed by asset, LRU-bounded by both
+    /// [`crate::IMAGE_PAINT_CACHE_ENTRIES`] and [`crate::IMAGE_PAINT_CACHE_BYTES`] of
+    /// decoded pixels, and pruned whenever [`ResourcePool::gc`] drops an image.
     images: ImageCache<Arc<Pixmap>>,
 }
 
@@ -860,5 +861,93 @@ mod tests {
             .render(&Scene::default(), &mut pool, &mut video, (64, 64))
             .expect("render after gc");
         assert_eq!(backend.images.len(), 0, "gc'd image paints must be pruned");
+        assert_eq!(backend.images.bytes(), 0);
+    }
+
+    #[test]
+    fn image_cache_evicts_by_byte_budget_and_bypasses_oversized_images() {
+        const ENTRY_BYTES: usize = 64 * 64 * 4; // 16 KiB per image
+        const BYTE_BUDGET: usize = ENTRY_BYTES * 3; // 48 KiB (well below 32 entries)
+        let mut backend = CpuBackend {
+            images: ImageCache::with_limits(IMAGE_PAINT_CACHE_ENTRIES, BYTE_BUDGET),
+            ..CpuBackend::default()
+        };
+        let mut pool = ResourcePool::default();
+        let mut video = crate::PlaceholderFrameSource::default();
+
+        let sized_png = |pool: &mut ResourcePool, seed: u8, width: u32, height: u32| {
+            let frame = Frame {
+                size: (width, height),
+                pixels: vec![seed; width as usize * height as usize * 4],
+            };
+            let mut bytes = Vec::new();
+            frame.write_png(&mut bytes).expect("encode png");
+            pool.add(bytes)
+        };
+
+        // Render 8 distinct 16 KiB images: count stays under 32, but total decoded
+        // bytes (128 KiB) exceed the 48 KiB budget, so older entries must be evicted.
+        let ids: Vec<AssetId> = (0..8)
+            .map(|i| sized_png(&mut pool, u8::try_from(i).expect("small"), 64, 64))
+            .collect();
+        for id in &ids {
+            backend
+                .render(&image_scene(id.clone()), &mut pool, &mut video, (64, 64))
+                .expect("render");
+            assert!(
+                backend.images.bytes() <= BYTE_BUDGET,
+                "retained bytes {} exceeded budget {}",
+                backend.images.bytes(),
+                BYTE_BUDGET
+            );
+        }
+        assert_eq!(backend.images.len(), 3);
+        assert_eq!(backend.images.bytes(), BYTE_BUDGET);
+        assert!(backend.images.entries.contains_key(&ids[5]));
+        assert!(backend.images.entries.contains_key(&ids[6]));
+        assert!(backend.images.entries.contains_key(&ids[7]));
+
+        // Touch `ids[5]` (oldest of the 3), then render an oversized 64 KiB image
+        // (128x128 > 48 KiB budget): it renders cleanly without entering the cache
+        // and without evicting existing entries.
+        backend
+            .render(
+                &image_scene(ids[5].clone()),
+                &mut pool,
+                &mut video,
+                (64, 64),
+            )
+            .expect("touch oldest");
+        let oversized = sized_png(&mut pool, 250, 128, 128);
+        backend
+            .render(
+                &image_scene(oversized.clone()),
+                &mut pool,
+                &mut video,
+                (64, 64),
+            )
+            .expect("render oversized");
+        assert!(
+            !backend.images.entries.contains_key(&oversized),
+            "oversized image must bypass the cache"
+        );
+        assert_eq!(backend.images.len(), 3);
+        assert_eq!(backend.images.bytes(), BYTE_BUDGET);
+        assert!(backend.images.entries.contains_key(&ids[5]));
+        assert!(backend.images.entries.contains_key(&ids[6]));
+        assert!(backend.images.entries.contains_key(&ids[7]));
+
+        // Rendering another normal-sized image evicts `ids[6]` (now LRU) and keeps
+        // `ids[5]`, `ids[7]`, and the new entry within the byte budget.
+        let extra = sized_png(&mut pool, 99, 64, 64);
+        backend
+            .render(&image_scene(extra.clone()), &mut pool, &mut video, (64, 64))
+            .expect("render extra");
+        assert_eq!(backend.images.len(), 3);
+        assert_eq!(backend.images.bytes(), BYTE_BUDGET);
+        assert!(backend.images.entries.contains_key(&ids[5]));
+        assert!(!backend.images.entries.contains_key(&ids[6]));
+        assert!(backend.images.entries.contains_key(&ids[7]));
+        assert!(backend.images.entries.contains_key(&extra));
     }
 }

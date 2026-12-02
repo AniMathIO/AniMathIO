@@ -210,19 +210,52 @@ impl ResourcePool {
 /// Retained decoded-image paints, one per distinct image asset in the scene.
 pub(crate) const IMAGE_PAINT_CACHE_ENTRIES: usize = 32;
 
+/// Byte budget for retained decoded-image paints (256 MiB). On the CPU backend,
+/// each cached `Pixmap` owns a premultiplied copy of the decoded RGBA8 buffer
+/// (32 distinct 8K stills would otherwise retain ~3.96 GiB alongside
+/// `ResourcePool`). Single images larger than this budget bypass the cache.
+pub(crate) const IMAGE_PAINT_CACHE_BYTES: usize = 256 * 1024 * 1024;
+
+/// Cached entry in [`ImageCache`]: LRU stamp, decoded RGBA byte footprint, weak
+/// pointer to the source `Frame`, and backend paint value.
+pub(crate) struct ImageCacheEntry<V> {
+    stamp: u64,
+    bytes: usize,
+    weak: Weak<Frame>,
+    value: V,
+}
+
 /// Bounded LRU cache for backend-specific decoded-image paints (`Arc<Pixmap>` on CPU,
 /// `ImageData` on GPU), keyed by asset and checked against the source `Arc<Frame>`.
 pub(crate) struct ImageCache<V> {
     clock: u64,
-    pub(crate) entries: BTreeMap<AssetId, (u64, Weak<Frame>, V)>,
+    max_entries: usize,
+    max_bytes: usize,
+    total_bytes: usize,
+    pub(crate) entries: BTreeMap<AssetId, ImageCacheEntry<V>>,
 }
 
 impl<V> Default for ImageCache<V> {
     fn default() -> Self {
+        Self::with_limits(IMAGE_PAINT_CACHE_ENTRIES, IMAGE_PAINT_CACHE_BYTES)
+    }
+}
+
+impl<V> ImageCache<V> {
+    pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             clock: 0,
+            max_entries,
+            max_bytes,
+            total_bytes: 0,
             entries: BTreeMap::new(),
         }
+    }
+
+    /// Total decoded RGBA bytes currently retained across cached entries.
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> usize {
+        self.total_bytes
     }
 }
 
@@ -230,40 +263,65 @@ impl<V: Clone> ImageCache<V> {
     /// Drop entries whose assets were collected by [`ResourcePool::gc`].
     pub(crate) fn prune(&mut self, pool: &ResourcePool) {
         self.entries
-            .retain(|id, (_, weak, _)| pool.has_decoded_image(id) && weak.strong_count() > 0);
+            .retain(|id, entry| pool.has_decoded_image(id) && entry.weak.strong_count() > 0);
+        self.total_bytes = self.entries.values().map(|entry| entry.bytes).sum();
     }
 
-    /// Look up `id` matching `frame`, or build and cache a new entry under the LRU cap.
+    /// Look up `id` matching `frame`, or build and cache a new entry under both the
+    /// entry-count and byte-budget LRU caps. Single images larger than `max_bytes`
+    /// bypass the cache without evicting existing entries.
     pub(crate) fn get_or_insert_with(
         &mut self,
         id: &AssetId,
         frame: &Arc<Frame>,
         build: impl FnOnce(&Arc<Frame>) -> Result<V, Error>,
     ) -> Result<V, Error> {
-        if let Some((stamp, weak, value)) = self.entries.get_mut(id)
-            && weak
+        if let Some(entry) = self.entries.get_mut(id)
+            && entry
+                .weak
                 .upgrade()
                 .is_some_and(|cached| Arc::ptr_eq(&cached, frame))
         {
             self.clock += 1;
-            *stamp = self.clock;
-            return Ok(value.clone());
+            entry.stamp = self.clock;
+            return Ok(entry.value.clone());
         }
         let value = build(frame)?;
-        if self.entries.len() >= IMAGE_PAINT_CACHE_ENTRIES && !self.entries.contains_key(id) {
-            let oldest = self
+        let entry_bytes = frame.pixels.len();
+        if entry_bytes > self.max_bytes || self.max_entries == 0 {
+            if let Some(old) = self.entries.remove(id) {
+                self.total_bytes -= old.bytes;
+            }
+            return Ok(value);
+        }
+        if let Some(old) = self.entries.remove(id) {
+            self.total_bytes -= old.bytes;
+        }
+        while self.entries.len() >= self.max_entries
+            || self.total_bytes > self.max_bytes - entry_bytes
+        {
+            let Some(oldest) = self
                 .entries
                 .iter()
-                .min_by_key(|(_, (stamp, _, _))| *stamp)
-                .map(|(k, _)| k.clone());
-            if let Some(oldest) = oldest {
-                self.entries.remove(&oldest);
+                .min_by_key(|(_, entry)| entry.stamp)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&oldest) {
+                self.total_bytes -= evicted.bytes;
             }
         }
         self.clock += 1;
+        self.total_bytes += entry_bytes;
         self.entries.insert(
             id.clone(),
-            (self.clock, Arc::downgrade(frame), value.clone()),
+            ImageCacheEntry {
+                stamp: self.clock,
+                bytes: entry_bytes,
+                weak: Arc::downgrade(frame),
+                value: value.clone(),
+            },
         );
         Ok(value)
     }
