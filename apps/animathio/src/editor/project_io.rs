@@ -32,6 +32,7 @@ impl Editor {
         self.snap_line = None;
         self.failed_effect_clips.clear();
         self.end_gizmo();
+        self.viewer_state.clear_caches();
         self.fields = fields::FieldPool::default();
         self.waveforms.borrow_mut().clear();
         self.audio_inspector_track = None;

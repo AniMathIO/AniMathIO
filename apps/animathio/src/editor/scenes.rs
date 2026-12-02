@@ -7,6 +7,7 @@ use animathio_control::{SceneDraft, SceneParams, detect_scenes, scene_command};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 pub(super) struct ScenePanel {
     draft: Option<SceneDraft>,
+    thumbnails: Vec<Option<Arc<RenderImage>>>,
     params: SceneParams,
     cancel: Arc<AtomicBool>,
     progress: Arc<AtomicU32>,
@@ -79,6 +80,7 @@ impl Editor {
         };
         self.scene_panel = Some(ScenePanel {
             draft: None,
+            thumbnails: Vec::new(),
             params: params.clone(),
             cancel: cancel.clone(),
             progress: progress.clone(),
@@ -108,6 +110,19 @@ impl Editor {
                     match result {
                         Ok(draft) => {
                             panel.message = format!("{} proposed cuts", draft.cuts.len());
+                            panel.thumbnails = draft
+                                .cuts
+                                .iter()
+                                .map(|cut| {
+                                    (cut.thumbnail.len() == 96 * 54).then(|| {
+                                        let rgba = image::RgbaImage::from_fn(96, 54, |x, y| {
+                                            let v = cut.thumbnail[(y * 96 + x) as usize];
+                                            image::Rgba([v, v, v, 255])
+                                        });
+                                        Arc::new(RenderImage::new([image::Frame::new(rgba)]))
+                                    })
+                                })
+                                .collect();
                             panel.draft = Some(draft);
                         }
                         Err(e) => panel.message = e.to_string(),
@@ -276,13 +291,9 @@ impl Editor {
             let mut rows = div().id("scene-cuts").flex().flex_col().gap_1();
             for (i, cut) in draft.cuts.iter().enumerate() {
                 let mut row = div().flex().items_center().gap_2();
-                if cut.thumbnail.len() == 96 * 54 {
-                    let rgba = image::RgbaImage::from_fn(96, 54, |x, y| {
-                        let v = cut.thumbnail[(y * 96 + x) as usize];
-                        image::Rgba([v, v, v, 255])
-                    });
+                if let Some(Some(thumb)) = panel.thumbnails.get(i) {
                     row = row.child(
-                        img(Arc::new(RenderImage::new([image::Frame::new(rgba)])))
+                        img(thumb.clone())
                             .w(px(96.))
                             .h(px(54.))
                             .flex_shrink_0()

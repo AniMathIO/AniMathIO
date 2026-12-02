@@ -49,6 +49,9 @@ impl Editor {
 
     pub(super) fn pump_results(&mut self, window: &mut Window) -> bool {
         let mut changed = false;
+        for evicted in self.thumbnails.borrow_mut().drain_evicted() {
+            let _ = window.drop_image(evicted);
+        }
         for warning in self.playback_effects.take_warnings() {
             self.notices.push(crate::style::Toast::warning(format!(
                 "Audio effect unavailable: {warning}"

@@ -17,6 +17,12 @@ pub(super) struct ViewerState {
 }
 
 impl ViewerState {
+    /// Drop project-scoped cached source dimensions and ink bounds.
+    pub(super) fn clear_caches(&mut self) {
+        self.source_sizes.clear();
+        self.content = None;
+    }
+
     /// Offset of the clip's ink from its own centre, in unit-box fractions (zero without bounds).
     fn content_offset(&self, id: ClipId) -> [f64; 2] {
         self.content

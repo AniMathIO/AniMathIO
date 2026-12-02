@@ -603,9 +603,27 @@ impl Editor {
     }
 
     pub(super) fn media_pool(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        self.media_view
+        if self
+            .media_view
             .thumbnails
-            .retain(|id, _| self.project.assets().contains_key(id));
+            .keys()
+            .any(|id| !self.project.assets().contains_key(id))
+        {
+            let removed: Vec<_> = self
+                .media_view
+                .thumbnails
+                .keys()
+                .filter(|id| !self.project.assets().contains_key(*id))
+                .cloned()
+                .collect();
+            for id in removed {
+                if let Some(Some(thumb)) = self.media_view.thumbnails.remove(&id) {
+                    for frame in thumb.frames {
+                        let _ = window.drop_image(frame);
+                    }
+                }
+            }
+        }
         if self.media_view.tab_focus.is_empty() {
             self.media_view.tab_focus = LeftTab::ALL
                 .into_iter()
