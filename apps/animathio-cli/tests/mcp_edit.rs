@@ -659,3 +659,131 @@ fn marker_tools_add_list_remove_and_reject_bad_input() {
     drop(session);
     let _ = child.wait();
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn add_media_sequence_imports_retimes_renders_and_preserves_source_metadata() {
+    let dir = tempdir().unwrap();
+    let seq_dir = dir.path().join("seq");
+    std::fs::create_dir(&seq_dir).unwrap();
+    for (i, rgba) in [
+        [240, 20, 20, 255],
+        [20, 240, 20, 255],
+        [20, 20, 240, 128],
+        [240, 240, 20, 0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        image::RgbaImage::from_pixel(16, 16, image::Rgba(rgba))
+            .save(seq_dir.join(format!("frame_{:04}.png", i + 1)))
+            .unwrap();
+    }
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
+        .args(["mcp", "--project"])
+        .arg(empty_project(dir.path()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut session = Session {
+        stdout: BufReader::new(child.stdout.take().unwrap()),
+        stdin: child.stdin.take().unwrap(),
+        next: 0,
+    };
+    session.request(
+        "initialize",
+        json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"seq-test","version":"0.0.0"}}),
+    );
+    session.json_tool(
+        "set_canvas",
+        json!({"width": 16, "height": 16, "background_color": "#000000ff"}),
+    );
+
+    let added = session.json_tool(
+        "add_media_sequence",
+        json!({
+            "directory": seq_dir,
+            "pattern": "frame_%04d.png",
+            "start_number": 1,
+            "frame_rate": "10",
+            "source_script": "scenes/orbit.blend",
+            "source_hash": "sha256:cafebabe"
+        }),
+    );
+    assert_eq!(added["frames"], 4);
+    assert_eq!(added["has_alpha"], true);
+    let clip_id = added["clip_id"].as_u64().unwrap().to_string();
+
+    let state = session.json_tool("get_project_state", json!({}));
+    let clip = state["project"]["tracks"][0]["clips"][&clip_id].clone();
+    assert_eq!(
+        clip["params"]["source_script"]["String"],
+        "scenes/orbit.blend"
+    );
+    assert_eq!(clip["params"]["source_hash"]["String"], "sha256:cafebabe");
+
+    // Seek to frame 1 (100 ms at 10 fps -> green).
+    let frame1_png = dir.path().join("f1.png");
+    session.json_tool(
+        "render_frame",
+        json!({"time_ms": 100, "output": frame1_png}),
+    );
+    assert_eq!(
+        image::open(&frame1_png)
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [20, 240, 20, 255]
+    );
+
+    // Retime 2x reversed, then check frame 0 (now the last/transparent frame over black bg).
+    session.json_tool(
+        "set_clip_speed",
+        json!({"clip_id": clip_id, "numerator": 2, "denominator": 1, "reverse": true}),
+    );
+    let rev0_png = dir.path().join("rev0.png");
+    session.json_tool("render_frame", json!({"time_ms": 0, "output": rev0_png}));
+    assert_eq!(
+        image::open(&rev0_png).unwrap().to_rgba8().get_pixel(0, 0).0,
+        [0, 0, 0, 255]
+    );
+
+    // Save .amio and confirm schema stays on v8 and reloads cleanly, then undo the retime and import.
+    let saved = dir.path().join("seq.amio");
+    session.tool("save_project", json!({"path": saved}));
+    assert_eq!(animathio_format::SCHEMA_VERSION, 8);
+    let reloaded = animathio_format::read_amio(
+        std::fs::File::open(&saved).unwrap(),
+        animathio_format::Limits::default(),
+    )
+    .unwrap();
+    let reloaded_clip = reloaded.project.tracks()[0]
+        .clips()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(
+        reloaded_clip.params.get("source_script"),
+        Some(&animathio_core::ParamValue::String(
+            "scenes/orbit.blend".into()
+        ))
+    );
+    assert_eq!(
+        reloaded_clip.params.get("source_hash"),
+        Some(&animathio_core::ParamValue::String(
+            "sha256:cafebabe".into()
+        ))
+    );
+
+    session.json_tool("undo", json!({}));
+    session.json_tool("undo", json!({}));
+    let after_undo = session.json_tool("get_project_state", json!({}));
+    assert_eq!(after_undo["project"]["tracks"], json!([]));
+
+    drop(session);
+    assert!(child.wait().unwrap().success());
+}

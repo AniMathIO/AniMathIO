@@ -450,9 +450,24 @@ impl ControlHandler for HeadlessHandler {
                 self.playing = false;
                 serde_json::to_value(())?
             }
-            Call::MediaAdd { path } => {
+            Call::MediaAdd {
+                path,
+                source_script,
+                source_hash,
+            } => {
+                let (id, bytes, command, result) = crate::prepare_media_import_with_source(
+                    &self.project,
+                    &path,
+                    source_script.as_deref(),
+                    source_hash.as_deref(),
+                )?;
+                self.history.execute(&mut self.project, &command)?;
+                self.assets.insert(id, bytes);
+                result
+            }
+            Call::MediaAddSequence { params } => {
                 let (id, bytes, command, result) =
-                    crate::prepare_media_import(&self.project, &path)?;
+                    crate::prepare_sequence_import(&self.project, &params)?;
                 self.history.execute(&mut self.project, &command)?;
                 self.assets.insert(id, bytes);
                 result

@@ -9,6 +9,12 @@ pub const MAX_DIMENSION: u32 = 8192;
 pub const MAX_PIXELS: usize = 32 * 1024 * 1024;
 /// Maximum indexed frames/samples per track.
 pub const MAX_FRAMES: u64 = 1_000_000;
+/// Maximum frames accepted in a single PNG image sequence.
+pub const MAX_SEQUENCE_FRAMES: usize = 10_000;
+/// Maximum encoded bytes accepted for a single PNG frame inside a sequence (64 MiB).
+pub const MAX_SEQUENCE_FRAME_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum total encoded bytes accepted for a PNG image sequence container (256 MiB).
+pub const MAX_SEQUENCE_BYTES: usize = MAX_INPUT_BYTES;
 /// Maximum native audio sample rate.
 pub const MAX_SAMPLE_RATE: u32 = 192_000;
 /// Maximum interleaved PCM samples in a single request (64 MiB).
@@ -48,8 +54,8 @@ pub(crate) fn input(bytes: &[u8]) -> Result<()> {
     if bytes.len() > MAX_INPUT_BYTES || bytes.len() < 8 {
         return Err(invalid());
     }
-    // Bound MP4's expanded sample tables *before* the demuxer allocates them.
-    if &bytes[4..8] == b"ftyp" {
+    // Bound MP4/MOV's expanded sample tables *before* the demuxer allocates them.
+    if crate::backend::isobmff_container(bytes) {
         boxes(bytes, 0)?;
     }
     Ok(())

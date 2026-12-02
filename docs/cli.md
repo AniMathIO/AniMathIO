@@ -212,8 +212,10 @@ animathio-cli validate sample.amio
 Create a new `.amio` project from one video or audio file (the file is embedded as a
 content-addressed asset and must be at most 1 GiB). A video with an audio stream
 becomes linked video and audio clips on separate tracks (they move, trim, split and
-delete together); a video without audio stays video-only. Use MCP `add_media` to add
-media, including images, to an existing project.
+delete together); a video without audio stays video-only. Alpha channels in VP9
+WebM (`yuva420p`) and Apple ProRes 4444 MOV (`ap4h`/`ap4x`) are preserved and
+composited over lower tracks. Use MCP `add_media` to add media, including images, or
+MCP `add_media_sequence` to import a numbered PNG sequence, to an existing project.
 
 <!-- help:import-media -->
 ```text

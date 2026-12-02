@@ -86,6 +86,7 @@ fn lists_tools_adds_a_clip_and_renders_a_frame() {
         "add_graph",
         "import_manim_scene",
         "add_media",
+        "add_media_sequence",
         "add_animation",
         "update_element",
         "remove_element",

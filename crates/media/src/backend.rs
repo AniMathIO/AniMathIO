@@ -201,8 +201,18 @@ impl VideoDecoder for FilmCraftVideoDecoder {
     }
 }
 
+pub(crate) fn isobmff_container(bytes: &[u8]) -> bool {
+    bytes.len() >= 8
+        && matches!(
+            &bytes[4..8],
+            b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip"
+        )
+}
+
 fn indexed_container(bytes: &[u8]) -> bool {
-    bytes.get(4..8) == Some(b"ftyp") || bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+    isobmff_container(bytes)
+        || bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+        || crate::sequence::is_sequence(bytes)
 }
 
 /// Open audio-only media (WAV, MP3, FLAC, Vorbis, Opus, ...) as a streaming source: the
@@ -291,6 +301,9 @@ impl MediaBackend for FilmCraftBackend {
         self.probe_bytes("media", Self::load(path)?)
     }
     fn probe_bytes(&self, name: &str, bytes: Arc<[u8]>) -> Result<MediaInfo> {
+        if crate::sequence::is_sequence(&bytes) {
+            return crate::sequence::probe_sequence(&bytes);
+        }
         if !indexed_container(&bytes) {
             let source = bounded_audio(&bytes)?;
             let pcm = source.info();
@@ -320,6 +333,9 @@ impl MediaBackend for FilmCraftBackend {
         self.open_video_bytes("media", Self::load(path)?)
     }
     fn open_video_bytes(&self, name: &str, bytes: Arc<[u8]>) -> Result<Box<dyn VideoDecoder>> {
+        if crate::sequence::is_sequence(&bytes) {
+            return crate::sequence::open_sequence(bytes);
+        }
         if !indexed_container(&bytes) {
             return Err(MediaError::NoStream("video"));
         }
@@ -348,6 +364,9 @@ impl MediaBackend for FilmCraftBackend {
         self.open_audio_bytes("media", Self::load(path)?)
     }
     fn open_audio_bytes(&self, name: &str, bytes: Arc<[u8]>) -> Result<Box<dyn AudioDecoder>> {
+        if crate::sequence::is_sequence(&bytes) {
+            return Err(MediaError::NoStream("audio"));
+        }
         if !indexed_container(&bytes) {
             let source = bounded_audio(&bytes)?;
             let stream = source.info();
