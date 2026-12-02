@@ -55,7 +55,9 @@ mod handler;
 mod headless;
 mod media_import;
 mod method;
-pub use media_import::prepare_media_import;
+pub use media_import::{
+    prepare_media_import, prepare_media_import_with_source, prepare_sequence_import,
+};
 mod captions;
 mod path;
 mod placement;
@@ -107,12 +109,12 @@ pub use handler::{ControlHandler, ControlReply, dispatch, from_value};
 pub use headless::HeadlessHandler;
 pub use method::{
     AssetInfo, Call, ClipAdded, ClipInfo, ExportParams, GraphAddParams, ImportManimParams,
-    ImportManimResult, MathAddParams, ProjectState, RenderFrameParams, RenderFrameResult, Timeline,
-    TrackInfo, clip_kind_label, media_type_of, timeline_of,
+    ImportManimResult, MathAddParams, MediaAddSequenceParams, ProjectState, RenderFrameParams,
+    RenderFrameResult, Timeline, TrackInfo, clip_kind_label, media_type_of, timeline_of,
 };
 pub use path::{
-    ensure_distinct_from_project, read_bounded, same_file, validate_existing_file,
-    validate_output_file,
+    ensure_distinct_from_project, read_bounded, read_bounded_canonical, same_file,
+    validate_existing_file, validate_output_file,
 };
 pub use server::{
     ControlServer, MAX_REQUEST_BYTES, RunningServer, SocketSpec, default_socket_spec,

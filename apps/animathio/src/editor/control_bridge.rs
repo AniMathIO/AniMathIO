@@ -121,14 +121,55 @@ impl Editor {
                 .detach();
                 continue;
             }
-            if let Call::MediaAdd { path } = &call {
+            if let Call::MediaAdd {
+                path,
+                source_script,
+                source_hash,
+            } = &call
+            {
                 let path = path.clone();
+                let source_script = source_script.clone();
+                let source_hash = source_hash.clone();
                 let expected = self.project.clone();
                 let snapshot = expected.clone();
                 cx.spawn(async move |this, cx| {
                     let prepared = cx
                         .background_spawn(async move {
-                            animathio_control::prepare_media_import(&snapshot, &path)
+                            animathio_control::prepare_media_import_with_source(
+                                &snapshot,
+                                &path,
+                                source_script.as_deref(),
+                                source_hash.as_deref(),
+                            )
+                        })
+                        .await;
+                    let _ = this.update(cx, |editor, cx| {
+                        let result = prepared.and_then(|(id, bytes, command, result)| {
+                            if editor.project != expected {
+                                return Err(ControlError::Other(
+                                    "project changed during import; retry".into(),
+                                ));
+                            }
+                            editor.history.execute(&mut editor.project, &command)?;
+                            Arc::make_mut(&mut editor.assets).insert(id, bytes);
+                            editor.worker.load(editor.assets.clone());
+                            editor.after_edit(cx);
+                            Ok(result)
+                        });
+                        let _ = reply.send(result);
+                    });
+                })
+                .detach();
+                continue;
+            }
+            if let Call::MediaAddSequence { params } = &call {
+                let params = params.clone();
+                let expected = self.project.clone();
+                let snapshot = expected.clone();
+                cx.spawn(async move |this, cx| {
+                    let prepared = cx
+                        .background_spawn(async move {
+                            animathio_control::prepare_sequence_import(&snapshot, &params)
                         })
                         .await;
                     let _ = this.update(cx, |editor, cx| {
@@ -158,7 +199,7 @@ impl Editor {
                     let result = cx
                         .background_spawn(async move {
                             let canonical = validate_existing_file(&path)?;
-                            let bytes = read_bounded(
+                            let bytes = read_bounded_canonical(
                                 &canonical,
                                 animathio_format::Limits::default().asset_bytes,
                             )?;
@@ -480,9 +521,27 @@ impl Editor {
                 cx.notify();
                 serde_json::to_value(())?
             }
-            Call::MediaAdd { path } => {
+            Call::MediaAdd {
+                path,
+                source_script,
+                source_hash,
+            } => {
                 let (id, bytes, command, result) =
-                    animathio_control::prepare_media_import(&self.project, &path)?;
+                    animathio_control::prepare_media_import_with_source(
+                        &self.project,
+                        &path,
+                        source_script.as_deref(),
+                        source_hash.as_deref(),
+                    )?;
+                self.history.execute(&mut self.project, &command)?;
+                Arc::make_mut(&mut self.assets).insert(id, bytes);
+                self.worker.load(self.assets.clone());
+                self.after_edit(cx);
+                result
+            }
+            Call::MediaAddSequence { params } => {
+                let (id, bytes, command, result) =
+                    animathio_control::prepare_sequence_import(&self.project, &params)?;
                 self.history.execute(&mut self.project, &command)?;
                 Arc::make_mut(&mut self.assets).insert(id, bytes);
                 self.worker.load(self.assets.clone());
@@ -676,7 +735,8 @@ impl Editor {
 
     pub(super) fn import_control_asset(&mut self, path: &Path) -> Result<AssetInfo, ControlError> {
         let canonical = validate_existing_file(path)?;
-        let bytes = read_bounded(&canonical, animathio_format::Limits::default().asset_bytes)?;
+        let bytes =
+            read_bounded_canonical(&canonical, animathio_format::Limits::default().asset_bytes)?;
         let id = AssetId::of(&bytes);
         let name = canonical
             .file_name()
@@ -692,7 +752,7 @@ impl Editor {
 
     pub(super) fn import_control_v1(&mut self, path: &Path) -> Result<(), ControlError> {
         let canonical = validate_existing_file(path)?;
-        let bytes = read_bounded(
+        let bytes = read_bounded_canonical(
             &canonical,
             animathio_import_v1::ImportLimits::default().inflated_bytes,
         )?;

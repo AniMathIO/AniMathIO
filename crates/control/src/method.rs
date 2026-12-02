@@ -226,6 +226,27 @@ pub struct ClipInfo {
     pub source_offset: Time,
 }
 
+/// Arguments for `media.add_sequence`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaAddSequenceParams {
+    /// Existing directory containing the numbered PNG frames.
+    pub directory: PathBuf,
+    /// Filename pattern inside `directory` (e.g. `frame_%04d.png`, `frame_####.png`, or `frame_0001.png`).
+    pub pattern: String,
+    /// Starting frame number; defaults to the number in `pattern`, else `0` or `1` when present.
+    #[serde(default)]
+    pub start_number: Option<u64>,
+    /// Sequence frame rate; defaults to the project's frame rate.
+    #[serde(default)]
+    pub frame_rate: Option<FrameRate>,
+    /// Optional source script path (e.g. `.blend` or `.py`) stored in `clip.params["source_script"]`.
+    #[serde(default)]
+    pub source_script: Option<String>,
+    /// Optional source script hash stored in `clip.params["source_hash"]`.
+    #[serde(default)]
+    pub source_hash: Option<String>,
+}
+
 /// Every protocol method, tagged with its method name.
 // `command.apply` carries a full `animathio_core::Command` by value; the enum
 // is a serialization shape, not a hot path, so indirection is unnecessary here.
@@ -304,6 +325,18 @@ pub enum Call {
     MediaAdd {
         /// Existing media file.
         path: PathBuf,
+        /// Optional source script path stored in `clip.params["source_script"]`.
+        #[serde(default)]
+        source_script: Option<String>,
+        /// Optional source script hash stored in `clip.params["source_hash"]`.
+        #[serde(default)]
+        source_hash: Option<String>,
+    },
+    /// Import and place a numbered PNG image sequence atomically as one clip (`MediaKind::Sequence`).
+    #[serde(rename = "media.add_sequence")]
+    MediaAddSequence {
+        /// Sequence directory, pattern, start number, frame rate and optional source metadata.
+        params: MediaAddSequenceParams,
     },
     /// Read the timeline summary.
     #[serde(rename = "timeline.list")]

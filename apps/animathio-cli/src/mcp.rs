@@ -215,8 +215,67 @@ fn lenient_opt_id<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub(crate) struct RateObject {
+    numerator: u32,
+    denominator: u32,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum FrameRateInput {
+    Rate(RateObject),
+    Text(String),
+    Number(u32),
+}
+
+fn parse_frame_rate_input(input: FrameRateInput) -> Result<animathio_core::FrameRate, McpError> {
+    match input {
+        FrameRateInput::Rate(rate) => {
+            animathio_core::FrameRate::new(rate.numerator, rate.denominator)
+                .map_err(|e| invalid(&e.0))
+        }
+        FrameRateInput::Number(n) => {
+            animathio_core::FrameRate::new(n, 1).map_err(|e| invalid(&e.0))
+        }
+        FrameRateInput::Text(text) => {
+            let trimmed = text.trim();
+            let (num, den) = trimmed.split_once('/').unwrap_or((trimmed, "1"));
+            let num: u32 = num
+                .trim()
+                .parse()
+                .map_err(|_| invalid("invalid frame rate numerator"))?;
+            let den: u32 = den
+                .trim()
+                .parse()
+                .map_err(|_| invalid("invalid frame rate denominator"))?;
+            animathio_core::FrameRate::new(num, den).map_err(|e| invalid(&e.0))
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub(crate) struct AddMedia {
     pub(crate) path: String,
+    /// Optional source script path (e.g. `.blend` or `.py`) stored in `clip.params["source_script"]`.
+    pub(crate) source_script: Option<String>,
+    /// Optional source script hash stored in `clip.params["source_hash"]`.
+    pub(crate) source_hash: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct AddMediaSequence {
+    /// Directory containing the numbered PNG frames.
+    pub(crate) directory: String,
+    /// Filename pattern inside `directory`, e.g. `frame_%04d.png`, `frame_####.png`, or `frame_0001.png`.
+    pub(crate) pattern: String,
+    /// Starting frame number (defaults to the number in `pattern`, else 0 if present or 1).
+    pub(crate) start_number: Option<u64>,
+    /// Sequence frame rate (e.g. `30`, `"30000/1001"`, or `{"numerator":24,"denominator":1}`); defaults to the project frame rate.
+    pub(crate) frame_rate: Option<FrameRateInput>,
+    /// Optional source script path (e.g. `.blend` or `.py`) stored in `clip.params["source_script"]`.
+    pub(crate) source_script: Option<String>,
+    /// Optional source script hash stored in `clip.params["source_hash"]`.
+    pub(crate) source_hash: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1367,7 +1426,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Import an image, video, or audio file by absolute path. Video with audio gets linked video and audio clips; the complete import is one undo step."
+        description = "Import an image, video, or audio file by absolute path, optionally recording source_script and source_hash metadata in clip params. Video with audio gets linked video and audio clips; the complete import is one undo step."
     )]
     async fn add_media(
         &self,
@@ -1378,6 +1437,33 @@ impl McpServer {
             backend
                 .handle(Call::MediaAdd {
                     path: PathBuf::from(p.path),
+                    source_script: p.source_script,
+                    source_hash: p.source_hash,
+                })
+                .map_err(mcp_error)?,
+        )
+    }
+
+    #[tool(
+        description = "Import a numbered PNG image sequence (e.g. frame_%04d.png or frame_0001.png) from a directory as one video clip (`MediaKind::Sequence`), with frame_rate, start_number, and optional source_script/source_hash metadata. Bounded and restricted to the chosen directory; one undo step."
+    )]
+    async fn add_media_sequence(
+        &self,
+        Parameters(p): Parameters<AddMediaSequence>,
+    ) -> Result<CallToolResult, McpError> {
+        let frame_rate = p.frame_rate.map(parse_frame_rate_input).transpose()?;
+        let mut backend = self.backend.lock().await;
+        tool_text(
+            backend
+                .handle(Call::MediaAddSequence {
+                    params: animathio_control::MediaAddSequenceParams {
+                        directory: PathBuf::from(p.directory),
+                        pattern: p.pattern,
+                        start_number: p.start_number,
+                        frame_rate,
+                        source_script: p.source_script,
+                        source_hash: p.source_hash,
+                    },
                 })
                 .map_err(mcp_error)?,
         )

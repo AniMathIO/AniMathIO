@@ -165,6 +165,20 @@ pub fn write_amio<W: Write + Seek>(
 ) -> Result<W, Error> {
     project.validate()?;
     check_assets(project, assets)?;
+    write_entries(
+        writer,
+        project,
+        assets.iter().map(|(id, bytes)| (id, bytes.as_slice())),
+    )
+}
+
+/// Write `project.json` and each `assets/<id>` entry as stored ZIP data,
+/// streaming every payload from its borrowed slice (no per-asset copies).
+fn write_entries<'a, W: Write + Seek>(
+    writer: W,
+    project: &Project,
+    assets: impl Iterator<Item = (&'a AssetId, &'a [u8])>,
+) -> Result<W, Error> {
     let mut archive = ZipWriter::new(writer);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     archive.start_file("project.json", options)?;
@@ -196,26 +210,35 @@ pub fn referenced_assets(
 }
 
 /// Atomically replace a project only after validation and a durable temporary
-/// write. Bytes not referenced by the project's manifest are dropped instead of
-/// failing the write, so callers may pass their full asset cache.
+/// write. Bytes not referenced by the project's manifest are ignored without
+/// cloning the asset payloads, so callers may pass their full asset cache.
 pub fn save_amio(
     path: impl AsRef<std::path::Path>,
     project: &Project,
     assets: &BTreeMap<AssetId, Vec<u8>>,
 ) -> Result<(), Error> {
-    save_amio_assets(path, project, &referenced_assets(project, assets))
+    save_amio_assets(path, project, assets)
 }
 
-/// Like [`save_amio`], but `assets` must already match the manifest exactly.
+/// Write `project.json` and referenced `assets/<id>` entries directly from slices,
+/// streaming ZIP stored payloads without cloning `Vec<u8>` buffers in memory.
 fn save_amio_assets(
     path: impl AsRef<std::path::Path>,
     project: &Project,
     assets: &BTreeMap<AssetId, Vec<u8>>,
 ) -> Result<(), Error> {
     project.validate()?;
-    check_assets(project, assets)?;
+    check_referenced_assets(project, assets)?;
     atomic_write(path.as_ref(), |file| {
-        write_amio(file, project, assets)?;
+        // `check_referenced_assets` proved every manifest id is present.
+        write_entries(
+            file,
+            project,
+            project
+                .assets()
+                .keys()
+                .filter_map(|id| Some((id, assets.get(id)?.as_slice()))),
+        )?;
         Ok(())
     })
 }
@@ -311,6 +334,21 @@ fn check_assets(project: &Project, assets: &BTreeMap<AssetId, Vec<u8>>) -> Resul
         return Err(invalid("asset manifest does not match container"));
     }
     for (id, bytes) in assets {
+        if AssetId::of(bytes) != *id {
+            return Err(invalid("asset hash mismatch"));
+        }
+    }
+    Ok(())
+}
+
+fn check_referenced_assets(
+    project: &Project,
+    assets: &BTreeMap<AssetId, Vec<u8>>,
+) -> Result<(), Error> {
+    for id in project.assets().keys() {
+        let Some(bytes) = assets.get(id) else {
+            return Err(invalid("asset manifest does not match container"));
+        };
         if AssetId::of(bytes) != *id {
             return Err(invalid("asset hash mismatch"));
         }

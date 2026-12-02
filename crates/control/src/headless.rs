@@ -23,7 +23,8 @@ use crate::{
         timeline_of,
     },
     path::{
-        ensure_distinct_from_project, read_bounded, validate_existing_file, validate_output_file,
+        ensure_distinct_from_project, read_bounded, read_bounded_canonical, validate_existing_file,
+        validate_output_file,
     },
 };
 
@@ -112,7 +113,7 @@ impl HeadlessHandler {
 
     fn import_asset(&mut self, path: &Path) -> Result<AssetInfo, ControlError> {
         let canonical = validate_existing_file(path)?;
-        let bytes = read_bounded(&canonical, Limits::default().asset_bytes)?;
+        let bytes = read_bounded_canonical(&canonical, Limits::default().asset_bytes)?;
         let id = AssetId::of(&bytes);
         let name = canonical
             .file_name()
@@ -130,7 +131,13 @@ impl HeadlessHandler {
         &mut self,
         params: RenderFrameParams,
     ) -> Result<RenderFrameResult, ControlError> {
-        let mut ctx = RenderCtx::from_assets(self.assets.clone())?;
+        // Borrow-and-share: one `Arc` copy per asset, never a clone of the whole map.
+        let mut ctx = RenderCtx::from_shared_assets(
+            self.assets
+                .iter()
+                .map(|(id, bytes)| (id.clone(), std::sync::Arc::from(bytes.as_slice())))
+                .collect(),
+        )?;
         let scene = self.resolve_scene(
             evaluate(&self.project, params.time),
             (params.width, params.height),
@@ -295,11 +302,16 @@ impl HeadlessHandler {
             }
             let assets_dir = target.parent().unwrap_or(Path::new(".")).join("assets");
             fs::create_dir_all(&assets_dir)?;
-            // Same manifest rule as the archive writer: only referenced bytes.
-            for (id, bytes) in animathio_format::referenced_assets(&self.project, &self.assets) {
+            // Same manifest rule as the archive writer: only referenced bytes, without cloning payloads.
+            for (id, bytes) in self
+                .project
+                .assets()
+                .keys()
+                .filter_map(|id| Some((id, self.assets.get(id)?)))
+            {
                 // Temp file + rename per asset, mirroring the atomic `.amio`
                 // save, so a crash mid-loop never leaves a short asset file.
-                animathio_format::save_asset(assets_dir.join(id.as_str()), &bytes)?;
+                animathio_format::save_asset(assets_dir.join(id.as_str()), bytes)?;
             }
             // Publish the manifest only after every content-addressed sidecar.
             // A failed save may add unused assets, but preserves the old project.
@@ -324,7 +336,7 @@ impl HeadlessHandler {
 
     fn import_v1(&mut self, path: &Path) -> Result<(), ControlError> {
         let canonical = validate_existing_file(path)?;
-        let bytes = read_bounded(&canonical, animathio_import_v1_limits())?;
+        let bytes = read_bounded_canonical(&canonical, animathio_import_v1_limits())?;
         let (project, assets, report) = animathio_import_v1::import_v1_with_report(&bytes)?;
         for warning in report.warnings() {
             eprintln!("warning: {warning}");
@@ -450,9 +462,24 @@ impl ControlHandler for HeadlessHandler {
                 self.playing = false;
                 serde_json::to_value(())?
             }
-            Call::MediaAdd { path } => {
+            Call::MediaAdd {
+                path,
+                source_script,
+                source_hash,
+            } => {
+                let (id, bytes, command, result) = crate::prepare_media_import_with_source(
+                    &self.project,
+                    &path,
+                    source_script.as_deref(),
+                    source_hash.as_deref(),
+                )?;
+                self.history.execute(&mut self.project, &command)?;
+                self.assets.insert(id, bytes);
+                result
+            }
+            Call::MediaAddSequence { params } => {
                 let (id, bytes, command, result) =
-                    crate::prepare_media_import(&self.project, &path)?;
+                    crate::prepare_sequence_import(&self.project, &params)?;
                 self.history.execute(&mut self.project, &command)?;
                 self.assets.insert(id, bytes);
                 result

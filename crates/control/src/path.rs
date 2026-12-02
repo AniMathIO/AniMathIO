@@ -27,19 +27,102 @@ pub fn validate_existing_file(path: &Path) -> Result<PathBuf, ControlError> {
     Ok(canonical)
 }
 
-/// Read a whole file without exceeding `limit` bytes.
-pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, ControlError> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+/// Read from an already-opened regular file handle into `out` without exceeding `limit` bytes.
+pub(crate) fn read_bounded_into(
+    file: std::fs::File,
+    label: &str,
+    limit: u64,
+    out: &mut Vec<u8>,
+    exceeded_message: impl FnOnce(u64) -> String,
+) -> Result<(), ControlError> {
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
         return Err(ControlError::InvalidPath(format!(
-            "file exceeds the {limit} byte limit: {}",
-            path.display()
+            "not a regular file: {label}"
         )));
     }
+    if meta.len() > limit {
+        return Err(ControlError::InvalidPath(exceeded_message(limit)));
+    }
+    out.clear();
+    file.take(limit.saturating_add(1)).read_to_end(out)?;
+    if u64::try_from(out.len()).unwrap_or(u64::MAX) > limit {
+        out.clear();
+        return Err(ControlError::InvalidPath(exceeded_message(limit)));
+    }
+    Ok(())
+}
+
+/// Read a whole regular file without exceeding `limit` bytes, validating the opened handle.
+///
+/// Symlinks are followed. Use [`read_bounded_canonical`] for a path that
+/// [`validate_existing_file`] already resolved.
+pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, ControlError> {
+    read_opened(path, open_regular(path, true)?, limit)
+}
+
+/// Like [`read_bounded`], for a canonical path: the final component must not be
+/// a symlink (or Windows reparse point) at open time, so a file swapped for a
+/// link after validation is refused instead of followed. The type check and
+/// the read both use that one opened handle.
+pub fn read_bounded_canonical(path: &Path, limit: u64) -> Result<Vec<u8>, ControlError> {
+    read_opened(path, open_regular(path, false)?, limit)
+}
+
+fn read_opened(path: &Path, file: std::fs::File, limit: u64) -> Result<Vec<u8>, ControlError> {
+    let mut bytes = Vec::new();
+    read_bounded_into(
+        file,
+        &path.display().to_string(),
+        limit,
+        &mut bytes,
+        |max| format!("file exceeds the {max} byte limit: {}", path.display()),
+    )?;
     Ok(bytes)
+}
+
+fn open_regular(path: &Path, follow: bool) -> Result<std::fs::File, ControlError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // NONBLOCK keeps a FIFO swapped in before open from hanging the read;
+        // `read_bounded_into` then rejects it as a non-regular file.
+        let mut flags = rustix::fs::OFlags::NONBLOCK;
+        if !follow {
+            flags |= rustix::fs::OFlags::NOFOLLOW;
+        }
+        options.custom_flags(flags.bits().cast_signed());
+    }
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(path) {
+        #[cfg(unix)]
+        Err(e) if !follow && e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
+            return Err(ControlError::InvalidPath(format!(
+                "refusing to follow a symlink: {}",
+                path.display()
+            )));
+        }
+        other => other?,
+    };
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(ControlError::InvalidPath(format!(
+                "refusing to follow a reparse point: {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(file)
 }
 
 /// Validate an output path: canonicalize its nearest existing ancestor, which
@@ -344,5 +427,35 @@ mod tests {
         let project = dir.path().join("project.amio");
         std::fs::write(&project, b"x").unwrap();
         assert!(same_file(&project, &project.canonicalize().unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_bounded_rejects_fifo_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe.png");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        let err = read_bounded(&fifo, 1024).unwrap_err();
+        assert!(err.to_string().contains("regular file"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_bounded_canonical_refuses_a_swapped_in_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("secret.bin");
+        std::fs::write(&outside, b"secret").unwrap();
+        let validated = dir.path().join("clip.png");
+        std::os::unix::fs::symlink(&outside, &validated).unwrap();
+        let err = read_bounded_canonical(&validated, 1024).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err}");
+        assert_eq!(read_bounded_canonical(&outside, 1024).unwrap(), b"secret");
     }
 }

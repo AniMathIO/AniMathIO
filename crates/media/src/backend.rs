@@ -201,8 +201,119 @@ impl VideoDecoder for FilmCraftVideoDecoder {
     }
 }
 
+fn parse_atom_header(bytes: &[u8]) -> Option<(&[u8; 4], usize, usize)> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let raw_size = u32::from_be_bytes(bytes[0..4].try_into().ok()?);
+    let kind: &[u8; 4] = bytes[4..8].try_into().ok()?;
+    let (size, header) = match raw_size {
+        0 => (bytes.len(), 8),
+        1 => {
+            if bytes.len() < 16 {
+                return None;
+            }
+            let ext = u64::from_be_bytes(bytes[8..16].try_into().ok()?);
+            (usize::try_from(ext).ok()?, 16)
+        }
+        _ => (raw_size as usize, 8),
+    };
+    if size < header || size > bytes.len() {
+        return None;
+    }
+    Some((kind, size, header))
+}
+
+/// Major and compatible brands of the QuickTime / ISO base media family the demuxer
+/// handles (MP4, MOV, M4V, 3GP, fragmented/DASH MP4).
+const VIDEO_BRANDS: &[&[u8; 4]] = &[
+    b"qt  ", b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"iso7", b"iso8", b"iso9",
+    b"mp41", b"mp42", b"mp71", b"avc1", b"av01", b"hvc1", b"hev1", b"M4V ", b"M4VH", b"M4VP",
+    b"f4v ", b"3gp4", b"3gp5", b"3gp6", b"3gp7", b"3gg6", b"3g2a", b"dash", b"msdh", b"msix",
+    b"mmp4", b"MSNV", b"XAVC", b"crx ",
+];
+
+/// `ftyp` must name a known video brand as its major brand or among its compatible
+/// brands, so an arbitrary file that happens to carry an `ftyp` header (HEIF images,
+/// AVIF and other brands with no video-family compatible brand) falls through to
+/// the audio probe instead of being routed to the video demuxer.
+fn known_video_brand(bytes: &[u8]) -> bool {
+    let Some((_, size, header)) = parse_atom_header(bytes) else {
+        return false;
+    };
+    let body = &bytes[header..size];
+    if body.len() < 8 {
+        return false;
+    }
+    let is_known = |brand: &[u8]| VIDEO_BRANDS.iter().any(|known| known.as_slice() == brand);
+    // Major brand, minor version, then a list of 4-byte compatible brands.
+    is_known(&body[..4])
+        || body[8..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|brand| is_known(brand))
+}
+
+/// Whether `bytes` should be routed to the MP4/MOV demuxer: ISOBMFF framing and,
+/// when the file opens with `ftyp`, a known video brand.
+pub(crate) fn isobmff_container(bytes: &[u8]) -> bool {
+    isobmff_framed(bytes)
+        && (parse_atom_header(bytes).is_some_and(|(kind, _, _)| kind != b"ftyp")
+            || known_video_brand(bytes))
+}
+
+/// Whether `bytes` has ISOBMFF/QuickTime top-level framing, whatever its brand.
+/// Input bounds use this, so a forged or unknown brand cannot skip the sample-table
+/// checks.
+pub(crate) fn isobmff_framed(bytes: &[u8]) -> bool {
+    let Some((first_kind, _, _)) = parse_atom_header(bytes) else {
+        return false;
+    };
+    if first_kind == b"ftyp" {
+        return true;
+    }
+    if !matches!(first_kind, b"moov" | b"mdat" | b"wide" | b"free" | b"skip") {
+        return false;
+    }
+    // Non-`ftyp` QuickTime files still must have valid top-level atom framing and
+    // a structural container marker (`moov` with a child atom, or `ftyp`) so stray
+    // 4-byte matches fall through to the other probes.
+    let mut seen_moov_or_ftyp = false;
+    let mut offset = 0usize;
+    let mut atoms = 0usize;
+    while offset < bytes.len() {
+        if atoms >= 64 {
+            break;
+        }
+        let Some((kind, size, header)) = parse_atom_header(&bytes[offset..]) else {
+            return false;
+        };
+        if !kind.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+            return false;
+        }
+        if kind == b"moov" {
+            let body = &bytes[offset + header..offset + size];
+            let Some((child, _, _)) = parse_atom_header(body) else {
+                return false;
+            };
+            if !child.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+                return false;
+            }
+            seen_moov_or_ftyp = true;
+        } else if kind == b"ftyp" {
+            seen_moov_or_ftyp = true;
+        }
+        offset += size;
+        atoms += 1;
+    }
+    seen_moov_or_ftyp && (offset == bytes.len() || atoms >= 64)
+}
+
 fn indexed_container(bytes: &[u8]) -> bool {
-    bytes.get(4..8) == Some(b"ftyp") || bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+    isobmff_container(bytes)
+        || bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+        || crate::sequence::is_sequence(bytes)
 }
 
 /// Open audio-only media (WAV, MP3, FLAC, Vorbis, Opus, ...) as a streaming source: the
@@ -291,6 +402,9 @@ impl MediaBackend for FilmCraftBackend {
         self.probe_bytes("media", Self::load(path)?)
     }
     fn probe_bytes(&self, name: &str, bytes: Arc<[u8]>) -> Result<MediaInfo> {
+        if crate::sequence::is_sequence(&bytes) {
+            return crate::sequence::probe_sequence(&bytes);
+        }
         if !indexed_container(&bytes) {
             let source = bounded_audio(&bytes)?;
             let pcm = source.info();
@@ -320,6 +434,9 @@ impl MediaBackend for FilmCraftBackend {
         self.open_video_bytes("media", Self::load(path)?)
     }
     fn open_video_bytes(&self, name: &str, bytes: Arc<[u8]>) -> Result<Box<dyn VideoDecoder>> {
+        if crate::sequence::is_sequence(&bytes) {
+            return crate::sequence::open_sequence(bytes);
+        }
         if !indexed_container(&bytes) {
             return Err(MediaError::NoStream("video"));
         }
@@ -348,6 +465,9 @@ impl MediaBackend for FilmCraftBackend {
         self.open_audio_bytes("media", Self::load(path)?)
     }
     fn open_audio_bytes(&self, name: &str, bytes: Arc<[u8]>) -> Result<Box<dyn AudioDecoder>> {
+        if crate::sequence::is_sequence(&bytes) {
+            return Err(MediaError::NoStream("audio"));
+        }
         if !indexed_container(&bytes) {
             let source = bounded_audio(&bytes)?;
             let stream = source.info();
@@ -374,5 +494,46 @@ impl MediaBackend for FilmCraftBackend {
             codec: a.codec.clone(),
         };
         Ok(Box::new(FilmCraftAudioDecoder { source, info }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn atom(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + body.len());
+        out.extend_from_slice(&u32::try_from(8 + body.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn quicktime_sniffing_requires_valid_atom_structure() {
+        let mvhd = atom(*b"mvhd", &[0_u8; 16]);
+        let moov = atom(*b"moov", &mvhd);
+        let mut mov = atom(*b"wide", &[]);
+        mov.extend_from_slice(&atom(*b"mdat", &[1, 2, 3, 4]));
+        mov.extend_from_slice(&moov);
+        assert!(isobmff_container(&mov));
+        assert!(isobmff_container(&moov));
+
+        // Stray 4-byte match with invalid atom size falls through instead of routing as MOV.
+        let mut bogus_size = Vec::from(&[0, 0, 0, 2]);
+        bogus_size.extend_from_slice(b"moov00000000");
+        assert!(!isobmff_container(&bogus_size));
+
+        // `ftyp` needs a known video brand (major or compatible).
+        let mut mp4 = atom(*b"ftyp", b"isom\0\0\x02\0isomiso2mp41");
+        mp4.extend_from_slice(&atom(*b"mdat", &[]));
+        assert!(isobmff_container(&mp4));
+        assert!(isobmff_container(&atom(*b"ftyp", b"XXXX\0\0\0\0mp42")));
+        assert!(!isobmff_container(&atom(*b"ftyp", b"heic\0\0\0\0mif1heic")));
+        assert!(!isobmff_container(&atom(*b"ftyp", b"isom")));
+
+        // `free` header without structural `moov`/`ftyp` container falls through.
+        let non_container = atom(*b"free", &[0_u8; 16]);
+        assert!(!isobmff_container(&non_container));
     }
 }

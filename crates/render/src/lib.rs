@@ -559,13 +559,24 @@ impl RenderCtx {
     /// Build the shared preview/export context from verified encoded assets.
     /// Video decoders open lazily on the render worker; image assets decode through the image pool.
     pub fn from_assets(assets: BTreeMap<AssetId, Vec<u8>>) -> Result<Self, Error> {
+        Self::from_shared_assets(
+            assets
+                .into_iter()
+                .map(|(id, bytes)| (id, Arc::from(bytes)))
+                .collect(),
+        )
+    }
+
+    /// Like [`Self::from_assets`], over encoded bytes the caller already shares: the
+    /// context keeps these `Arc`s and copies no asset bytes (exports reuse the same
+    /// allocation for audio and video instead of cloning a large sequence again).
+    pub fn from_shared_assets(assets: BTreeMap<AssetId, Arc<[u8]>>) -> Result<Self, Error> {
         let mut resources = ResourcePool::default();
         let mut pending = BTreeMap::new();
         for (id, bytes) in assets {
             if AssetId::of(&bytes) != id {
                 return Err(Error::AssetHash);
             }
-            let bytes: Arc<[u8]> = bytes.into();
             resources.encoded.insert(id.clone(), bytes.clone());
             pending.insert(id, bytes);
         }

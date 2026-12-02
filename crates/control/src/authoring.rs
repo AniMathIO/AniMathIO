@@ -3,7 +3,7 @@
 use crate::{
     Call, ClipAdded, ControlError, GraphAddParams, ImportManimParams, ImportManimResult,
     MathAddParams,
-    path::{read_bounded, validate_existing_file},
+    path::{read_bounded_canonical, validate_existing_file},
 };
 use animathio_core::{
     AssetId, Clip, ClipId, ClipKind, Command, History, Interpolation, Keyframe, ParamValue,
@@ -295,7 +295,7 @@ impl AuthoringSession<'_> {
             match (params.path.as_deref(), params.source.as_deref()) {
                 (Some(path), None) => {
                     let canonical = validate_existing_file(path)?;
-                    let bytes = read_bounded(&canonical, MAX_MANIM_SOURCE_BYTES)?;
+                    let bytes = read_bounded_canonical(&canonical, MAX_MANIM_SOURCE_BYTES)?;
                     let source = String::from_utf8(bytes).map_err(|_| {
                         ControlError::InvalidPath(format!(
                             "manim script is not valid UTF-8: {}",
