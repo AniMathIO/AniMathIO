@@ -111,13 +111,13 @@ fn check_golden(actual: &animathio_render::Frame, name: &str) {
         .as_raw()
         .iter()
         .zip(&actual.pixels)
-        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .filter(|(a, b)| a != b)
         .count();
     if diffs != 0 {
         let output = std::env::temp_dir().join(format!("animathio-{name}-actual.png"));
         actual.save_png(&output).unwrap();
         panic!(
-            "{diffs} channels exceeded tolerance 2; actual frame: {}",
+            "{diffs} channels differed from CPU golden; actual frame: {}",
             output.display()
         );
     }
@@ -191,9 +191,9 @@ fn prores_4444_alpha_composites_over_lower_track_golden() {
     check_golden(&frame, "alpha-prores4444-composite");
 }
 
-#[test]
-fn png_sequence_seek_retime_and_alpha_composite_golden() {
-    let fps = FrameRate::new(10, 1).unwrap();
+/// Four 64x32 PNG frames: opaque red left half, a translucent top-right quadrant whose
+/// green steps by 60 per frame, and a transparent bottom-right quadrant.
+fn test_sequence(fps: FrameRate) -> Vec<u8> {
     let mut png_frames = Vec::new();
     for idx in 0..4_u8 {
         let mut img = RgbaImage::new(64, 32);
@@ -215,22 +215,56 @@ fn png_sequence_seek_retime_and_alpha_composite_golden() {
         png_frames.push(buf);
     }
     let slices: Vec<&[u8]> = png_frames.iter().map(Vec::as_slice).collect();
-    let seq_bytes = encode_png_sequence(&slices, fps).unwrap();
+    encode_png_sequence(&slices, fps).unwrap()
+}
+
+/// Source frame indices the renderer reads on track 2 at output time `t`: one point
+/// sample, or the box-filter taps when the retimed source outruns the output frame rate.
+fn source_frames_at(project: &Project, fps: FrameRate, t: Time) -> Vec<i64> {
+    let scene = evaluate(project, t);
+    let clip = scene
+        .clips
+        .iter()
+        .find(|c| c.track == TrackId(2))
+        .expect("sequence clip present in evaluated scene");
+    let times = if clip.source_taps.is_empty() {
+        vec![clip.source_time]
+    } else {
+        clip.source_taps.clone()
+    };
+    times
+        .into_iter()
+        .map(|time| fps.time_to_frame(time, Rounding::Floor).unwrap())
+        .collect()
+}
+
+#[test]
+fn png_sequence_seek_retime_and_alpha_composite_golden() {
+    let fps = FrameRate::new(10, 1).unwrap();
+    let seq_bytes = test_sequence(fps);
     let duration = fps.frame_to_time(4, Rounding::Floor).unwrap();
 
     let (mut project, assets) =
         setup_two_track_project(seq_bytes, "video/x-animathio-sequence", fps, duration);
 
-    // Verify normal forward seek at frame 2.
-    {
-        let mut ctx = RenderCtx::from_assets(assets.clone()).unwrap();
-        let t2 = fps.frame_to_time(2, Rounding::Floor).unwrap();
-        let frame2 = render(&evaluate(&project, t2), &mut ctx, (64, 32)).unwrap();
-        assert_alpha_composite_quadrants(&frame2, "png-seq");
-        check_golden(&frame2, "alpha-sequence-composite");
+    // Pre-render exact source frames 0..4 so seek, reverse 2x, and hold check exact frame identity.
+    let mut ctx = RenderCtx::from_assets(assets.clone()).unwrap();
+    let ref_frames: Vec<_> = (0..4_i64)
+        .map(|i| {
+            let t = fps.frame_to_time(i, Rounding::Floor).unwrap();
+            render(&evaluate(&project, t), &mut ctx, (64, 32)).unwrap()
+        })
+        .collect();
+    for pair in ref_frames.windows(2) {
+        assert_ne!(pair[0].pixels, pair[1].pixels);
     }
 
-    // Retime: 2x speed reversed, plus freeze-frame hold, and verify seek independence.
+    // Verify normal forward seek at frame 2.
+    assert_alpha_composite_quadrants(&ref_frames[2], "png-seq");
+    check_golden(&ref_frames[2], "alpha-sequence-composite");
+
+    // Retime: 2x speed reversed, verify exact source-frame identity (no relative heuristics).
+    let forward = project.clone();
     Command::SetClipSpeed {
         id: ClipId(2),
         speed: ClipSpeed::new(2, 1).unwrap(),
@@ -241,20 +275,48 @@ fn png_sequence_seek_retime_and_alpha_composite_golden() {
     .apply(&mut project)
     .unwrap();
 
-    let mut ctx = RenderCtx::from_assets(assets.clone()).unwrap();
-    // Clip is now 2 frames long (200 ms at 10 fps). At t=0 reversed 2x, source_time is near the end (frame 3).
-    let rev_0 = render(&evaluate(&project, Time(0)), &mut ctx, (64, 32)).unwrap();
     let t1 = fps.frame_to_time(1, Rounding::Floor).unwrap();
-    let rev_1 = render(&evaluate(&project, t1), &mut ctx, (64, 32)).unwrap();
-    // Frame 3 has higher green (220) than frame 1 (100) in the top-right quadrant.
-    assert!(
-        pixel(&rev_0, 48, 8)[1] > pixel(&rev_1, 48, 8)[1],
-        "reversed sequence should step backward: frame0={:?}, frame1={:?}",
-        pixel(&rev_0, 48, 8),
-        pixel(&rev_1, 48, 8)
-    );
+    let t2 = fps.frame_to_time(2, Rounding::Floor).unwrap();
+    let t3 = fps.frame_to_time(3, Rounding::Floor).unwrap();
 
-    // Freeze frame at t=0 for 2 frames.
+    // 4 source frames at 2x reversed play in 2 output frames. Each output frame box
+    // filters the two source frames it covers: output 0 covers 3 (twice, the first tap
+    // clamps at the clip end), output 1 covers 2 then 1.
+    assert_eq!(source_frames_at(&project, fps, Time(0)), [3, 3]);
+    assert_eq!(source_frames_at(&project, fps, t1), [2, 1]);
+
+    let rev_0 = render(&evaluate(&project, Time(0)), &mut ctx, (64, 32)).unwrap();
+    let rev_1 = render(&evaluate(&project, t1), &mut ctx, (64, 32)).unwrap();
+    assert_eq!(
+        rev_0.pixels, ref_frames[3].pixels,
+        "output frame 0 at 2x reversed must be exactly source frame 3"
+    );
+    // Exact CPU reference for output frame 1: the forward (1x) scene with its taps
+    // pinned to source frames 2 and 1, so the pixels follow from the frame identities.
+    let mut blend_scene = evaluate(&forward, Time(0));
+    let clip = blend_scene
+        .clips
+        .iter_mut()
+        .find(|c| c.id == ClipId(2))
+        .unwrap();
+    clip.source_taps = vec![t2, t1];
+    let blend_ref = render(&blend_scene, &mut ctx, (64, 32)).unwrap();
+    assert_eq!(
+        rev_1.pixels, blend_ref.pixels,
+        "output frame 1 at 2x reversed must be exactly the blend of source frames 2 and 1"
+    );
+    assert_ne!(rev_1.pixels, ref_frames[1].pixels);
+    assert_ne!(rev_1.pixels, ref_frames[2].pixels);
+
+    // Freeze the first output frame for 2 frames: the hold shows source frame 3, then
+    // playback resumes where the clip started (frames 3+3, then 2+1). Lock the lower
+    // track so the hold's ripple keeps the background under every compared frame.
+    Command::SetTrackLocked {
+        id: TrackId(1),
+        locked: true,
+    }
+    .apply(&mut project)
+    .unwrap();
     Command::InsertFrameHold {
         id: ClipId(2),
         at: Time(0),
@@ -262,10 +324,25 @@ fn png_sequence_seek_retime_and_alpha_composite_golden() {
     }
     .apply(&mut project)
     .unwrap();
-    let hold_0 = render(&evaluate(&project, Time(0)), &mut ctx, (64, 32)).unwrap();
-    let hold_1 = render(&evaluate(&project, t1), &mut ctx, (64, 32)).unwrap();
-    assert_eq!(
-        hold_0.pixels, hold_1.pixels,
-        "hold segment must freeze frame"
-    );
+    assert_eq!(source_frames_at(&project, fps, Time(0)), [3]);
+    assert_eq!(source_frames_at(&project, fps, t1), [3]);
+    assert_eq!(source_frames_at(&project, fps, t2), [3, 3]);
+    assert_eq!(source_frames_at(&project, fps, t3), [2, 1]);
+    for (t, expected, label) in [
+        (
+            Time(0),
+            &ref_frames[3].pixels,
+            "hold frame 0 = source frame 3",
+        ),
+        (t1, &ref_frames[3].pixels, "hold frame 1 = source frame 3"),
+        (t2, &ref_frames[3].pixels, "resume frame 2 = source frame 3"),
+        (
+            t3,
+            &blend_ref.pixels,
+            "resume frame 3 = blend of source frames 2 and 1",
+        ),
+    ] {
+        let frame = render(&evaluate(&project, t), &mut ctx, (64, 32)).unwrap();
+        assert_eq!(&frame.pixels, expected, "{label}");
+    }
 }

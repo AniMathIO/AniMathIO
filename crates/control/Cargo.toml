@@ -32,11 +32,11 @@ interprocess = "2.4"
 rustix = { version = "1", features = ["fs", "process"] }
 subtle = "2"
 same-file = "1"
+tempfile = "3"
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 animathio-plugin-host = { path = "../plugin-host", features = ["test-support"] }
-tempfile = "3"
 
 [lints]
 workspace = true

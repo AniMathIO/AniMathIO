@@ -36,7 +36,7 @@ pub use encoder::{AudioConfig, EncoderConfig, Mp4Encoder, Quality, VideoConfig};
 pub use frame::Frame;
 pub use info::{AudioStreamInfo, MediaInfo, MediaKind, VideoStreamInfo};
 pub use pool::{MediaPool, MediaPoolConfig};
-pub use sequence::encode_png_sequence;
+pub use sequence::{SequenceMetadata, SequencePacker, encode_png_sequence};
 pub use webm::WebmEncoder;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

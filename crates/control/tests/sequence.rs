@@ -143,3 +143,128 @@ fn control_socket_round_trip_handles_media_add_sequence() {
     running.shutdown();
     running.join();
 }
+
+fn assert_preview_export_parity(label: &str, handler: &HeadlessHandler, frames: &[i64]) {
+    let mut exporter =
+        animathio_export::Exporter::new(handler.project(), handler.assets()).unwrap();
+    let mut preview_ctx =
+        animathio_render::RenderCtx::from_assets(handler.assets().clone()).unwrap();
+    for &frame_idx in frames {
+        let t = handler
+            .project()
+            .frame_rate()
+            .frame_to_time(frame_idx, Rounding::Floor)
+            .unwrap();
+        let preview = animathio_render::render(
+            &animathio_core::evaluate(handler.project(), t),
+            &mut preview_ctx,
+            (64, 32),
+        )
+        .unwrap();
+        let export_input = exporter
+            .render_frame(handler.project(), t, &mut |s| s)
+            .unwrap();
+        assert_eq!(
+            preview.pixels, export_input.pixels,
+            "{label} preview vs export input diverged at frame {frame_idx}"
+        );
+    }
+}
+
+#[test]
+fn preview_and_export_match_pixel_for_pixel_for_alpha_videos_and_sequences() {
+    let dir = tempfile::tempdir().unwrap();
+    let bg_path = dir.path().join("bg.png");
+    write_png(&bg_path, [240, 220, 40, 255]);
+    let seq_dir = dir.path().join("seq");
+    std::fs::create_dir(&seq_dir).unwrap();
+    for (idx, rgba) in [
+        [240, 0, 0, 255],
+        [0, 120, 220, 128],
+        [40, 200, 80, 128],
+        [0, 0, 0, 0],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut img = RgbaImage::new(64, 32);
+        for pixel in img.pixels_mut() {
+            *pixel = Rgba(*rgba);
+        }
+        img.save(seq_dir.join(format!("f_{idx:04}.png"))).unwrap();
+    }
+
+    let vp9_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/tests/fixtures/alpha_vp9.webm");
+    let mov_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/tests/fixtures/alpha_prores4444.mov");
+
+    let mut seq_handler = HeadlessHandler::new();
+    seq_handler
+        .handle(Call::MediaAdd {
+            path: bg_path.clone(),
+            source_script: None,
+            source_hash: None,
+        })
+        .unwrap();
+    let seq_res = seq_handler
+        .handle(Call::MediaAddSequence {
+            params: MediaAddSequenceParams {
+                directory: seq_dir,
+                pattern: "f_%04d.png".into(),
+                start_number: Some(0),
+                frame_rate: Some(FrameRate::new(10, 1).unwrap()),
+                source_script: None,
+                source_hash: None,
+            },
+        })
+        .unwrap();
+    let seq_clip = ClipId(seq_res["clip_id"].as_u64().unwrap());
+    seq_handler
+        .command_apply(animathio_core::Command::SetClipSpeed {
+            id: seq_clip,
+            speed: animathio_core::ClipSpeed::new(2, 1).unwrap(),
+            reverse: true,
+            ramps: vec![],
+            ripple: false,
+        })
+        .unwrap();
+    seq_handler
+        .command_apply(animathio_core::Command::SetSettings {
+            frame_rate: FrameRate::new(10, 1).unwrap(),
+            width: 64,
+            height: 32,
+            background: [0, 0, 0, 255],
+            duration: Time(0),
+        })
+        .unwrap();
+    assert_preview_export_parity("retimed-sequence", &seq_handler, &[0, 1]);
+
+    for (name, path) in [("vp9", vp9_path), ("prores4444", mov_path)] {
+        let mut handler = HeadlessHandler::new();
+        handler
+            .handle(Call::MediaAdd {
+                path: bg_path.clone(),
+                source_script: None,
+                source_hash: None,
+            })
+            .unwrap();
+        handler
+            .handle(Call::MediaAdd {
+                path,
+                source_script: None,
+                source_hash: None,
+            })
+            .unwrap();
+        handler
+            .command_apply(animathio_core::Command::SetSettings {
+                frame_rate: FrameRate::new(10, 1).unwrap(),
+                width: 64,
+                height: 32,
+                background: [0, 0, 0, 255],
+                duration: Time(0),
+            })
+            .unwrap();
+        assert_preview_export_parity(name, &handler, &[0, 1, 2]);
+    }
+}

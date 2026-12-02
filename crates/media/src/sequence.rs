@@ -4,11 +4,12 @@
 //! schema resource-free and self-contained (`.amio` archives, undo/redo, preview, export
 //! and retiming all work through [`crate::MediaBackend`] without filesystem coupling).
 
-use std::io::Cursor;
+use std::io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
 use animathio_core::{FrameRate, Rounding, Time};
-use image::{ImageFormat, ImageReader, Limits};
+use image::codecs::png::PngDecoder;
+use image::{ImageDecoder, Limits};
 
 use crate::backend::VideoDecoder;
 use crate::color::{ColorInfo, ColorRange, Matrix, Primaries, Transfer};
@@ -21,6 +22,23 @@ pub(crate) const SEQUENCE_MAGIC: &[u8; 8] = b"AMSEQ001";
 const HEADER_LEN: usize = 32;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const FLAG_HAS_ALPHA: u8 = 0x01;
+
+/// Validated metadata produced while packing a PNG image sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SequenceMetadata {
+    /// Decoded video frame width in pixels.
+    pub width: u32,
+    /// Decoded video frame height in pixels.
+    pub height: u32,
+    /// Sequence playback frame rate.
+    pub frame_rate: FrameRate,
+    /// Number of packed PNG frames.
+    pub frames: usize,
+    /// Whether any packed frame has an alpha channel.
+    pub has_alpha: bool,
+    /// Total sequence duration derived from `frames` and `frame_rate`.
+    pub duration: Time,
+}
 
 fn srgb_color_info() -> ColorInfo {
     ColorInfo {
@@ -40,21 +58,33 @@ fn png_limits() -> Limits {
     img_limits
 }
 
-fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, bool)> {
-    if !bytes.starts_with(PNG_SIGNATURE) || bytes.len() > limits::MAX_SEQUENCE_FRAME_BYTES {
-        return Err(MediaError::Format(
-            "sequence frame is not a bounded PNG".into(),
-        ));
+/// Inspect a PNG header and enforce dimension and pixel caps before decoding or RGBA conversion.
+/// A PNG decoder positioned after a validated header, with its width, height and alpha flag.
+type InspectedPng<'a> = (PngDecoder<Cursor<&'a [u8]>>, u32, u32, bool);
+
+fn inspect_png_header(bytes: &[u8]) -> Result<InspectedPng<'_>> {
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err(MediaError::Format("sequence frame is not a PNG".into()));
     }
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
-    reader.limits(png_limits());
-    let image = reader
-        .decode()
-        .map_err(|e| MediaError::Decode(format!("PNG sequence frame decode failed: {e}")))?;
-    let has_alpha = image.color().has_alpha();
-    let rgba = image.to_rgba8();
-    let (width, height) = rgba.dimensions();
+    if bytes.len() > limits::MAX_SEQUENCE_FRAME_BYTES {
+        return Err(MediaError::Invalid(format!(
+            "PNG frame exceeds per-frame limit of {} bytes",
+            limits::MAX_SEQUENCE_FRAME_BYTES
+        )));
+    }
+    let decoder = PngDecoder::with_limits(Cursor::new(bytes), png_limits())
+        .map_err(|e| MediaError::Decode(format!("PNG sequence frame header invalid: {e}")))?;
+    let (width, height) = decoder.dimensions();
     limits::frame_bytes(width, height)?;
+    let has_alpha = decoder.color_type().has_alpha();
+    Ok((decoder, width, height, has_alpha))
+}
+
+fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, bool)> {
+    let (decoder, width, height, has_alpha) = inspect_png_header(bytes)?;
+    let image = image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| MediaError::Decode(format!("PNG sequence frame decode failed: {e}")))?;
+    let rgba = image.to_rgba8();
     Ok((width, height, rgba.into_raw(), has_alpha))
 }
 
@@ -64,10 +94,151 @@ pub(crate) fn is_sequence(bytes: &[u8]) -> bool {
     bytes.starts_with(SEQUENCE_MAGIC)
 }
 
+/// Streaming packer that validates PNG headers frame by frame into a seekable staging buffer
+/// (typically an anonymous temp file) and emits the final `AMSEQ001` buffer with one exact
+/// allocation.
+pub struct SequencePacker<W: Write + Read + Seek> {
+    frame_rate: FrameRate,
+    dims: Option<(u32, u32)>,
+    has_alpha: bool,
+    lengths: Vec<u32>,
+    payload_bytes: usize,
+    staging: BufWriter<W>,
+}
+
+impl<W: Write + Read + Seek> SequencePacker<W> {
+    /// Start packing a sequence at `frame_rate`, buffering frame payloads into `staging`.
+    pub fn new(frame_rate: FrameRate, staging: W) -> Result<Self> {
+        if frame_rate.numerator() == 0 || frame_rate.denominator() == 0 {
+            return Err(MediaError::Invalid("frame rate must be positive".into()));
+        }
+        Ok(Self {
+            frame_rate,
+            dims: None,
+            has_alpha: false,
+            lengths: Vec::new(),
+            payload_bytes: 0,
+            staging: BufWriter::new(staging),
+        })
+    }
+
+    /// Validate and append one PNG frame to the staging buffer.
+    pub fn push_frame(&mut self, png_bytes: &[u8]) -> Result<()> {
+        if self.lengths.len() >= limits::MAX_SEQUENCE_FRAMES {
+            return Err(MediaError::Invalid(format!(
+                "sequence exceeds maximum of {} frames",
+                limits::MAX_SEQUENCE_FRAMES
+            )));
+        }
+        if png_bytes.len() > limits::MAX_SEQUENCE_FRAME_BYTES {
+            return Err(MediaError::Invalid(format!(
+                "PNG frame exceeds per-frame limit of {} bytes",
+                limits::MAX_SEQUENCE_FRAME_BYTES
+            )));
+        }
+        let next_payload = self
+            .payload_bytes
+            .checked_add(png_bytes.len())
+            .ok_or_else(limits::invalid)?;
+        let next_total = (self.lengths.len() + 1)
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(HEADER_LEN))
+            .and_then(|n| n.checked_add(next_payload))
+            .ok_or_else(limits::invalid)?;
+        if next_total > limits::MAX_SEQUENCE_BYTES {
+            return Err(MediaError::Invalid(format!(
+                "PNG sequence exceeds aggregate limit of {} bytes",
+                limits::MAX_SEQUENCE_BYTES
+            )));
+        }
+
+        let (_, width, height, frame_alpha) = inspect_png_header(png_bytes)?;
+        match self.dims {
+            None => self.dims = Some((width, height)),
+            Some(dims) if dims != (width, height) => {
+                let index = self.lengths.len();
+                return Err(MediaError::Format(format!(
+                    "sequence frame {index} has dimensions {width}x{height}, expected {}x{}",
+                    dims.0, dims.1
+                )));
+            }
+            Some(_) => {}
+        }
+        let len = u32::try_from(png_bytes.len()).map_err(|_| limits::invalid())?;
+        self.staging
+            .write_all(png_bytes)
+            .map_err(|e| MediaError::Io(e.to_string()))?;
+        self.lengths.push(len);
+        self.payload_bytes = next_payload;
+        self.has_alpha |= frame_alpha;
+        Ok(())
+    }
+
+    /// Assemble the final `AMSEQ001` container bytes and validated sequence metadata.
+    pub fn finish(self) -> Result<(Vec<u8>, SequenceMetadata)> {
+        if self.lengths.is_empty() {
+            return Err(MediaError::Invalid("sequence contains no frames".into()));
+        }
+        let (width, height) = self.dims.ok_or_else(limits::invalid)?;
+        let frames = self.lengths.len();
+        let frame_count_i64 = i64::try_from(frames).map_err(|_| limits::invalid())?;
+        let duration = self
+            .frame_rate
+            .frame_to_time(frame_count_i64, Rounding::Ceil)
+            .map_err(|_| limits::invalid())?;
+        let total_len = frames
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(HEADER_LEN))
+            .and_then(|n| n.checked_add(self.payload_bytes))
+            .filter(|&n| n <= limits::MAX_SEQUENCE_BYTES)
+            .ok_or_else(limits::invalid)?;
+
+        let mut staging = self
+            .staging
+            .into_inner()
+            .map_err(|e| MediaError::Io(e.error().to_string()))?;
+        staging
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| MediaError::Io(e.to_string()))?;
+
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(SEQUENCE_MAGIC);
+        out.extend_from_slice(&self.frame_rate.numerator().to_le_bytes());
+        out.extend_from_slice(&self.frame_rate.denominator().to_le_bytes());
+        out.extend_from_slice(&width.to_le_bytes());
+        out.extend_from_slice(&height.to_le_bytes());
+        out.push(u8::from(self.has_alpha));
+        out.extend_from_slice(&[0_u8; 3]);
+        out.extend_from_slice(
+            &u32::try_from(frames)
+                .map_err(|_| limits::invalid())?
+                .to_le_bytes(),
+        );
+        for len in self.lengths {
+            out.extend_from_slice(&len.to_le_bytes());
+        }
+        std::io::copy(&mut staging, &mut out).map_err(|e| MediaError::Io(e.to_string()))?;
+        if out.len() != total_len {
+            return Err(MediaError::Io("sequence staging read truncated".into()));
+        }
+        Ok((
+            out,
+            SequenceMetadata {
+                width,
+                height,
+                frame_rate: self.frame_rate,
+                frames,
+                has_alpha: self.has_alpha,
+                duration,
+            },
+        ))
+    }
+}
+
 /// Pack validated PNG frame blobs into a deterministic `AMSEQ001` sequence asset.
 ///
-/// Enforces frame-count, byte-size, dimension and PNG decoding bounds before allocating the
-/// combined container buffer.
+/// Enforces frame-count, byte-size, dimension, pixel-count, and PNG header bounds before allocating
+/// the combined container buffer.
 pub fn encode_png_sequence(frames: &[&[u8]], frame_rate: FrameRate) -> Result<Vec<u8>> {
     if frames.is_empty() || frames.len() > limits::MAX_SEQUENCE_FRAMES {
         return Err(MediaError::Invalid(format!(
@@ -86,20 +257,26 @@ pub fn encode_png_sequence(frames: &[&[u8]], frame_rate: FrameRate) -> Result<Ve
     let mut total_len = table_len;
     for frame in frames {
         if frame.len() > limits::MAX_SEQUENCE_FRAME_BYTES {
-            return Err(MediaError::Invalid(
-                "sequence frame exceeds byte limit".into(),
-            ));
+            return Err(MediaError::Invalid(format!(
+                "PNG frame exceeds per-frame limit of {} bytes",
+                limits::MAX_SEQUENCE_FRAME_BYTES
+            )));
         }
         total_len = total_len
             .checked_add(frame.len())
             .filter(|&n| n <= limits::MAX_SEQUENCE_BYTES)
-            .ok_or_else(|| MediaError::Invalid("PNG sequence exceeds maximum size".into()))?;
+            .ok_or_else(|| {
+                MediaError::Invalid(format!(
+                    "PNG sequence exceeds aggregate limit of {} bytes",
+                    limits::MAX_SEQUENCE_BYTES
+                ))
+            })?;
     }
 
     let mut expected_dims: Option<(u32, u32)> = None;
     let mut has_alpha = false;
     for (index, frame) in frames.iter().enumerate() {
-        let (width, height, _, frame_alpha) = decode_png(frame)?;
+        let (_, width, height, frame_alpha) = inspect_png_header(frame)?;
         match expected_dims {
             None => expected_dims = Some((width, height)),
             Some(dims) if dims != (width, height) => {
@@ -152,8 +329,10 @@ fn u32_le(bytes: &[u8], offset: usize) -> Result<u32> {
 }
 
 fn parse_sequence(bytes: &[u8]) -> Result<SequenceIndex> {
-    limits::input(bytes)?;
-    if bytes.len() < HEADER_LEN || !is_sequence(bytes) {
+    if bytes.len() > limits::MAX_SEQUENCE_BYTES || bytes.len() < HEADER_LEN {
+        return Err(limits::invalid());
+    }
+    if !is_sequence(bytes) {
         return Err(MediaError::Format("invalid PNG sequence header".into()));
     }
     let fps_num = u32_le(bytes, 8)?;
@@ -198,9 +377,9 @@ fn parse_sequence(bytes: &[u8]) -> Result<SequenceIndex> {
     if cursor != bytes.len() {
         return Err(MediaError::Format("trailing PNG sequence bytes".into()));
     }
-    // Verify frame 0 decodes cleanly and matches the declared dimensions.
+    // Validate frame 0's PNG header and dimensions without decoding full pixel data.
     let (first, last) = ranges[0];
-    let (w0, h0, _, _) = decode_png(&bytes[first..last])?;
+    let (_, w0, h0, _) = inspect_png_header(&bytes[first..last])?;
     if (w0, h0) != (width, height) {
         return Err(MediaError::Format(
             "PNG sequence dimensions do not match frame 0".into(),
@@ -304,6 +483,7 @@ impl VideoDecoder for PngSequenceDecoder {
 mod tests {
     use super::*;
     use crate::{FilmCraftBackend, MediaBackend};
+    use image::ImageFormat;
 
     fn png_bytes(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -352,5 +532,47 @@ mod tests {
         seq[24] = 99; // invalid flag
         assert!(probe_sequence(&seq).is_err());
         assert!(probe_sequence(b"AMSEQ001short").is_err());
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn sequence_packer_streams_and_rejects_oversized_pixel_header_before_decode() {
+        let f0 = png_bytes(8, 4, [255, 0, 0, 255]);
+        let f1 = png_bytes(8, 4, [0, 255, 0, 128]);
+        let fps = FrameRate::new(24, 1).unwrap();
+        let mut packer = SequencePacker::new(fps, Cursor::new(Vec::new())).unwrap();
+        packer.push_frame(&f0).unwrap();
+        packer.push_frame(&f1).unwrap();
+        let (packed, meta) = packer.finish().unwrap();
+        assert_eq!(packed, encode_png_sequence(&[&f0, &f1], fps).unwrap());
+        assert_eq!(meta.width, 8);
+        assert_eq!(meta.height, 4);
+        assert_eq!(meta.frames, 2);
+        assert!(meta.has_alpha);
+
+        // Forge an IHDR declaring 6000x6000 (36 MP > 32 MP MAX_PIXELS) on a tiny 1x1 RGB PNG.
+        let mut forged = Vec::new();
+        image::RgbImage::from_pixel(1, 1, image::Rgb([10, 20, 30]))
+            .write_to(&mut Cursor::new(&mut forged), ImageFormat::Png)
+            .unwrap();
+        // Bytes 12..16 are "IHDR", 16..20 width, 20..24 height, 29..33 CRC(IHDR..height+flags).
+        forged[16..20].copy_from_slice(&6000_u32.to_be_bytes());
+        forged[20..24].copy_from_slice(&6000_u32.to_be_bytes());
+        let crc = crc32(&forged[12..29]);
+        forged[29..33].copy_from_slice(&crc.to_be_bytes());
+
+        assert!(inspect_png_header(&forged).is_err());
+        assert!(decode_png(&forged).is_err());
     }
 }

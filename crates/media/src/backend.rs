@@ -201,12 +201,71 @@ impl VideoDecoder for FilmCraftVideoDecoder {
     }
 }
 
+fn parse_atom_header(bytes: &[u8]) -> Option<(&[u8; 4], usize, usize)> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let raw_size = u32::from_be_bytes(bytes[0..4].try_into().ok()?);
+    let kind: &[u8; 4] = bytes[4..8].try_into().ok()?;
+    let (size, header) = match raw_size {
+        0 => (bytes.len(), 8),
+        1 => {
+            if bytes.len() < 16 {
+                return None;
+            }
+            let ext = u64::from_be_bytes(bytes[8..16].try_into().ok()?);
+            (usize::try_from(ext).ok()?, 16)
+        }
+        _ => (raw_size as usize, 8),
+    };
+    if size < header || size > bytes.len() {
+        return None;
+    }
+    Some((kind, size, header))
+}
+
 pub(crate) fn isobmff_container(bytes: &[u8]) -> bool {
-    bytes.len() >= 8
-        && matches!(
-            &bytes[4..8],
-            b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip"
-        )
+    let Some((first_kind, _, _)) = parse_atom_header(bytes) else {
+        return false;
+    };
+    if first_kind == b"ftyp" {
+        return true;
+    }
+    if !matches!(first_kind, b"moov" | b"mdat" | b"wide" | b"free" | b"skip") {
+        return false;
+    }
+    // Non-`ftyp` QuickTime files still must have valid top-level atom framing and
+    // a structural container marker (`moov` with a child atom, or `ftyp`) so stray
+    // 4-byte matches fall through to the other probes.
+    let mut seen_moov_or_ftyp = false;
+    let mut offset = 0usize;
+    let mut atoms = 0usize;
+    while offset < bytes.len() {
+        if atoms >= 64 {
+            break;
+        }
+        let Some((kind, size, header)) = parse_atom_header(&bytes[offset..]) else {
+            return false;
+        };
+        if !kind.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+            return false;
+        }
+        if kind == b"moov" {
+            let body = &bytes[offset + header..offset + size];
+            let Some((child, _, _)) = parse_atom_header(body) else {
+                return false;
+            };
+            if !child.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+                return false;
+            }
+            seen_moov_or_ftyp = true;
+        } else if kind == b"ftyp" {
+            seen_moov_or_ftyp = true;
+        }
+        offset += size;
+        atoms += 1;
+    }
+    seen_moov_or_ftyp && (offset == bytes.len() || atoms >= 64)
 }
 
 fn indexed_container(bytes: &[u8]) -> bool {
@@ -393,5 +452,38 @@ impl MediaBackend for FilmCraftBackend {
             codec: a.codec.clone(),
         };
         Ok(Box::new(FilmCraftAudioDecoder { source, info }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn atom(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + body.len());
+        out.extend_from_slice(&u32::try_from(8 + body.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn quicktime_sniffing_requires_valid_atom_structure() {
+        let mvhd = atom(*b"mvhd", &[0_u8; 16]);
+        let moov = atom(*b"moov", &mvhd);
+        let mut mov = atom(*b"wide", &[]);
+        mov.extend_from_slice(&atom(*b"mdat", &[1, 2, 3, 4]));
+        mov.extend_from_slice(&moov);
+        assert!(isobmff_container(&mov));
+        assert!(isobmff_container(&moov));
+
+        // Stray 4-byte match with invalid atom size falls through instead of routing as MOV.
+        let mut bogus_size = Vec::from(&[0, 0, 0, 2]);
+        bogus_size.extend_from_slice(b"moov00000000");
+        assert!(!isobmff_container(&bogus_size));
+
+        // `free` header without structural `moov`/`ftyp` container falls through.
+        let non_container = atom(*b"free", &[0_u8; 16]);
+        assert!(!isobmff_container(&non_container));
     }
 }

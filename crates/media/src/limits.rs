@@ -13,8 +13,11 @@ pub const MAX_FRAMES: u64 = 1_000_000;
 pub const MAX_SEQUENCE_FRAMES: usize = 10_000;
 /// Maximum encoded bytes accepted for a single PNG frame inside a sequence (64 MiB).
 pub const MAX_SEQUENCE_FRAME_BYTES: usize = 64 * 1024 * 1024;
-/// Maximum total encoded bytes accepted for a PNG image sequence container (256 MiB).
-pub const MAX_SEQUENCE_BYTES: usize = MAX_INPUT_BYTES;
+/// Maximum total encoded bytes accepted for a PNG image sequence asset (2 GiB).
+///
+/// Sequences use a larger budget than [`MAX_INPUT_BYTES`] (256 MiB for single video/audio inputs)
+/// because lossless Blender/Manim PNG renders routinely exceed 1 MiB per frame.
+pub const MAX_SEQUENCE_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// Maximum native audio sample rate.
 pub const MAX_SAMPLE_RATE: u32 = 192_000;
 /// Maximum interleaved PCM samples in a single request (64 MiB).

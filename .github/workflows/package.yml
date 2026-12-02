@@ -121,6 +121,21 @@ jobs:
           printf '%s\n' "${bundles[@]}"
       - name: Install cargo-packager
         run: cargo install cargo-packager@0.11.8 --locked
+      - name: Pre-seed AppRun with mode 0755 (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        # cargo-packager 0.11.8 downloads AppRun into its tool cache with mode
+        # 0764 (0744 after umask) and copies it into the AppDir. Since
+        # 2026-11 the continuous appimagetool rejects an AppRun that group and
+        # others cannot execute. cargo-packager skips files that already exist,
+        # so seed the same file with mode 0755.
+        run: |
+          set -euo pipefail
+          tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          mkdir -p "$tools"
+          curl -fsSL --retry 3 -o "$tools/AppRun-x86_64" \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 0755 "$tools/AppRun-x86_64"
       - name: Build and package installers
         env:
           # linuxdeploy ships an old binutils whose `strip` cannot parse modern

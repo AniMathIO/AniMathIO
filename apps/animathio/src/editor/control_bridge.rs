@@ -199,7 +199,7 @@ impl Editor {
                     let result = cx
                         .background_spawn(async move {
                             let canonical = validate_existing_file(&path)?;
-                            let bytes = read_bounded(
+                            let bytes = read_bounded_canonical(
                                 &canonical,
                                 animathio_format::Limits::default().asset_bytes,
                             )?;
@@ -735,7 +735,8 @@ impl Editor {
 
     pub(super) fn import_control_asset(&mut self, path: &Path) -> Result<AssetInfo, ControlError> {
         let canonical = validate_existing_file(path)?;
-        let bytes = read_bounded(&canonical, animathio_format::Limits::default().asset_bytes)?;
+        let bytes =
+            read_bounded_canonical(&canonical, animathio_format::Limits::default().asset_bytes)?;
         let id = AssetId::of(&bytes);
         let name = canonical
             .file_name()
@@ -751,7 +752,7 @@ impl Editor {
 
     pub(super) fn import_control_v1(&mut self, path: &Path) -> Result<(), ControlError> {
         let canonical = validate_existing_file(path)?;
-        let bytes = read_bounded(
+        let bytes = read_bounded_canonical(
             &canonical,
             animathio_import_v1::ImportLimits::default().inflated_bytes,
         )?;

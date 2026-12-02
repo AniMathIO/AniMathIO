@@ -113,8 +113,8 @@ pub use method::{
     RenderFrameResult, Timeline, TrackInfo, clip_kind_label, media_type_of, timeline_of,
 };
 pub use path::{
-    ensure_distinct_from_project, read_bounded, same_file, validate_existing_file,
-    validate_output_file,
+    ensure_distinct_from_project, read_bounded, read_bounded_canonical, same_file,
+    validate_existing_file, validate_output_file,
 };
 pub use server::{
     ControlServer, MAX_REQUEST_BYTES, RunningServer, SocketSpec, default_socket_spec,

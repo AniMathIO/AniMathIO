@@ -1,17 +1,17 @@
 //! Atomic media and PNG image-sequence placement from bounded reads and one probe.
 use crate::{
-    AssetInfo, ControlError, MediaAddSequenceParams, media_type_of, read_bounded,
-    validate_existing_file,
+    AssetInfo, ControlError, MediaAddSequenceParams, media_type_of, path::read_bounded_into,
+    read_bounded_canonical, validate_existing_file,
 };
 use animathio_core::{
     Asset, AssetId, Clip, ClipId, ClipKind, Command, ParamValue, Project, TICKS_PER_SECOND, Time,
     TimeRange, Track, TrackId,
 };
-use animathio_media::MediaBackend;
+use animathio_media::{MediaBackend, SequenceMetadata, SequencePacker};
 use std::{
     ffi::OsStr,
-    io::ErrorKind,
-    path::{Component, Path},
+    fs::File,
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -96,7 +96,8 @@ pub fn prepare_media_import_with_source(
     source_hash: Option<&str>,
 ) -> Result<(AssetId, Vec<u8>, Command, serde_json::Value), ControlError> {
     let canonical = validate_existing_file(path)?;
-    let bytes = read_bounded(&canonical, animathio_format::Limits::default().asset_bytes)?;
+    let bytes =
+        read_bounded_canonical(&canonical, animathio_format::Limits::default().asset_bytes)?;
     let name = canonical
         .file_name()
         .ok_or_else(|| ControlError::Other("media path has no filename".into()))?
@@ -186,6 +187,40 @@ pub fn prepare_media_import_with_source(
     ))
 }
 
+/// Split a single-filename `.png` pattern into its stem and extension. The suffix is
+/// matched through [`Path::extension`] and split only at a checked char boundary, so
+/// a multi-byte name such as `éabc` is an `InvalidPath`, never a slicing panic.
+fn split_png_pattern(pattern: &str) -> Result<(&str, &str), ControlError> {
+    if pattern.is_empty()
+        || pattern.len() > 255
+        || pattern.contains('\0')
+        || pattern.contains('/')
+        || pattern.contains('\\')
+        || pattern.contains("..")
+    {
+        return Err(ControlError::InvalidPath(format!(
+            "sequence pattern must be a plain PNG filename pattern: {pattern:?}"
+        )));
+    }
+    let mut components = Path::new(pattern).components();
+    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+        return Err(ControlError::InvalidPath(format!(
+            "sequence pattern must be a single filename: {pattern:?}"
+        )));
+    }
+    let is_png = Path::new(pattern)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    is_png
+        .then(|| pattern.len().checked_sub(4))
+        .flatten()
+        .filter(|&i| i > 0 && pattern.is_char_boundary(i))
+        .map(|i| pattern.split_at(i))
+        .ok_or_else(|| {
+            ControlError::InvalidPath(format!("sequence pattern must end with .png: {pattern:?}"))
+        })
+}
+
 #[derive(Debug)]
 struct SequencePattern {
     prefix: String,
@@ -196,30 +231,7 @@ struct SequencePattern {
 
 impl SequencePattern {
     fn parse(pattern: &str) -> Result<Self, ControlError> {
-        if pattern.is_empty()
-            || pattern.len() > 255
-            || pattern.contains('\0')
-            || pattern.contains('/')
-            || pattern.contains('\\')
-            || pattern.contains("..")
-        {
-            return Err(ControlError::InvalidPath(format!(
-                "sequence pattern must be a plain PNG filename pattern: {pattern:?}"
-            )));
-        }
-        let mut components = Path::new(pattern).components();
-        if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
-            return Err(ControlError::InvalidPath(format!(
-                "sequence pattern must be a single filename: {pattern:?}"
-            )));
-        }
-        if pattern.len() <= 4 || !pattern[pattern.len() - 4..].eq_ignore_ascii_case(".png") {
-            return Err(ControlError::InvalidPath(format!(
-                "sequence pattern must end with .png: {pattern:?}"
-            )));
-        }
-        let stem = &pattern[..pattern.len() - 4];
-        let ext = &pattern[pattern.len() - 4..];
+        let (stem, ext) = split_png_pattern(pattern)?;
 
         if let Some(pct) = stem.find('%') {
             if stem[pct + 1..].contains('%') {
@@ -319,46 +331,188 @@ impl SequencePattern {
         }
         Ok(name)
     }
+
+    fn match_number(&self, name: &str) -> Option<u64> {
+        let mid = name
+            .strip_prefix(&self.prefix)?
+            .strip_suffix(&self.suffix)?;
+        if mid.is_empty() || !mid.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let number = mid.parse::<u64>().ok()?;
+        (self.format(number).ok().as_deref() == Some(name)).then_some(number)
+    }
 }
 
-fn validate_sequence_dir(directory: &Path) -> Result<std::path::PathBuf, ControlError> {
-    let canonical = directory
-        .canonicalize()
-        .map_err(|e| ControlError::InvalidPath(format!("{}: {e}", directory.display())))?;
-    if !canonical.is_dir() {
-        return Err(ControlError::InvalidPath(format!(
-            "not a directory: {}",
-            directory.display()
-        )));
-    }
-    Ok(canonical)
+struct SequenceDir {
+    path: PathBuf,
+    #[cfg(unix)]
+    fd: std::os::fd::OwnedFd,
+    #[cfg(windows)]
+    _handle: File,
 }
 
-fn frame_inside_dir(
-    dir: &Path,
-    filename: &str,
-) -> Result<Option<std::path::PathBuf>, ControlError> {
-    let candidate = dir.join(filename);
-    match std::fs::symlink_metadata(&candidate) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(ControlError::Io(e)),
-        Ok(_) => {}
+impl SequenceDir {
+    fn open(directory: &Path) -> Result<Self, ControlError> {
+        let canonical = directory
+            .canonicalize()
+            .map_err(|e| ControlError::InvalidPath(format!("{}: {e}", directory.display())))?;
+        if !canonical.is_dir() {
+            return Err(ControlError::InvalidPath(format!(
+                "not a directory: {}",
+                directory.display()
+            )));
+        }
+        #[cfg(unix)]
+        let fd = {
+            use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+            let fd = open(
+                &canonical,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )
+            .map_err(|e| ControlError::InvalidPath(format!("{}: {e}", directory.display())))?;
+            let st = fstat(&fd).map_err(std::io::Error::from)?;
+            if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+                return Err(ControlError::InvalidPath(format!(
+                    "not a directory: {}",
+                    directory.display()
+                )));
+            }
+            fd
+        };
+        #[cfg(windows)]
+        let _handle = {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+            const FILE_SHARE_READ: u32 = 0x0000_0001;
+            let handle = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&canonical)
+                .map_err(|e| ControlError::InvalidPath(format!("{}: {e}", directory.display())))?;
+            let meta = handle.metadata()?;
+            if !meta.is_dir() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return Err(ControlError::InvalidPath(format!(
+                    "not a regular directory: {}",
+                    directory.display()
+                )));
+            }
+            handle
+        };
+        #[cfg(not(any(unix, windows)))]
+        return Err(ControlError::InvalidPath(
+            "confined sequence open is unsupported on this platform".into(),
+        ));
+
+        Ok(Self {
+            path: canonical,
+            #[cfg(unix)]
+            fd,
+            #[cfg(windows)]
+            _handle,
+        })
     }
-    let canonical = candidate
-        .canonicalize()
-        .map_err(|e| ControlError::InvalidPath(format!("{}: {e}", candidate.display())))?;
-    if canonical.parent() != Some(dir) || !canonical.is_file() {
-        return Err(ControlError::InvalidPath(format!(
-            "sequence frame resolves outside chosen directory {}: {}",
-            dir.display(),
-            candidate.display()
-        )));
+
+    fn open_frame(&self, filename: &str) -> Result<Option<File>, ControlError> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{FileType, Mode, OFlags, fstat, openat};
+            use rustix::io::Errno;
+            let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+            match openat(&self.fd, filename, flags, Mode::empty()) {
+                Err(Errno::NOENT) => Ok(None),
+                Err(Errno::LOOP | Errno::MLINK) => Err(ControlError::InvalidPath(format!(
+                    "sequence frame symlink refuses to open (may resolve outside chosen directory {}): {filename}",
+                    self.path.display()
+                ))),
+                Err(e) => Err(ControlError::Io(e.into())),
+                Ok(fd) => {
+                    let st = fstat(&fd).map_err(std::io::Error::from)?;
+                    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+                        return Err(ControlError::InvalidPath(format!(
+                            "not a regular file: {filename}"
+                        )));
+                    }
+                    Ok(Some(File::from(fd)))
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::io::ErrorKind;
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+            const FILE_SHARE_READ: u32 = 0x0000_0001;
+            let candidate = self.path.join(filename);
+            let file = match std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&candidate)
+            {
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(ControlError::Io(e)),
+                Ok(file) => file,
+            };
+            let meta = file.metadata()?;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return Err(ControlError::InvalidPath(format!(
+                    "sequence frame symlink refuses to open (may resolve outside chosen directory {}): {filename}",
+                    self.path.display()
+                )));
+            }
+            if !meta.is_file() {
+                return Err(ControlError::InvalidPath(format!(
+                    "not a regular file: {filename}"
+                )));
+            }
+            Ok(Some(file))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = filename;
+            Err(ControlError::InvalidPath(
+                "confined sequence open is unsupported on this platform".into(),
+            ))
+        }
     }
-    Ok(Some(canonical))
+
+    fn detect_gap(
+        &self,
+        parsed: &SequencePattern,
+        missing_number: u64,
+        missing_name: &str,
+    ) -> Result<(), ControlError> {
+        let mut earliest: Option<(u64, String)> = None;
+        for entry in std::fs::read_dir(&self.path)? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if let Some(found) = parsed.match_number(&name)
+                && found > missing_number
+                && earliest.as_ref().is_none_or(|(best, _)| found < *best)
+            {
+                earliest = Some((found, name));
+            }
+        }
+        if let Some((_, found_name)) = earliest {
+            return Err(ControlError::InvalidPath(format!(
+                "missing sequence frame {missing_name} before {found_name} in {} (numbering gap)",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
 }
 
 fn resolve_start_number(
-    dir: &Path,
+    dir: &SequenceDir,
     parsed: &SequencePattern,
     explicit: Option<u64>,
 ) -> Result<u64, ControlError> {
@@ -368,49 +522,60 @@ fn resolve_start_number(
     if let Some(n) = parsed.inferred_start {
         return Ok(n);
     }
-    Ok(u64::from(
-        frame_inside_dir(dir, &parsed.format(0)?)?.is_none(),
-    ))
+    Ok(u64::from(dir.open_frame(&parsed.format(0)?)?.is_none()))
 }
 
-fn read_sequence_frames(
-    dir: &Path,
+fn pack_sequence_frames(
+    dir: &SequenceDir,
     parsed: &SequencePattern,
     start: u64,
     pattern: &str,
-) -> Result<Vec<Vec<u8>>, ControlError> {
-    let mut remaining_bytes = animathio_media::limits::MAX_SEQUENCE_BYTES;
-    let mut raw_frames: Vec<Vec<u8>> = Vec::new();
+    frame_rate: animathio_core::FrameRate,
+) -> Result<(Vec<u8>, SequenceMetadata), ControlError> {
+    let staging = tempfile::tempfile()?;
+    let mut packer =
+        SequencePacker::new(frame_rate, staging).map_err(|e| ControlError::Other(e.to_string()))?;
+    let mut frame_buf = Vec::new();
+    let mut count = 0_usize;
+
     for offset in 0_u64.. {
         let number = start
             .checked_add(offset)
             .ok_or_else(|| ControlError::Other("sequence frame number overflow".into()))?;
         let filename = parsed.format(number)?;
-        let Some(canonical) = frame_inside_dir(dir, &filename)? else {
+        let Some(file) = dir.open_frame(&filename)? else {
+            if count > 0 {
+                dir.detect_gap(parsed, number, &filename)?;
+            }
             break;
         };
-        if raw_frames.len() >= animathio_media::limits::MAX_SEQUENCE_FRAMES {
+        if count >= animathio_media::limits::MAX_SEQUENCE_FRAMES {
             return Err(ControlError::Other(format!(
                 "sequence exceeds maximum of {} frames",
                 animathio_media::limits::MAX_SEQUENCE_FRAMES
             )));
         }
-        let max_read = remaining_bytes.min(animathio_media::limits::MAX_SEQUENCE_FRAME_BYTES);
-        let bytes = read_bounded(&canonical, max_read as u64)?;
-        remaining_bytes = remaining_bytes
-            .checked_sub(bytes.len())
-            .ok_or_else(|| ControlError::Other("PNG sequence exceeds maximum size".into()))?;
-        raw_frames.push(bytes);
+        let per_frame_limit = animathio_media::limits::MAX_SEQUENCE_FRAME_BYTES as u64;
+        read_bounded_into(file, &filename, per_frame_limit, &mut frame_buf, |limit| {
+            format!("sequence frame {filename} exceeds per-frame limit of {limit} bytes")
+        })?;
+        packer
+            .push_frame(&frame_buf)
+            .map_err(|e| ControlError::Other(e.to_string()))?;
+        count += 1;
     }
 
-    if raw_frames.is_empty() {
+    if count == 0 {
         return Err(ControlError::InvalidPath(format!(
             "no PNG frames found in {} matching {:?} starting at {start}",
-            dir.display(),
+            dir.path.display(),
             pattern
         )));
     }
-    Ok(raw_frames)
+    drop(frame_buf);
+    packer
+        .finish()
+        .map_err(|e| ControlError::Other(e.to_string()))
 }
 
 #[allow(clippy::type_complexity)]
@@ -420,25 +585,16 @@ pub fn prepare_sequence_import(
     project: &Project,
     params: &MediaAddSequenceParams,
 ) -> Result<(AssetId, Vec<u8>, Command, serde_json::Value), ControlError> {
-    let dir = validate_sequence_dir(&params.directory)?;
+    let dir = SequenceDir::open(&params.directory)?;
     let parsed = SequencePattern::parse(&params.pattern)?;
     let start = resolve_start_number(&dir, &parsed, params.start_number)?;
-    let raw_frames = read_sequence_frames(&dir, &parsed, start, &params.pattern)?;
-
     let frame_rate = params.frame_rate.unwrap_or_else(|| project.frame_rate());
-    let frame_slices: Vec<&[u8]> = raw_frames.iter().map(Vec::as_slice).collect();
-    let seq_bytes = animathio_media::encode_png_sequence(&frame_slices, frame_rate)
-        .map_err(|e| ControlError::Other(e.to_string()))?;
+    let (seq_bytes, summary) =
+        pack_sequence_frames(&dir, &parsed, start, &params.pattern, frame_rate)?;
     let asset_id = AssetId::of(&seq_bytes);
     let asset_name = params.pattern.clone();
-    let probed = animathio_media::FilmCraftBackend::new()
-        .probe_bytes(&asset_name, Arc::from(seq_bytes.as_slice()))
-        .map_err(|e| ControlError::Other(e.to_string()))?;
-    if probed.kind != animathio_media::MediaKind::Sequence {
-        return Err(ControlError::Other("probed asset is not a sequence".into()));
-    }
-    let has_alpha = probed.video.as_ref().is_some_and(|v| v.has_alpha);
-    let length = probed.duration;
+    let has_alpha = summary.has_alpha;
+    let length = summary.duration;
 
     let base = next_id_base(project)?;
     let track_id = TrackId(base);
@@ -483,17 +639,18 @@ pub fn prepare_sequence_import(
             "track_id": track_id.0,
             "clip_id": clip_id.0,
             "asset_id": asset_id.as_str(),
-            "frames": raw_frames.len(),
+            "frames": summary.frames,
             "duration": length.0,
             "has_alpha": has_alpha,
-            "frame_rate": frame_rate,
+            "frame_rate": summary.frame_rate,
         }),
     ))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{Call, ControlHandler, HeadlessHandler, MediaAddSequenceParams};
+    use super::split_png_pattern;
+    use crate::{Call, ControlError, ControlHandler, HeadlessHandler, MediaAddSequenceParams};
     use animathio_core::{ClipId, FrameRate, ParamValue};
     use animathio_media::{MediaBackend, MediaKind};
 
@@ -671,6 +828,8 @@ mod tests {
             "frame_%s.png",
             "frame_%04d_%04d.png",
             "frame.png",
+            "éabc",
+            ".png",
         ] {
             let err = handler
                 .handle(Call::MediaAddSequence {
@@ -686,6 +845,23 @@ mod tests {
                 .unwrap_err();
             assert!(!err.to_string().is_empty(), "{bad_pattern}");
         }
+
+        // Valid Unicode stem works cleanly.
+        write_png(&dir.path().join("café_0001.png"), [10, 20, 30, 255]);
+        let mut unicode_handler = HeadlessHandler::new();
+        let ok = unicode_handler
+            .handle(Call::MediaAddSequence {
+                params: MediaAddSequenceParams {
+                    directory: dir.path().to_path_buf(),
+                    pattern: "café_%04d.png".into(),
+                    start_number: Some(1),
+                    frame_rate: None,
+                    source_script: None,
+                    source_hash: None,
+                },
+            })
+            .unwrap();
+        assert_eq!(ok["frames"], 1);
 
         #[cfg(unix)]
         {
@@ -703,7 +879,72 @@ mod tests {
                 })
                 .unwrap_err();
             assert!(err.to_string().contains("outside"), "{err}");
+
+            // Non-regular files (FIFOs) are rejected without blocking.
+            let fifo_dir = tempfile::tempdir().unwrap();
+            write_png(&fifo_dir.path().join("frame_0001.png"), [255, 0, 0, 255]);
+            rustix::fs::mknodat(
+                rustix::fs::CWD,
+                fifo_dir.path().join("frame_0002.png"),
+                rustix::fs::FileType::Fifo,
+                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+                0,
+            )
+            .unwrap();
+            let fifo_err = handler
+                .handle(Call::MediaAddSequence {
+                    params: MediaAddSequenceParams {
+                        directory: fifo_dir.path().to_path_buf(),
+                        pattern: "frame_%04d.png".into(),
+                        start_number: Some(1),
+                        frame_rate: None,
+                        source_script: None,
+                        source_hash: None,
+                    },
+                })
+                .unwrap_err();
+            assert!(fifo_err.to_string().contains("regular file"), "{fifo_err}");
         }
         assert!(handler.assets().is_empty());
+    }
+
+    #[test]
+    fn sequence_import_rejects_numbering_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        write_png(&dir.path().join("frame_0001.png"), [255, 0, 0, 255]);
+        write_png(&dir.path().join("frame_0002.png"), [0, 255, 0, 255]);
+        write_png(&dir.path().join("frame_0004.png"), [0, 0, 255, 255]);
+
+        let mut handler = HeadlessHandler::new();
+        let err = handler
+            .handle(Call::MediaAddSequence {
+                params: MediaAddSequenceParams {
+                    directory: dir.path().to_path_buf(),
+                    pattern: "frame_%04d.png".into(),
+                    start_number: Some(1),
+                    frame_rate: None,
+                    source_script: None,
+                    source_hash: None,
+                },
+            })
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("frame_0003.png") && msg.contains("frame_0004.png"),
+            "{msg}"
+        );
+        assert!(handler.assets().is_empty());
+    }
+
+    #[test]
+    fn png_suffix_check_never_slices_inside_a_char() {
+        for bad in ["éabc", "abcé", "é", ".png", "frame.pnG.txt"] {
+            assert!(
+                matches!(split_png_pattern(bad), Err(ControlError::InvalidPath(_))),
+                "{bad}"
+            );
+        }
+        assert_eq!(split_png_pattern("é_%04d.png").unwrap(), ("é_%04d", ".png"));
+        assert_eq!(split_png_pattern("f_####.PNG").unwrap(), ("f_####", ".PNG"));
     }
 }
