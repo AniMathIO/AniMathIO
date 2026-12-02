@@ -1,4 +1,4 @@
-package animathio:plugin@1.3.0;
+package animathio:plugin@1.4.0;
 
 /// Shared data types for vector graphics, parameter schemas and plugin manifests.
 interface types {
@@ -189,7 +189,7 @@ interface types {
     type param-map = list<param-entry>;
 
     /// Open classification: clip-source, effect, audio-effect, animation-preset
-    /// (1.1) or importer (1.1). The legacy animation kind has no execution world.
+    /// (1.1), importer (1.1) or raster-source (1.4). The legacy animation kind has no execution world.
     /// Unknown strings are metadata, never permission to invoke an unknown world.
     type plugin-kind = string;
 
@@ -251,7 +251,9 @@ interface host {
     /// max-log-message-bytes, max-log-entries, max-effects-per-plugin (added in 1.0.x); since 1.1 also max-import-source-bytes,
     /// import-memory-bytes, import-fuel-per-byte, import-epoch-deadline-ticks,
     /// max-import-output-bytes, max-import-commands, max-sibling-file-bytes,
-    /// max-sibling-total-bytes, max-sibling-files, max-preset-keys.
+    /// max-sibling-total-bytes, max-sibling-files, max-preset-keys; since 1.4 also
+    /// max-raster-pixels, raster-memory-bytes, raster-fuel-per-pixel,
+    /// raster-epoch-deadline-ticks.
     /// Keys and units are specified in docs/plugins.md; unknown keys are ignored.
     /// This reports policy, not remaining fuel or memory. Budgets reset per call.
     limits: func() -> list<tuple<string, u64>>;
@@ -639,4 +641,47 @@ interface text-layout {
 world text-layout-source-plugin {
     include source-plugin;
     import text-layout;
+}
+
+/// ABI 1.4: clip sources that render pixels instead of a vector scene.
+///
+/// A raster source returns one straight-alpha sRGB RGBA8 frame per call, for example
+/// a software-rasterized 3D view. The host runs it in a fresh store with pixel-scaled
+/// memory and fuel limits (`max-raster-pixels`, `raster-memory-bytes`,
+/// `raster-fuel-per-pixel`, `raster-epoch-deadline-ticks`), caches frames by component,
+/// parameters, time and size, and draws the frame like an image clip, so CPU preview,
+/// GPU preview and export show the same pixels.
+interface raster-source {
+    use types.{size, param-map, diagnostic};
+
+    /// Row-major, tightly packed, straight-alpha sRGB RGBA8 pixels.
+    record raster-frame {
+        /// Positive width in pixels.
+        width: u32,
+        /// Positive height in pixels.
+        height: u32,
+        /// Exactly `width * height * 4` bytes.
+        pixels: list<u8>,
+    }
+
+    /// Render one frame, pure in its arguments. `time-ticks` is clip-local source time in
+    /// integer flicks (705600000 ticks/second); `size` is the render canvas. The frame
+    /// may be smaller than `size` (never more pixels) and is placed with the clip's fit,
+    /// like an image; render at `size` for a pixel-exact result. Invalid frames, limit
+    /// overruns and traps fail the call.
+    render-frame: func(params: param-map, time-ticks: s64, size: size) -> result<raster-frame, diagnostic>;
+}
+
+/// World for raster-source plugins (`kinds = ["raster-source"]`), API 1.4.0. Parameters
+/// use the same schema as source plugins, so they are keyframeable in the inspector.
+world raster-source-plugin {
+    import host;
+
+    use types.{manifest};
+
+    /// Describe the plugin, its kinds and its parameter schema.
+    export describe: func() -> manifest;
+
+    /// The frame renderer itself.
+    export raster-source;
 }

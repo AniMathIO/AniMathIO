@@ -1074,7 +1074,7 @@ pub(super) fn clip_color(kind: &animathio_core::ClipKind, _theme: &gpui_componen
                 colors::CLIP_PLUGIN
             }
         }
-        ClipKind::Vector(_) => colors::CLIP_SHAPE,
+        ClipKind::Vector(_) | ClipKind::Raster(_) => colors::CLIP_SHAPE,
         ClipKind::Error(_) => colors::CLIP_ERROR,
     })
 }
@@ -1431,6 +1431,7 @@ pub(super) fn kind_label(kind: &ClipKind) -> String {
             other => other.rsplit('.').next().unwrap_or(other).to_owned(),
         },
         ClipKind::Vector(_) => "vector".into(),
+        ClipKind::Raster(_) => "raster".into(),
         ClipKind::Error(_) => "error".into(),
     }
 }
@@ -1627,14 +1628,19 @@ pub(crate) fn load_plugins() -> (Option<PluginHost>, Vec<PluginDescriptor>, Opti
     (Some(host), descriptors, error)
 }
 
-/// The clip-source plugins of `host` as plain UI descriptors, sorted by name.
+/// The clip-source and raster-source plugins of `host` as plain UI descriptors, sorted by name.
 pub(crate) fn plugin_descriptors(host: &PluginHost) -> Vec<PluginDescriptor> {
     let mut descriptors = Vec::new();
     for id in host.loaded_plugin_ids() {
         let Some(plugin) = host.get_plugin(&id) else {
             continue;
         };
-        if plugin.manifest.kinds.contains(&PluginKind::ClipSource) {
+        if plugin
+            .manifest
+            .kinds
+            .iter()
+            .any(|kind| matches!(kind, PluginKind::ClipSource | PluginKind::RasterSource))
+        {
             descriptors.push(PluginDescriptor {
                 id: id.clone(),
                 name: plugin.manifest.name.clone(),

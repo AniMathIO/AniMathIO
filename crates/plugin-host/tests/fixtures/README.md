@@ -20,7 +20,15 @@ prove backwards compatibility.
   `4280d70a6148bd93cab10accd1ddfa209f5897b9`, the last commit before ABI 1.3
   (`plugins/latex` 1.3.0).
 
-The last two (1.1 and 1.2) were produced like this, from a detached `git worktree` of the
+- `glyphs-1.0.0.amplugin`: the frozen 1.3 contract (`text-layout-source-plugin` world, ABI
+  `animathio:plugin@1.3.0`, `layout-text` glyph clusters). A minimal fixture whose source is
+  kept in `glyphs/`, built with `cargo build --manifest-path glyphs/Cargo.toml --target
+  wasm32-wasip2 --release --locked` while `crates/plugin-api/wit` was still at 1.3.0 (branch
+  `feat/3d-m2` before its WIT change, base `1408336a5`, the same WIT as `origin/main` at
+  `c85eb40d9`). Rebuilding `glyphs/` today would produce a 1.4 binary, so never replace the
+  `.amplugin` with a rebuild. The real text plugin was not used because it is 2.4 MB.
+
+The 1.1 and 1.2 fixtures were produced like this, from a detached `git worktree` of the
 named revision so the plugin and its WIT are exactly that revision's:
 
 ```bash
@@ -30,9 +38,10 @@ cd /tmp/abi12 && cargo build --manifest-path plugins/latex/Cargo.toml \
 # zip plugin.toml + plugin.wasm (target/wasm32-wasip2/release/latex.wasm) as .amplugin
 ```
 
-(`9524f4d17` and `plugins/animations` for the 1.1 fixture). Rust toolchain: stable 1.99.0.
-`compatibility.rs` loads both on the current 1.3 host, checks that the 1.1 presets are exported
-and that the 1.2 binary renders its inline `\textcolor` paths with distinct colours.
+(`9524f4d17` and `plugins/animations` for the 1.1 fixture). Rust toolchain: stable 1.99.0 (1.100.0 for `glyphs-1.0.0`).
+`compatibility.rs` loads all three on the current 1.4 host, checks that the 1.1 presets are exported,
+that the 1.2 binary renders its inline `\textcolor` paths with distinct colours, and that the
+1.3 binary still gets glyph clusters from `layout-text`.
 
 The `effects-basic` and `audio-basic` 0.2.x fixtures were compiled with `cargo build --target wasm32-wasip2 --release
 --locked` against those revisions' standalone Cargo.lock and zipped with their

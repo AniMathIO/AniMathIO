@@ -47,12 +47,15 @@ pub enum PluginKind {
     /// Project importer exported through the `importer-plugin` world (API 1.1.0).
     /// An importer plugin declares exactly this kind.
     Importer,
+    /// Pixel clip source exported through the `raster-source-plugin` world (API 1.4.0).
+    /// A raster-source plugin declares exactly this kind.
+    RasterSource,
 }
 
 /// Plugin manifest stored as `plugin.toml` inside `.amplugin` packages.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifestToml {
-    /// Minimum ABI version required by the component. Stable 1.0.0, 1.1.0, 1.2.0 and 1.3.0 and the
+    /// Minimum ABI version required by the component. Stable 1.0.0 through 1.4.0 and the
     /// explicitly supported legacy releases 0.2.0, 0.2.1 and 0.2.2 are accepted.
     pub api_version: String,
     /// Reverse-domain plugin identifier, e.g. "org.animathio.shapes".
@@ -97,7 +100,7 @@ impl PluginManifestToml {
             || !api.build.is_empty()
             || !matches!(
                 (api.major, api.minor, api.patch),
-                (0, 2, 0..=2) | (1, 0..=3, 0)
+                (0, 2, 0..=2) | (1, 0..=4, 0)
             )
         {
             return Err(ManifestError::UnsupportedApiVersion(
@@ -164,9 +167,10 @@ impl PluginManifestToml {
                 ));
             }
         }
-        for (kind, world) in [
-            (PluginKind::AnimationPreset, "animation-preset-plugin"),
-            (PluginKind::Importer, "importer-plugin"),
+        for (kind, world, minor) in [
+            (PluginKind::AnimationPreset, "animation-preset-plugin", 1),
+            (PluginKind::Importer, "importer-plugin", 1),
+            (PluginKind::RasterSource, "raster-source-plugin", 4),
         ] {
             if !self.kinds.contains(&kind) {
                 continue;
@@ -177,9 +181,9 @@ impl PluginManifestToml {
                     kind.as_str()
                 )));
             }
-            if (api.major, api.minor) < (1, 1) {
+            if (api.major, api.minor) < (1, minor) {
                 return Err(ManifestError::UnsupportedApiVersion(format!(
-                    "{} plugins require api_version 1.1.0",
+                    "{} plugins require api_version 1.{minor}.0",
                     kind.as_str()
                 )));
             }
@@ -199,6 +203,7 @@ impl PluginKind {
             Self::AudioEffect => "audio-effect",
             Self::AnimationPreset => "animation-preset",
             Self::Importer => "importer",
+            Self::RasterSource => "raster-source",
         }
     }
 }

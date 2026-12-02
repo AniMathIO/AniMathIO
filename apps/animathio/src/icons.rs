@@ -43,7 +43,7 @@ pub(crate) fn kind_icon(kind: &ClipKind) -> IconName {
                 IconName::Sparkles
             }
         }
-        ClipKind::Vector(_) => IconName::Layers,
+        ClipKind::Vector(_) | ClipKind::Raster(_) => IconName::Layers,
         ClipKind::Error(_) => IconName::TriangleAlert,
     }
 }

@@ -1,0 +1,7 @@
+api_version = "1.4.0"
+id = "com.example.orbit-sphere"
+name = "Orbit Sphere"
+version = "1.0.0"
+description = "Example raster-source plugin: a lit 3D sphere with a keyframeable orbit camera"
+kinds = ["raster-source"]
+capabilities = []

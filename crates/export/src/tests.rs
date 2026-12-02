@@ -1137,3 +1137,55 @@ fn webm_export_decodes_cleanly_with_libvpx_and_libopus_when_ffmpeg_is_installed(
         panic!("{}\naudio packets:\n{}", stderr, packets.join("\n"));
     }
 }
+
+#[test]
+fn raster_source_clips_export_exactly_the_preview_pixels() {
+    let mut project = Project::default();
+    Command::SetSettings {
+        width: 160,
+        height: 90,
+        frame_rate: FrameRate::new(30, 1).unwrap(),
+        background: [0, 0, 0, 255],
+        duration: Time(TICKS_PER_SECOND),
+    }
+    .apply(&mut project)
+    .unwrap();
+    Command::AddTrack {
+        track: Track::new(TrackId(0), "3D"),
+        index: 0,
+    }
+    .apply(&mut project)
+    .unwrap();
+    Command::AddClip {
+        track: TrackId(0),
+        clip: Clip::new(
+            ClipId(1),
+            ClipKind::Plugin {
+                plugin_id: "com.example.orbit-sphere".into(),
+                params: serde_json::json!({ "spin": 120.0 }),
+            },
+            TimeRange::new(Time(0), Time(TICKS_PER_SECOND)).unwrap(),
+        ),
+    }
+    .apply(&mut project)
+    .unwrap();
+    let size = resolution(&project);
+    let mut exporter = Exporter::new(&project, &BTreeMap::new()).unwrap();
+    let mut resolve = |scene: Scene| animathio_plugin_host::test_support::resolve(&scene, size);
+    let mut frames = Vec::new();
+    for frame in [0, 10] {
+        let time = Time(TICKS_PER_SECOND * frame / 30);
+        let exported = exporter.render_frame(&project, time, &mut resolve).unwrap();
+        // Preview evaluates and resolves the same way, then draws with a fresh CPU context.
+        let scene = animathio_plugin_host::test_support::resolve(&evaluate(&project, time), size);
+        assert!(matches!(scene.clips[0].kind, ClipKind::Raster(_)));
+        let mut ctx = RenderCtx::new(
+            animathio_render::CpuBackend::default(),
+            animathio_render::PlaceholderFrameSource::default(),
+        );
+        assert_eq!(exported, render(&scene, &mut ctx, size).unwrap());
+        frames.push(exported);
+    }
+    // The spin animates the sphere between the two frames.
+    assert_ne!(frames[0], frames[1]);
+}

@@ -379,6 +379,14 @@ const BLEND_CHUNK_PIXELS: usize = 1 << 14;
 /// work); the blend reads the shared frames in place and accumulates a chunk of pixels at
 /// a time. The result depends only on the scene and the frame source, so preview, export
 /// and tests agree.
+/// Copy a plugin's transient raster frame into a renderer frame; it is drawn like an image.
+pub(crate) fn raster_frame(raster: &animathio_core::RasterFrame) -> Frame {
+    Frame {
+        size: raster.size(),
+        pixels: raster.pixels().to_vec(),
+    }
+}
+
 pub(crate) fn video_frame(
     video: &mut dyn FrameSource,
     asset: &AssetId,

@@ -190,7 +190,7 @@ fn clip_name(project: &Project, clip: &Clip) -> String {
                 },
                 shorten,
             ),
-        ClipKind::Vector(_) => String::new(),
+        ClipKind::Vector(_) | ClipKind::Raster(_) => String::new(),
         ClipKind::Error(message) => shorten(message),
     }
 }

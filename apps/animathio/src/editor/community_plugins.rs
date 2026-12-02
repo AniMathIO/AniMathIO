@@ -502,6 +502,7 @@ impl Editor {
                     PluginKind::AudioEffect => "Audio effects",
                     PluginKind::AnimationPreset => "Animation presets",
                     PluginKind::Importer => "Importer",
+                    PluginKind::RasterSource => "Raster clip source",
                     _ => "Animation",
                 })
                 .collect::<Vec<_>>()

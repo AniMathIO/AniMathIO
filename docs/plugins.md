@@ -133,7 +133,7 @@ installing and enabling are deliberately not part of the control protocol.
 The contract is `crates/plugin-api/wit/plugin.wit`:
 
 ```wit
-package animathio:plugin@1.3.0;
+package animathio:plugin@1.4.0;
 
 interface types { /* shared vector + schema types, see below */ }
 
@@ -187,6 +187,14 @@ world importer-plugin {
     export describe: func() -> manifest;
     export importer;
 }
+
+// API 1.4: clip sources that render RGBA8 pixels (see "Raster-source plugins" below).
+world raster-source-plugin {
+    import host;
+    use types.{manifest};
+    export describe: func() -> manifest;
+    export raster-source;
+}
 ```
 
 ABI 1.2 adds an opt-in source world:
@@ -214,7 +222,9 @@ curve hooks, without making them part of the frozen 1.0 contract.
 
 ### API versions and compatibility policy
 
-The current contract is `animathio:plugin@1.3.0`. ABI 1.3 adds the separate
+The current contract is `animathio:plugin@1.4.0`. ABI 1.4 adds the separate
+`raster-source` interface and `raster-source-plugin` world (clip sources that return pixels).
+ABI 1.3 added the
 `text-layout` interface and opt-in `text-layout-source-plugin` world. ABI 1.2 added the
 `math-colors` interface and opt-in `colored-source-plugin` world; all 1.0/1.1/1.2
 records, functions and existing worlds retain their layouts and behavior.
@@ -223,22 +233,23 @@ worlds (`animation-preset-plugin`, `importer-plugin`) and one new interface that
 the importer world imports (`import-files`). 1.1 changes no existing record, enum,
 variant, function or world, so every 1.0 component loads and runs unchanged (the
 checked-in frozen `hello-1.0.0` fixture and the 0.2.x fixtures are tested against this
-host, as are frozen 1.1 (`animations-1.0.0`) and 1.2 (`latex-1.3.0`) components built from the
-revisions before ABI 1.1 and 1.3; see `crates/plugin-host/tests/fixtures/README.md`). ABI semver is independent of the
+host, as are frozen 1.1 (`animations-1.0.0`), 1.2 (`latex-1.3.0`) and 1.3 (`glyphs-1.0.0`)
+components built from the revisions before ABI 1.1, 1.3 and 1.4; see `crates/plugin-host/tests/fixtures/README.md`). ABI semver is independent of the
 application's version and each plugin's own version. The Rust SDK crate keeps
 its workspace version; `API_VERSION` identifies the component ABI. Its
 host-side kind and error enums are non-exhaustive so SDK callers handle future
 host classifications/errors with a fallback. Package `api_version` is
 an exact stable semantic version naming the **minimum host ABI required**, not a
-Cargo-style range. This host supports `1.0.0`, `1.1.0`, `1.2.0` and `1.3.0` and explicitly adapts legacy
+Cargo-style range. This host supports `1.0.0` through `1.4.0` and explicitly adapts legacy
 `0.2.0`, `0.2.1`, `0.2.2`. It rejects malformed versions, prereleases, build
 metadata, unknown majors and requirements newer than its implemented ABI before
 compiling the component. Merely changing `plugin.toml` cannot upgrade a component.
 A 1.x component imports and exports interfaces at the minor its WIT came from; the
-host's linker satisfies `@1.0.0`/`@1.1.0`/`@1.2.0` imports with its `@1.3.0` definitions (Wasmtime
+host's linker satisfies `@1.0.0` through `@1.3.0` imports with its `@1.4.0` definitions (Wasmtime
 semver matching) and looks up exports at every implemented 1.x minor, newest first.
-The `animation-preset` and `importer` kinds require `api_version = "1.1.0"` and, like
-`effect`/`audio-effect`, must be a package's only kind.
+The `animation-preset` and `importer` kinds require `api_version = "1.1.0"`, the
+`raster-source` kind requires `"1.4.0"`, and, like `effect`/`audio-effect`, each must be a
+package's only kind.
 The host checks the selected world's canonical types and versioned exports;
 for 1.x packages, known execution kinds, the plugin version and the parameter
 schema returned by `describe` must also agree with the package and be well formed;
@@ -268,7 +279,8 @@ them, only to the typed export checks.
   1.0 hello fixture also guards this contract against future accidental breaks.
 
 WIT `plugin-kind` is now a **string**, with execution IDs `clip-source`,
-`effect`, `audio-effect` and, since 1.1, `animation-preset` and `importer`. The old
+`effect`, `audio-effect`, since 1.1 `animation-preset` and `importer`, and since 1.4
+`raster-source`. The old
 `animation` package kind is accepted only for 0.2.x; it never had an execution world
 (1.1 adds `animation-preset`, which generates ordinary keyframes instead). Adding a string value
 does not change canonical types.
@@ -283,8 +295,8 @@ The importer world's exchange format is a **versioned command document**
 Version 1 is tied to this host's command serialization; a host that changes it must
 accept or reject versions explicitly. The v1 importer is still a native crate behind
 the control API (its embedded media can inflate to 2 GiB, beyond a wasm32 importer
-sandbox); the Manim importer runs as the `org.animathio.import-manim` plugin. Raster
-generators need a separate future world; the source world returns vector scenes only.
+sandbox); the Manim importer runs as the `org.animathio.import-manim` plugin. The source
+world returns vector scenes only; raster generators use the 1.4 `raster-source-plugin` world.
 
 ### Upgrading a 0.2 component
 
@@ -299,7 +311,9 @@ To rebuild a legacy component against the current ABI:
    string code, a fallback message and empty metadata when no details are needed.
 3. Return string kind IDs from `describe`, including the real `audio-effect` kind,
    and initialize its `metadata` field (an empty list is fine).
-4. Set package `api_version = "1.3.0"` (or `"1.0.0"`/`"1.1.0"`/`"1.2.0"` for binaries built against
+4. Set package `api_version` to the ABI of the newest world the component uses (`"1.2.0"` for a
+   plain source plugin, `"1.3.0"`/`"1.4.0"` for the text-layout and raster-source worlds, or
+   `"1.0.0"`/`"1.1.0"` for binaries built against
    those frozen WIT contracts); keep the plugin's own version consistent
    between package and `describe`. Preserve existing parameter IDs, units and
    enum values when retaining compatibility with saved projects.
@@ -765,6 +779,40 @@ First-party `org.animathio.import-manim` (format id `manim`, extension `py`, opt
 `scene`) runs the `import-manim` crate, the same code the native tests exercise, so
 the plugin path produces the same project as the crate.
 
+## Raster-source plugins
+
+A raster-source plugin (API 1.4) declares `kinds = ["raster-source"]` with
+`api_version = "1.4.0"` and implements the `raster-source-plugin` world. It is a clip
+source like `source-plugin` (same `describe` manifest and parameter schema, so its number
+parameters get inspector sliders and timeline keyframes), but it returns pixels:
+
+```wit
+interface raster-source {
+    use types.{size, param-map, diagnostic};
+    record raster-frame { width: u32, height: u32, pixels: list<u8> }
+    render-frame: func(params: param-map, time-ticks: s64, size: size)
+        -> result<raster-frame, diagnostic>;
+}
+```
+
+- `pixels` is row-major, tightly packed, straight-alpha sRGB RGBA8, exactly
+  `width * height * 4` bytes. The frame may be smaller than `size` (never more pixels) and is
+  placed with the clip's fit like an image; render at `size` for a pixel-exact result.
+- The call must be a pure function of its arguments. The host caches frames by component
+  hash, parameters, time and size (64 frames, 256 MiB of pixels) and runs every miss in a
+  fresh store with the pixel-scaled budget under [Sandbox limits](#sandbox-limits).
+- `PluginHost::resolve` turns such a clip into a transient `ClipKind::Raster` frame that
+  both renderers draw like an image clip, so CPU preview, GPU preview and export show the
+  same pixels. Projects never store the frame: the clip stays `ClipKind::Plugin` with its
+  parameters in `Clip::params`, and project validation rejects a `Raster` clip.
+- Use it for what vector scenes cannot express: shaded meshes, z-buffered triangles,
+  ray-marched SDFs, textured 3D plots. Projected wireframes and flat-shaded polygons still
+  work as ordinary `source-plugin` paths. Plugins get no GPU access.
+
+`plugins/examples/orbit-sphere` is a complete example: a lit sphere with a latitude/longitude
+grid and a keyframeable orbit camera (`yaw`, `pitch`, `spin` in degrees per second), rendered
+per pixel in the sandbox. The plugin-host, render and export tests use it.
+
 ## Building an `.amplugin`
 
 Each first-party plugin is its own standalone Cargo workspace (it has an empty
@@ -857,6 +905,18 @@ Importer calls (API 1.1) use their own budget (`SandboxLimits`):
 Animation-preset `generate` calls use the default per-call budget and may return at most
 1,000 keys in total (`max_preset_keys`).
 
+Raster-source calls (API 1.4) use a canvas-scaled budget (`SandboxLimits`):
+
+| Limit | Default |
+| --- | --- |
+| Canvas size | 32 Mpx (`max_raster_pixels`); larger canvases are rejected before any plugin code runs |
+| Memory | 64 MiB + 48 bytes per requested pixel, capped at 1 GiB (`raster_memory_bytes`) |
+| Fuel | `fuel_per_call` + 4,096 per requested pixel (`raster_fuel_per_pixel`) |
+| Epoch deadline | 1,000 ticks → ~10 s backstop (`raster_epoch_deadline_ticks`) |
+
+A trap, limit violation, malformed frame or `Err` result resolves the clip to
+`ClipKind::Error`: preview shows the error placeholder and export fails naming the clip.
+
 Guests can call `host::limits()` to read configured policy. Keys match the
 `SandboxLimits` fields below with underscores replaced by hyphens; memory values
 are bytes, fuel is Wasmtime instruction fuel, and epoch deadlines are ticker
@@ -871,7 +931,8 @@ separately the most audio effects, one plugin may list; a longer listing is reje
 and since 1.1 `max-import-source-bytes`, `import-memory-bytes`,
 `import-fuel-per-byte`, `import-epoch-deadline-ticks`, `max-import-output-bytes`,
 `max-import-commands`, `max-sibling-file-bytes`, `max-sibling-total-bytes`,
-`max-sibling-files` and `max-preset-keys`.
+`max-sibling-files` and `max-preset-keys`, and since 1.4 `max-raster-pixels`,
+`raster-memory-bytes`, `raster-fuel-per-pixel` and `raster-epoch-deadline-ticks`.
 `max-effects-per-plugin` was added after the 1.0.0 freeze as a minor-compatible key, so a
 host older than that omits it: treat any missing key as "not reported", never as unlimited.
 Limits may be lower in a custom host. Unknown keys must be ignored; a missing
@@ -1228,17 +1289,17 @@ scale with it. Normalized shapes remain static unless their parameters are keyfr
 `[{"MoveTo":[0,0]},{"QuadTo":[[0.5,1],[1,0]]},"Close"]`.
 `CurveTo` carries three points (two controls and endpoint).
 
-All first-party components and the example are built against ABI 1.3.0 and declare
+All first-party components and the `hello` example are built against ABI 1.4.0 and declare
 `api_version = "1.2.0"` except the text plugin, which declares `"1.3.0"` (it imports the glyph
-layout). A package only needs the ABI of the newest world it uses: the host resolves a 1.x
-component's imports on the major version, so a plain source plugin built with the 1.3 WIT
+layout). The `orbit-sphere` example declares `"1.4.0"` (the raster-source world). A package only needs the ABI of the newest world it uses: the host resolves a 1.x
+component's imports on the major version, so a plain source plugin built with the 1.4 WIT
 still declares the older minor and keeps loading on a 1.2 host. LaTeX selects
 `colored-source-plugin` and text `text-layout-source-plugin`; other source plugins retain
 `source-plugin`. Plugin versions: animations 1.2.0, audio-basic 1.2.0, effects-basic 1.1.0
 (the clipped slide), graph 1.5.0, import-manim 1.0.0, latex 1.3.0 (per-path inline color,
 normalized sizing, strict validation and preserved glyph holes), shapes 1.1.0, text 1.4.1
 (per-character slide, weighted and Inter text, word highlight that keeps the spaces), trap 1.0.0
-and the example 1.0.0. The frozen 1.0
+and the examples 1.0.0. The frozen 1.0
 fixture and the explicit 0.2.x adapter retain older binaries; 0.1 packages are rejected.
 `plugins/examples/hello` demonstrates a canvas-coordinate scene. Install the WASI
 target and use `scripts/build-plugins.sh` to package all first-party components.
