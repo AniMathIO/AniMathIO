@@ -13,11 +13,14 @@ pub const MAX_FRAMES: u64 = 1_000_000;
 pub const MAX_SEQUENCE_FRAMES: usize = 10_000;
 /// Maximum encoded bytes accepted for a single PNG frame inside a sequence (64 MiB).
 pub const MAX_SEQUENCE_FRAME_BYTES: usize = 64 * 1024 * 1024;
-/// Maximum total encoded bytes accepted for a PNG image sequence asset (2 GiB).
+/// Maximum total encoded bytes accepted for a PNG image sequence asset (1 GiB).
 ///
-/// Sequences use a larger budget than [`MAX_INPUT_BYTES`] (256 MiB for single video/audio inputs)
-/// because lossless Blender/Manim PNG renders routinely exceed 1 MiB per frame.
-pub const MAX_SEQUENCE_BYTES: usize = 2 * 1024 * 1024 * 1024;
+/// Sequences get their own budget, above [`MAX_INPUT_BYTES`] (256 MiB for single
+/// video/audio inputs), because lossless Blender/Manim renders often exceed 1 MiB per
+/// frame: 300 frames of about 3 MiB fit. It equals the `.amio` per-asset limit. Encoded
+/// assets are fully in memory, so an export holds the project's copy plus one shared
+/// `Arc` copy (about 2 GiB at this cap); a disk-backed sequence source would lift it.
+pub const MAX_SEQUENCE_BYTES: usize = 1024 * 1024 * 1024;
 /// Maximum native audio sample rate.
 pub const MAX_SAMPLE_RATE: u32 = 192_000;
 /// Maximum interleaved PCM samples in a single request (64 MiB).
@@ -58,7 +61,7 @@ pub(crate) fn input(bytes: &[u8]) -> Result<()> {
         return Err(invalid());
     }
     // Bound MP4/MOV's expanded sample tables *before* the demuxer allocates them.
-    if crate::backend::isobmff_container(bytes) {
+    if crate::backend::isobmff_framed(bytes) {
         boxes(bytes, 0)?;
     }
     Ok(())

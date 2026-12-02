@@ -211,7 +211,7 @@ animathio-cli validate sample.amio
 
 Create a new `.amio` project from one video or audio file (the file is embedded as a
 content-addressed asset; single-file media probes are capped at 256 MiB and project archives
-allow up to 2 GiB per asset). A video with an audio stream
+allow up to 1 GiB per asset). A video with an audio stream
 becomes linked video and audio clips on separate tracks (they move, trim, split and
 delete together); a video without audio stays video-only. Alpha channels in VP9
 WebM (`yuva420p`) and Apple ProRes 4444 MOV (`ap4h`/`ap4x`) are preserved and
@@ -220,7 +220,7 @@ MCP `add_media_sequence` (or control method `media.add_sequence`) to import a
 contiguous numbered PNG sequence to an existing project (`start_number` defaults to
 inferred pattern digits or `0` if present else `1`, `frame_rate` defaults to project
 rate; rejects numbering gaps and symlinks; max `10,000` frames, `64 MiB` per PNG
-frame, `2 GiB` aggregate sequence asset, `8192x8192` max dimensions / `32 MP` per frame,
+frame, `1 GiB` aggregate sequence asset, `8192x8192` max dimensions / `32 MP` per frame,
 and optional `source_script`/`source_hash` metadata `<= 4096` bytes).
 
 <!-- help:import-media -->

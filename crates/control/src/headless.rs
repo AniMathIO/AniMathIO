@@ -131,7 +131,13 @@ impl HeadlessHandler {
         &mut self,
         params: RenderFrameParams,
     ) -> Result<RenderFrameResult, ControlError> {
-        let mut ctx = RenderCtx::from_assets(self.assets.clone())?;
+        // Borrow-and-share: one `Arc` copy per asset, never a clone of the whole map.
+        let mut ctx = RenderCtx::from_shared_assets(
+            self.assets
+                .iter()
+                .map(|(id, bytes)| (id.clone(), std::sync::Arc::from(bytes.as_slice())))
+                .collect(),
+        )?;
         let scene = self.resolve_scene(
             evaluate(&self.project, params.time),
             (params.width, params.height),

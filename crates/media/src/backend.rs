@@ -224,7 +224,49 @@ fn parse_atom_header(bytes: &[u8]) -> Option<(&[u8; 4], usize, usize)> {
     Some((kind, size, header))
 }
 
+/// Major and compatible brands of the QuickTime / ISO base media family the demuxer
+/// handles (MP4, MOV, M4V, 3GP, fragmented/DASH MP4).
+const VIDEO_BRANDS: &[&[u8; 4]] = &[
+    b"qt  ", b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"iso7", b"iso8", b"iso9",
+    b"mp41", b"mp42", b"mp71", b"avc1", b"av01", b"hvc1", b"hev1", b"M4V ", b"M4VH", b"M4VP",
+    b"f4v ", b"3gp4", b"3gp5", b"3gp6", b"3gp7", b"3gg6", b"3g2a", b"dash", b"msdh", b"msix",
+    b"mmp4", b"MSNV", b"XAVC", b"crx ",
+];
+
+/// `ftyp` must name a known video brand as its major brand or among its compatible
+/// brands, so an arbitrary file that happens to carry an `ftyp` header (HEIF images,
+/// AVIF and other brands with no video-family compatible brand) falls through to
+/// the audio probe instead of being routed to the video demuxer.
+fn known_video_brand(bytes: &[u8]) -> bool {
+    let Some((_, size, header)) = parse_atom_header(bytes) else {
+        return false;
+    };
+    let body = &bytes[header..size];
+    if body.len() < 8 {
+        return false;
+    }
+    let is_known = |brand: &[u8]| VIDEO_BRANDS.iter().any(|known| known.as_slice() == brand);
+    // Major brand, minor version, then a list of 4-byte compatible brands.
+    is_known(&body[..4])
+        || body[8..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|brand| is_known(brand))
+}
+
+/// Whether `bytes` should be routed to the MP4/MOV demuxer: ISOBMFF framing and,
+/// when the file opens with `ftyp`, a known video brand.
 pub(crate) fn isobmff_container(bytes: &[u8]) -> bool {
+    isobmff_framed(bytes)
+        && (parse_atom_header(bytes).is_some_and(|(kind, _, _)| kind != b"ftyp")
+            || known_video_brand(bytes))
+}
+
+/// Whether `bytes` has ISOBMFF/QuickTime top-level framing, whatever its brand.
+/// Input bounds use this, so a forged or unknown brand cannot skip the sample-table
+/// checks.
+pub(crate) fn isobmff_framed(bytes: &[u8]) -> bool {
     let Some((first_kind, _, _)) = parse_atom_header(bytes) else {
         return false;
     };
@@ -481,6 +523,14 @@ mod tests {
         let mut bogus_size = Vec::from(&[0, 0, 0, 2]);
         bogus_size.extend_from_slice(b"moov00000000");
         assert!(!isobmff_container(&bogus_size));
+
+        // `ftyp` needs a known video brand (major or compatible).
+        let mut mp4 = atom(*b"ftyp", b"isom\0\0\x02\0isomiso2mp41");
+        mp4.extend_from_slice(&atom(*b"mdat", &[]));
+        assert!(isobmff_container(&mp4));
+        assert!(isobmff_container(&atom(*b"ftyp", b"XXXX\0\0\0\0mp42")));
+        assert!(!isobmff_container(&atom(*b"ftyp", b"heic\0\0\0\0mif1heic")));
+        assert!(!isobmff_container(&atom(*b"ftyp", b"isom")));
 
         // `free` header without structural `moov`/`ftyp` container falls through.
         let non_container = atom(*b"free", &[0_u8; 16]);

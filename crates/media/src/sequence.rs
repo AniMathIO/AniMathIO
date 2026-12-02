@@ -58,10 +58,10 @@ fn png_limits() -> Limits {
     img_limits
 }
 
-/// Inspect a PNG header and enforce dimension and pixel caps before decoding or RGBA conversion.
 /// A PNG decoder positioned after a validated header, with its width, height and alpha flag.
 type InspectedPng<'a> = (PngDecoder<Cursor<&'a [u8]>>, u32, u32, bool);
 
+/// Inspect a PNG header and enforce dimension and pixel caps before decoding or RGBA conversion.
 fn inspect_png_header(bytes: &[u8]) -> Result<InspectedPng<'_>> {
     if !bytes.starts_with(PNG_SIGNATURE) {
         return Err(MediaError::Format("sequence frame is not a PNG".into()));
@@ -78,6 +78,21 @@ fn inspect_png_header(bytes: &[u8]) -> Result<InspectedPng<'_>> {
     limits::frame_bytes(width, height)?;
     let has_alpha = decoder.color_type().has_alpha();
     Ok((decoder, width, height, has_alpha))
+}
+
+/// Fully decode one PNG frame after the header, dimension and pixel checks, and return
+/// its width, height and alpha flag. The decoded pixels (native colour type, no RGBA
+/// conversion) are dropped before returning, so packing holds at most one decoded frame.
+/// This catches a valid header over corrupt image data at import, not at playback.
+fn validate_png(bytes: &[u8]) -> Result<(u32, u32, bool)> {
+    let (decoder, width, height, has_alpha) = inspect_png_header(bytes)?;
+    let mut pixels =
+        vec![0_u8; usize::try_from(decoder.total_bytes()).map_err(|_| limits::invalid())?];
+    decoder
+        .read_image(&mut pixels)
+        .map_err(|e| MediaError::Decode(format!("PNG sequence frame decode failed: {e}")))?;
+    drop(pixels);
+    Ok((width, height, has_alpha))
 }
 
 fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, bool)> {
@@ -152,7 +167,7 @@ impl<W: Write + Read + Seek> SequencePacker<W> {
             )));
         }
 
-        let (_, width, height, frame_alpha) = inspect_png_header(png_bytes)?;
+        let (width, height, frame_alpha) = validate_png(png_bytes)?;
         match self.dims {
             None => self.dims = Some((width, height)),
             Some(dims) if dims != (width, height) => {
@@ -276,7 +291,7 @@ pub fn encode_png_sequence(frames: &[&[u8]], frame_rate: FrameRate) -> Result<Ve
     let mut expected_dims: Option<(u32, u32)> = None;
     let mut has_alpha = false;
     for (index, frame) in frames.iter().enumerate() {
-        let (_, width, height, frame_alpha) = inspect_png_header(frame)?;
+        let (width, height, frame_alpha) = validate_png(frame)?;
         match expected_dims {
             None => expected_dims = Some((width, height)),
             Some(dims) if dims != (width, height) => {
@@ -574,5 +589,34 @@ mod tests {
 
         assert!(inspect_png_header(&forged).is_err());
         assert!(decode_png(&forged).is_err());
+    }
+
+    #[test]
+    fn sequence_packer_rejects_valid_header_over_corrupt_image_data() {
+        let good = png_bytes(8, 4, [10, 20, 30, 255]);
+        // Corrupt the zlib stream inside IDAT and fix up the chunk CRC, so the
+        // signature, IHDR and chunk framing stay valid and only decoding fails.
+        let mut corrupt = good.clone();
+        let idat = corrupt
+            .windows(4)
+            .position(|w| w == b"IDAT")
+            .expect("IDAT chunk");
+        let len = u32::from_be_bytes(corrupt[idat - 4..idat].try_into().unwrap()) as usize;
+        for byte in &mut corrupt[idat + 4 + 2..idat + 4 + len] {
+            *byte ^= 0xa5;
+        }
+        let crc = crc32(&corrupt[idat..idat + 4 + len]);
+        corrupt[idat + 4 + len..idat + 8 + len].copy_from_slice(&crc.to_be_bytes());
+        assert!(
+            inspect_png_header(&corrupt).is_ok(),
+            "header must still parse"
+        );
+
+        let fps = FrameRate::new(24, 1).unwrap();
+        let mut packer = SequencePacker::new(fps, Cursor::new(Vec::new())).unwrap();
+        packer.push_frame(&good).unwrap();
+        let err = packer.push_frame(&corrupt).unwrap_err();
+        assert!(matches!(err, MediaError::Decode(_)), "{err}");
+        assert!(encode_png_sequence(&[&good, &corrupt], fps).is_err());
     }
 }

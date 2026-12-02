@@ -244,6 +244,13 @@ pub struct Exporter {
 impl Exporter {
     /// Prepare video/image resources and native audio outside playback.
     pub fn new(project: &Project, assets: &BTreeMap<AssetId, Vec<u8>>) -> Result<Self, Error> {
+        // One shared copy of each encoded asset, used by both the audio decoders and
+        // the render context, so a large asset (a PNG sequence can reach 1 GiB) costs
+        // one extra allocation for the export instead of one per consumer.
+        let shared: BTreeMap<AssetId, Arc<[u8]>> = assets
+            .iter()
+            .map(|(id, bytes)| (id.clone(), Arc::from(bytes.as_slice())))
+            .collect();
         let mut pool = AudioPool::default();
         let backend = FilmCraftBackend::new();
         let ids: BTreeSet<_> = project
@@ -259,13 +266,13 @@ impl Exporter {
             })
             .collect();
         for id in ids {
-            let bytes = assets
+            let bytes = shared
                 .get(id)
                 .ok_or_else(|| Error::Invalid(format!("missing audio asset {id:?}")))?;
             if AssetId::of(bytes) != *id {
                 return Err(Error::Invalid("asset hash mismatch".into()));
             }
-            let bytes: Arc<[u8]> = bytes.clone().into();
+            let bytes = Arc::clone(bytes);
             let info = backend.probe_bytes("media", bytes.clone())?;
             let decoder = backend.open_audio_bytes("media", bytes)?;
             let audio = decoder.info().clone();
@@ -286,7 +293,7 @@ impl Exporter {
             pool.insert(id.clone(), &source)?;
         }
         Ok(Self {
-            ctx: RenderCtx::from_assets(assets.clone())?,
+            ctx: RenderCtx::from_shared_assets(shared)?,
             mixer: pool.prepare(48_000, 2)?,
         })
     }

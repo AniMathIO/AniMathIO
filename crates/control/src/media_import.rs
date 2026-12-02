@@ -348,8 +348,11 @@ struct SequenceDir {
     path: PathBuf,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
+    /// The held directory (volume serial + file index identity). Opened without
+    /// delete sharing, so neither it nor an ancestor can be renamed or replaced
+    /// while the import runs.
     #[cfg(windows)]
-    _handle: File,
+    dir_id: same_file::Handle,
 }
 
 impl SequenceDir {
@@ -401,7 +404,7 @@ impl SequenceDir {
                     directory.display()
                 )));
             }
-            handle
+            same_file::Handle::from_file(handle)?
         };
         #[cfg(not(any(unix, windows)))]
         return Err(ControlError::InvalidPath(
@@ -413,7 +416,7 @@ impl SequenceDir {
             #[cfg(unix)]
             fd,
             #[cfg(windows)]
-            _handle: dir_handle,
+            dir_id: dir_handle,
         })
     }
 
@@ -469,6 +472,17 @@ impl SequenceDir {
             if !meta.is_file() {
                 return Err(ControlError::InvalidPath(format!(
                     "not a regular file: {filename}"
+                )));
+            }
+            // Windows has no safe directory-relative open, so bind the opened frame to
+            // the held directory: after the open, the path must still resolve to that
+            // exact directory (same volume serial and file index). The held handle's
+            // missing delete sharing stops the directory or an ancestor from being
+            // swapped between the open and this check.
+            if !same_file::Handle::from_path(&self.path).is_ok_and(|now| now == self.dir_id) {
+                return Err(ControlError::InvalidPath(format!(
+                    "sequence directory changed while importing (frame {filename} may be outside {})",
+                    self.path.display()
                 )));
             }
             Ok(Some(file))

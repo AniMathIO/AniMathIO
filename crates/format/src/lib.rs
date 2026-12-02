@@ -62,7 +62,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             project_bytes: 16 * 1024 * 1024,
-            asset_bytes: 2 * 1024 * 1024 * 1024,
+            asset_bytes: 1024 * 1024 * 1024,
             total_bytes: 4 * 1024 * 1024 * 1024,
             entries: 10_000,
         }
