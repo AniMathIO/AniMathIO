@@ -173,7 +173,11 @@ impl Editor {
                 cx.spawn(async move |this, cx| {
                     let prepared = cx
                         .background_spawn(async move {
-                            animathio_control::prepare_sequence_import(&snapshot, &params)
+                            animathio_control::prepare_sequence_import_cached(
+                                &snapshot,
+                                &params,
+                                crate::editor_env::asset_cache().as_ref(),
+                            )
                         })
                         .await;
                     let _ = this.update(cx, |editor, cx| {
@@ -553,7 +557,11 @@ impl Editor {
             }
             Call::MediaAddSequence { params } => {
                 let (id, bytes, command, result) =
-                    animathio_control::prepare_sequence_import(&self.project, &params)?;
+                    animathio_control::prepare_sequence_import_cached(
+                        &self.project,
+                        &params,
+                        crate::editor_env::asset_cache().as_ref(),
+                    )?;
                 self.history.execute(&mut self.project, &command)?;
                 animathio_core::insert_asset(Arc::make_mut(&mut self.assets), id, bytes);
                 self.worker.load(self.assets.clone());

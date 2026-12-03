@@ -3,6 +3,9 @@
 mod legacy;
 
 use animathio_core::{AssetBytes, AssetId, AssetMap, Project};
+
+mod cache;
+pub use cache::{AssetCache, MAX_AGE as ASSET_CACHE_MAX_AGE};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -46,15 +49,18 @@ struct Document {
     project: Project,
 }
 
-/// Resource limits for in-memory loading. Applications may adjust for their media corpus.
+/// Resource limits for loading. Applications may adjust for their media corpus.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Maximum uncompressed project.json bytes.
     pub project_bytes: u64,
-    /// Maximum uncompressed bytes per asset.
+    /// Maximum uncompressed bytes per asset held in memory.
     pub asset_bytes: u64,
-    /// Maximum cumulative uncompressed archive bytes.
+    /// Maximum cumulative uncompressed bytes held in memory.
     pub total_bytes: u64,
+    /// Maximum bytes of one PNG sequence (`AMSEQ001`) streamed to an [`AssetCache`]. These
+    /// stay on disk, so they count against neither `asset_bytes` nor `total_bytes`.
+    pub sequence_bytes: u64,
     /// Maximum number of distinct indexed ZIP entry names.
     pub entries: usize,
 }
@@ -64,10 +70,16 @@ impl Default for Limits {
             project_bytes: 16 * 1024 * 1024,
             asset_bytes: 1024 * 1024 * 1024,
             total_bytes: 4 * 1024 * 1024 * 1024,
+            sequence_bytes: MAX_SEQUENCE_BYTES,
             entries: 10_000,
         }
     }
 }
+
+/// Magic bytes of a PNG sequence container (`animathio_media`'s `AMSEQ001`).
+const SEQUENCE_MAGIC: &[u8; 8] = b"AMSEQ001";
+/// Default [`Limits::sequence_bytes`]: 64 GiB, room for thousands of lossless 4K frames.
+pub const MAX_SEQUENCE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
 /// Write validated human-readable project.json, including format and schemaVersion.
 pub fn write_json(writer: impl Write, project: &Project) -> Result<(), Error> {
@@ -165,27 +177,25 @@ pub fn write_amio<W: Write + Seek>(
 ) -> Result<W, Error> {
     project.validate()?;
     check_assets(project, assets)?;
-    write_entries(
-        writer,
-        project,
-        assets.iter().map(|(id, bytes)| (id, &bytes[..])),
-    )
+    write_entries(writer, project, assets.iter())
 }
 
-/// Write `project.json` and each `assets/<id>` entry as stored ZIP data,
-/// streaming every payload from its borrowed slice (no per-asset copies).
+/// Write `project.json` and each `assets/<id>` entry as stored ZIP data, streaming
+/// every payload from memory or from its disk-backed source (no per-asset copies).
 fn write_entries<'a, W: Write + Seek>(
     writer: W,
     project: &Project,
-    assets: impl Iterator<Item = (&'a AssetId, &'a [u8])>,
+    assets: impl Iterator<Item = (&'a AssetId, &'a AssetBytes)>,
 ) -> Result<W, Error> {
     let mut archive = ZipWriter::new(writer);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     archive.start_file("project.json", options)?;
     write_json(&mut archive, project)?;
     for (id, bytes) in assets {
+        // Large entries need ZIP64 headers; a disk-backed sequence can exceed 4 GiB.
+        let options = options.large_file(bytes.len() >= u64::from(u32::MAX));
         archive.start_file(format!("assets/{}", id.as_str()), options)?;
-        archive.write_all(bytes)?;
+        bytes.write_to(&mut archive)?;
     }
     Ok(archive.finish()?)
 }
@@ -203,7 +213,7 @@ pub fn referenced_assets(project: &Project, assets: &AssetMap) -> AssetMap {
     assets
         .iter()
         .filter(|(id, _)| project.assets().contains_key(*id))
-        .map(|(id, bytes)| (id.clone(), AssetBytes::clone(bytes)))
+        .map(|(id, bytes)| (id.clone(), bytes.clone()))
         .collect()
 }
 
@@ -235,7 +245,7 @@ fn save_amio_assets(
             project
                 .assets()
                 .keys()
-                .filter_map(|id| Some((id, &assets.get(id)?[..]))),
+                .filter_map(|id| Some((id, assets.get(id)?))),
         )?;
         Ok(())
     })
@@ -247,11 +257,14 @@ pub fn save_json(path: impl AsRef<std::path::Path>, project: &Project) -> Result
     atomic_write(path.as_ref(), |file| write_json(file, project))
 }
 
-/// Atomically replace one `assets/<id>` file of a JSON project directory. A
-/// crash mid-save leaves either the old or the new file, never a short mix.
-pub fn save_asset(path: impl AsRef<std::path::Path>, bytes: &[u8]) -> Result<(), Error> {
+/// Atomically replace one `assets/<id>` file of a JSON project directory, streaming a
+/// disk-backed asset. A crash mid-save leaves either the old or the new file, never a
+/// short mix.
+pub fn save_asset(path: impl AsRef<std::path::Path>, bytes: &AssetBytes) -> Result<(), Error> {
     atomic_write(path.as_ref(), |file| {
-        file.write_all(bytes)?;
+        let mut writer = std::io::BufWriter::new(file);
+        bytes.write_to(&mut writer)?;
+        writer.flush()?;
         Ok(())
     })
 }
@@ -281,10 +294,82 @@ fn atomic_write(
 /// Load an archive with conservative, configurable in-memory resource limits.
 /// Unknown entries, missing media and hash mismatches are rejected.
 /// Duplicate ZIP names follow the ZIP library's last-entry-wins semantics.
-pub fn read_amio<R: Read + Seek>(mut reader: R, limits: Limits) -> Result<Bundle, Error> {
+/// Every asset is held in memory; see [`read_amio_cached`] for disk-backed sequences.
+pub fn read_amio<R: Read + Seek>(reader: R, limits: Limits) -> Result<Bundle, Error> {
+    read_amio_inner(reader, limits, None)
+}
+
+/// [`read_amio`], streaming each PNG sequence entry into `cache` (verified against its
+/// hash, up to [`Limits::sequence_bytes`]) instead of memory. Frames are then read from the
+/// cache on demand, so the archive itself can be saved over, moved or deleted.
+pub fn read_amio_cached<R: Read + Seek>(
+    reader: R,
+    limits: Limits,
+    cache: &AssetCache,
+) -> Result<Bundle, Error> {
+    read_amio_inner(reader, limits, Some(cache))
+}
+
+/// Read one asset (a JSON project's `assets/<id>` file) and verify it hashes to `id`.
+/// With a cache, a PNG sequence is streamed there instead of into memory.
+pub fn read_asset(
+    reader: impl Read,
+    id: &AssetId,
+    limits: Limits,
+    cache: Option<&AssetCache>,
+) -> Result<AssetBytes, Error> {
+    let (prefix, reader) = peek_magic(reader)?;
+    if let Some(cache) = cache
+        && prefix.as_slice() == SEQUENCE_MAGIC
+    {
+        return cache.store(reader, limits.sequence_bytes, Some(id));
+    }
+    let bytes = read_limited(reader, limits.asset_bytes)?;
+    if AssetId::of(&bytes) != *id {
+        return Err(invalid("asset hash mismatch"));
+    }
+    Ok(bytes.into())
+}
+
+/// Read up to the first 8 bytes and return them with a reader that replays them.
+fn peek_magic<R: Read>(mut reader: R) -> Result<(Vec<u8>, impl Read), Error> {
+    let mut prefix = Vec::with_capacity(SEQUENCE_MAGIC.len());
+    (&mut reader)
+        .take(SEQUENCE_MAGIC.len() as u64)
+        .read_to_end(&mut prefix)?;
+    Ok((prefix.clone(), std::io::Cursor::new(prefix).chain(reader)))
+}
+
+fn read_amio_inner<R: Read + Seek>(
+    reader: R,
+    limits: Limits,
+    cache: Option<&AssetCache>,
+) -> Result<Bundle, Error> {
+    let mut created = Vec::new();
+    let result = read_amio_entries(reader, limits, cache, &mut created);
+    if result.is_err()
+        && let Some(cache) = cache
+    {
+        // A failed load leaves no new cache entries behind.
+        for id in &created {
+            cache.remove(id);
+        }
+    }
+    result
+}
+
+fn read_amio_entries<R: Read + Seek>(
+    mut reader: R,
+    limits: Limits,
+    cache: Option<&AssetCache>,
+    created: &mut Vec<AssetId>,
+) -> Result<Bundle, Error> {
     // No entry can hold more than the archive itself; bounds preallocation for forged sizes.
     let archive_len = reader.seek(std::io::SeekFrom::End(0))?;
     reader.seek(std::io::SeekFrom::Start(0))?;
+    // Bytes streamed to the cache, bounded by the archive's own size so overlapping or
+    // forged entries cannot write more to disk than the archive occupies.
+    let mut cached = 0_u64;
     let mut archive = ZipArchive::new(reader)?;
     if archive.len() > limits.entries {
         return Err(invalid("archive entry limit exceeded"));
@@ -295,40 +380,58 @@ pub fn read_amio<R: Read + Seek>(mut reader: R, limits: Limits) -> Result<Bundle
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let name = entry.name()?.into_owned();
-        let limit = if name == "project.json" {
-            limits.project_bytes
-        } else {
-            limits.asset_bytes
-        };
-        let remaining = limits.total_bytes - total;
-        if entry.size() > limit || entry.size() > remaining {
-            return Err(invalid("archive byte limit exceeded"));
-        }
+        let declared = entry.size();
         if name == "project.json" {
-            let bytes = read_limited(&mut entry, limit.min(remaining))?;
+            let limit = limits.project_bytes.min(limits.total_bytes - total);
+            if declared > limit {
+                return Err(invalid("archive byte limit exceeded"));
+            }
+            let bytes = read_limited(&mut entry, limit)?;
             total += u64::try_from(bytes.len()).map_err(|_| invalid("archive size overflow"))?;
             if project_json.replace(bytes).is_some() {
                 return Err(invalid("duplicate project.json"));
             }
         } else if let Some(hash) = name.strip_prefix("assets/") {
             let id = AssetId::try_from(hash.to_owned())?;
-            let declared = entry.size();
-            let bytes = if entry.compression() == zip::CompressionMethod::Stored {
-                // A stored entry's size is its payload's: preallocate it exactly, but only
-                // when the headers agree and the archive is large enough to contain it, so
-                // a tiny forged archive cannot commit memory it does not hold.
-                if declared != entry.compressed_size() || declared > archive_len {
-                    return Err(invalid("asset entry size does not match the archive"));
-                }
-                read_shared(&mut entry, declared)?
-            } else {
-                // Compressed entries (never written by AniMathIO) grow with the data read.
-                read_limited(&mut entry, limit.min(remaining))?.into()
-            };
-            total += u64::try_from(bytes.len()).map_err(|_| invalid("archive size overflow"))?;
-            if AssetId::of(&bytes) != id {
-                return Err(invalid("asset hash mismatch"));
+            let stored = entry.compression() == zip::CompressionMethod::Stored;
+            // A stored entry's size is its payload's: the headers must agree and the
+            // archive must be large enough to hold it before anything is preallocated or
+            // written, so a tiny forged archive cannot commit memory or disk.
+            if stored && (declared != entry.compressed_size() || declared > archive_len) {
+                return Err(invalid("asset entry size does not match the archive"));
             }
+            let (prefix, reader) = peek_magic(&mut entry)?;
+            let bytes = if let Some(cache) = cache
+                && stored
+                && prefix.as_slice() == SEQUENCE_MAGIC
+            {
+                cached = cached
+                    .checked_add(declared)
+                    .filter(|&n| declared <= limits.sequence_bytes && n <= archive_len)
+                    .ok_or_else(|| invalid("archive byte limit exceeded"))?;
+                let new = cache.get(&id)?.is_none();
+                // Verified against `id` while streaming; never held in memory.
+                let bytes = cache.store(reader, declared, Some(&id))?;
+                if new {
+                    created.push(id.clone());
+                }
+                bytes
+            } else {
+                if declared > limits.asset_bytes || declared > limits.total_bytes - total {
+                    return Err(invalid("archive byte limit exceeded"));
+                }
+                let bytes: std::sync::Arc<[u8]> = if stored {
+                    read_shared(reader, declared)?
+                } else {
+                    // Compressed entries (never written by AniMathIO) grow with the data.
+                    read_limited(reader, limits.asset_bytes.min(limits.total_bytes - total))?.into()
+                };
+                total += bytes.len() as u64;
+                if AssetId::of(&bytes) != id {
+                    return Err(invalid("asset hash mismatch"));
+                }
+                bytes.into()
+            };
             if assets.insert(id, bytes).is_some() {
                 return Err(invalid("duplicate asset"));
             }
@@ -349,7 +452,7 @@ fn check_assets(project: &Project, assets: &AssetMap) -> Result<(), Error> {
         return Err(invalid("asset manifest does not match container"));
     }
     for (id, bytes) in assets {
-        if AssetId::of(bytes) != *id {
+        if !bytes.has_id(id) {
             return Err(invalid("asset hash mismatch"));
         }
     }
@@ -361,7 +464,7 @@ fn check_referenced_assets(project: &Project, assets: &AssetMap) -> Result<(), E
         let Some(bytes) = assets.get(id) else {
             return Err(invalid("asset manifest does not match container"));
         };
-        if AssetId::of(bytes) != *id {
+        if !bytes.has_id(id) {
             return Err(invalid("asset hash mismatch"));
         }
     }
@@ -371,10 +474,10 @@ fn check_referenced_assets(project: &Project, assets: &AssetMap) -> Result<(), E
 /// limits) straight into one shared allocation, so loading a large asset never holds
 /// a `Vec` and its `Arc` copy at once. A short entry, or one longer than declared,
 /// is rejected.
-fn read_shared(mut reader: impl Read, len: u64) -> Result<AssetBytes, Error> {
+fn read_shared(mut reader: impl Read, len: u64) -> Result<std::sync::Arc<[u8]>, Error> {
     let len = usize::try_from(len).map_err(|_| invalid("archive size overflow"))?;
     // `repeat_n` is exact-size, so the `Arc` is allocated once at its final length.
-    let mut bytes: AssetBytes = std::iter::repeat_n(0_u8, len).collect();
+    let mut bytes: std::sync::Arc<[u8]> = std::iter::repeat_n(0_u8, len).collect();
     let buffer = std::sync::Arc::get_mut(&mut bytes).ok_or_else(|| invalid("shared buffer"))?;
     reader.read_exact(buffer)?;
     if reader.read(&mut [0_u8])? != 0 {

@@ -16,6 +16,10 @@ fn cli_reframe_preserves_input_and_requires_overwrite() {
     let cli = env!("CARGO_BIN_EXE_animathio-cli");
     assert!(
         Command::new(cli)
+            .env(
+                "ANIMATHIO_ASSET_CACHE",
+                concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache")
+            )
             .arg("import-media")
             .arg(&media)
             .arg("-o")
@@ -28,6 +32,10 @@ fn cli_reframe_preserves_input_and_requires_overwrite() {
     let original = fs::read(&source).unwrap();
     let run = || {
         let mut c = Command::new(cli);
+        c.env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        );
         c.arg("reframe").arg(&source).arg("-o").arg(&output);
         c
     };

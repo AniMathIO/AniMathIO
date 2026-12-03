@@ -369,11 +369,12 @@ impl Editor {
         }
         // Shared once, right after the read: the audio pool's source and the project's
         // asset map hold this one allocation.
-        let bytes: animathio_core::AssetBytes =
+        let shared: std::sync::Arc<[u8]> =
             read_bounded(path, animathio_format::Limits::default().asset_bytes)
                 .map_err(|e| e.to_string())?
                 .into();
-        let id = AssetId::of(&bytes);
+        let bytes = animathio_core::AssetBytes::from(std::sync::Arc::clone(&shared));
+        let id = bytes.id();
         let media_type = media_type_for(path);
         let name = path
             .file_name()
@@ -389,7 +390,7 @@ impl Editor {
             });
         }
         let (kind, duration) = if media_type.starts_with("audio/") {
-            if let Ok(source) = SymphoniaSource::from_bytes(bytes.clone()) {
+            if let Ok(source) = SymphoniaSource::from_bytes(std::sync::Arc::clone(&shared)) {
                 let duration = frames_to_ticks(
                     usize::try_from(source.info().frames).unwrap_or(usize::MAX),
                     source.info().rate,
@@ -471,7 +472,7 @@ impl Editor {
                     track: audio_track,
                     clip: audio,
                 });
-                if let Ok(source) = SymphoniaSource::from_bytes(bytes.clone()) {
+                if let Ok(source) = SymphoniaSource::from_bytes(std::sync::Arc::clone(&shared)) {
                     pool.insert(id.clone(), &source)
                         .map_err(|e| e.to_string())?;
                 }

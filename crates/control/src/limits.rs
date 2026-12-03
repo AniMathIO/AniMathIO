@@ -55,7 +55,7 @@ impl SourceLimits {
                     continue;
                 }
                 if let Ok(info) =
-                    animathio_media::FilmCraftBackend::new().probe_bytes("media", bytes.clone())
+                    animathio_media::FilmCraftBackend::new().probe_asset("media", bytes)
                 {
                     self.durations.insert(id.clone(), info.duration);
                 }

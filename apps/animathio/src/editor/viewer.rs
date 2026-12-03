@@ -160,7 +160,7 @@ fn media_size(
     *cache.entry(id.clone()).or_insert_with(|| {
         let bytes = assets.get(id)?;
         if matches!(kind, ClipKind::Image(_)) {
-            image::ImageReader::new(std::io::Cursor::new(bytes))
+            image::ImageReader::new(std::io::Cursor::new(bytes.in_memory()?))
                 .with_guessed_format()
                 .ok()?
                 .into_dimensions()
@@ -168,7 +168,7 @@ fn media_size(
         } else {
             use animathio_media::MediaBackend as _;
             let info = animathio_media::FilmCraftBackend::new()
-                .probe_bytes("gizmo", bytes.clone())
+                .probe_asset("gizmo", bytes)
                 .ok()?
                 .video?;
             Some((info.width, info.height))

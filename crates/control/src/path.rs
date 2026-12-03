@@ -61,6 +61,19 @@ pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, ControlError> {
     read_opened(path, open_regular(path, true)?, limit)
 }
 
+/// Open a regular file for streaming (symlinks followed, as in [`read_bounded`]); a
+/// directory, FIFO or other special file is refused through the opened handle.
+pub fn open_regular_file(path: &Path) -> Result<std::fs::File, ControlError> {
+    let file = open_regular(path, true)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(ControlError::InvalidPath(format!(
+            "not a regular file: {}",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
 /// Like [`read_bounded`], for a canonical path: the final component must not be
 /// a symlink (or Windows reparse point) at open time, so a file swapped for a
 /// link after validation is refused instead of followed. The type check and

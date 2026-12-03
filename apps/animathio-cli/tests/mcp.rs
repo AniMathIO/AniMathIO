@@ -16,6 +16,10 @@ fn bin() -> &'static str {
 
 fn spawn_mcp(project: &Path) -> (Child, BufReader<ChildStdout>, ChildStdin) {
     let mut child = Command::new(bin())
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
         .args(["mcp", "--project"])
         .arg(project)
         // Export fails for plugin clips without their plugins, so give every spawned
@@ -54,6 +58,10 @@ fn lists_tools_adds_a_clip_and_renders_a_frame() {
     let archive = dir.path().join("demo.amio");
 
     let sample = Command::new(bin())
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
         .args(["new-sample", "-o"])
         .arg(&archive)
         .output()
@@ -255,6 +263,10 @@ fn math_reveal_renders_visible_plugin_outlines_and_graph_is_added() {
     let dir = tempdir().unwrap();
     let project = empty_project(dir.path());
     let mut child = Command::new(bin())
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
         .args(["mcp", "--project"])
         .arg(project)
         .env("ANIMATHIO_PLUGIN_DIR", plugins)

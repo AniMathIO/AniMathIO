@@ -138,7 +138,7 @@ fn music_rms(project: &Project, assets: &AssetMap, from: i64, to: i64) -> f64 {
     for (id, bytes) in assets {
         pool.insert(
             id.clone(),
-            &SymphoniaSource::from_bytes(bytes.clone()).unwrap(),
+            &SymphoniaSource::from_bytes(bytes.in_memory().unwrap().clone()).unwrap(),
         )
         .unwrap();
     }

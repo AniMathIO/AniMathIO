@@ -65,6 +65,34 @@ exclusive. `--time` accepts exact decimal seconds (`1.25`) or integer ticks with
 `ticks` suffix (`705600000ticks`); 705,600,000 ticks = 1 second. Output size
 defaults to the project's canvas (640×360 when it is unset) unless overridden.
 
+### Memory model
+
+Encoded assets (images, video, audio) are held in memory once and shared: the project,
+preview, `render`/`render_frame` and an export all read the same allocation. A `.amio`
+archive allows up to 1 GiB per asset and 4 GiB in total.
+
+PNG image sequences (`MediaKind::Sequence`, the `AMSEQ001` container) are disk-backed
+instead. Loading a project (`.amio` or `project.json` with `assets/`) or importing a
+sequence streams the container into a content-addressed **asset cache**, verifying its
+BLAKE3 hash on the way, and frames are then read and decoded one at a time on demand. Such
+a sequence may be up to 64 GiB (and at most `10,000` frames of `64 MiB` each), does not
+count toward the 4 GiB in-memory total, and costs memory only for its frame index and the
+decoded frame caches, so exporting it needs about the same memory as a short one. Every
+frame read is bounds-checked and decoded with the same PNG limits as at import. Because
+the cache holds its own verified copy, the source archive can be saved over, moved or
+deleted while the project is open; a cache file that is truncated underneath makes the
+affected frames fail to decode instead of returning wrong pixels.
+
+The cache lives in `$ANIMATHIO_ASSET_CACHE` when set, else in the per-user cache directory
+(`~/.cache/animathio/assets` on Linux, `~/Library/Caches/animathio/assets` on macOS,
+`%LOCALAPPDATA%\animathio\assets` on Windows). Entries not used for 30 days and abandoned
+temporary files older than a day are removed when the editor or the CLI opens the cache.
+When the directory cannot be created, sequences fall back to memory with a 1 GiB limit.
+
+Saving streams every asset into the archive (uncompressed ZIP64 entries) without building
+it in memory, so a large disk-backed sequence is copied from the cache into the new `.amio`
+chunk by chunk.
+
 ## `render`
 
 Render one frame to PNG. Exactly one of `--frame` or `--time` is required.
@@ -220,8 +248,9 @@ MCP `add_media_sequence` (or control method `media.add_sequence`) to import a
 contiguous numbered PNG sequence to an existing project (`start_number` defaults to
 inferred pattern digits or `0` if present else `1`, `frame_rate` defaults to project
 rate; rejects numbering gaps and frame links; max `10,000` frames, `64 MiB` per PNG
-frame, `1 GiB` aggregate sequence asset (held in memory once and shared by preview,
-render and export), `8192x8192` max dimensions / `32 MP` per frame,
+frame, `64 GiB` aggregate sequence asset (streamed to the asset cache and read per
+frame; `1 GiB` in memory when no cache is available, see [Memory model](#memory-model)),
+`8192x8192` max dimensions / `32 MP` per frame,
 and optional `source_script`/`source_hash` metadata `<= 4096` bytes).
 On Windows, frame links include symlinks and junctions. Reading a OneDrive
 placeholder can download the frame on demand.

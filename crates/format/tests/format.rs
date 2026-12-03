@@ -834,7 +834,7 @@ fn referenced_assets_share_payloads() {
     let (project, assets) = fixture(b"shared payload");
     let referenced = referenced_assets(&project, &assets);
     let (id, bytes) = assets.iter().next().unwrap();
-    assert!(std::sync::Arc::ptr_eq(bytes, &referenced[id]));
+    assert!(AssetBytes::ptr_eq(bytes, &referenced[id]));
 }
 
 /// Assets read from an archive are a single, unshared allocation the caller owns.
@@ -847,7 +847,7 @@ fn read_amio_returns_owned_shared_assets() {
     let bundle = read_amio(Cursor::new(written), Limits::default()).unwrap();
     assert_eq!(bundle.assets, assets);
     for bytes in bundle.assets.values() {
-        assert_eq!(std::sync::Arc::strong_count(bytes), 1);
+        assert_eq!(std::sync::Arc::strong_count(bytes.in_memory().unwrap()), 1);
     }
 }
 
@@ -902,4 +902,129 @@ fn asset_entries_shorter_or_longer_than_declared_are_rejected() {
             "{compressed}/{uncompressed}"
         );
     }
+}
+
+/// Bytes that look like a PNG sequence container to the loader (it only checks the magic).
+fn fake_sequence(len: usize) -> Vec<u8> {
+    let mut bytes = b"AMSEQ001".to_vec();
+    bytes.extend((0..len).map(|i| u8::try_from(i % 251).unwrap()));
+    bytes
+}
+
+fn two_asset_project(sequence: &[u8], other: &[u8]) -> (Project, AssetMap) {
+    let mut project = Project::default();
+    let mut assets = AssetMap::new();
+    for (bytes, media_type) in [
+        (sequence, "video/x-animathio-sequence"),
+        (other, "image/png"),
+    ] {
+        let id = AssetId::of(bytes);
+        Command::AddAsset {
+            id: id.clone(),
+            asset: Asset {
+                name: media_type.into(),
+                media_type: media_type.into(),
+            },
+        }
+        .apply(&mut project)
+        .unwrap();
+        assets.insert(id, AssetBytes::from(bytes));
+    }
+    (project, assets)
+}
+
+/// #413 part 2: a cached load streams sequences to disk, keeps other assets in memory,
+/// saves by streaming from the cache, and keeps working when the source archive is saved
+/// over or deleted while open.
+#[test]
+fn cached_load_spills_sequences_and_survives_saving_over_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = AssetCache::open(dir.path().join("cache")).unwrap();
+    let sequence = fake_sequence(3 << 20);
+    let (project, assets) = two_asset_project(&sequence, b"small image");
+    let path = dir.path().join("project.amio");
+    save_amio(&path, &project, &assets).unwrap();
+
+    let bundle = read_amio_cached(
+        std::fs::File::open(&path).unwrap(),
+        Limits::default(),
+        &cache,
+    )
+    .unwrap();
+    assert_eq!(bundle.assets, assets);
+    let sequence_id = AssetId::of(&sequence);
+    assert!(bundle.assets[&sequence_id].source().is_some());
+    assert!(
+        bundle.assets[&AssetId::of(b"small image")]
+            .in_memory()
+            .is_some()
+    );
+    // The plain loader keeps everything in memory.
+    let plain = read_amio(std::fs::File::open(&path).unwrap(), Limits::default()).unwrap();
+    assert!(plain.assets.values().all(|b| b.in_memory().is_some()));
+
+    // Save over the source it was loaded from (atomic replace), then delete it: frames
+    // still read, and the new file round-trips byte for byte.
+    save_amio(&path, &bundle.project, &bundle.assets).unwrap();
+    let reloaded = read_amio(std::fs::File::open(&path).unwrap(), Limits::default()).unwrap();
+    assert_eq!(reloaded.assets, assets);
+    std::fs::remove_file(&path).unwrap();
+    let mut buf = [0_u8; 8];
+    bundle.assets[&sequence_id]
+        .read_exact_at(0, &mut buf)
+        .unwrap();
+    assert_eq!(&buf, b"AMSEQ001");
+
+    // A JSON project's asset files load the same way, and save by streaming.
+    let assets_dir = dir.path().join("assets");
+    std::fs::create_dir_all(&assets_dir).unwrap();
+    save_asset(
+        assets_dir.join(sequence_id.as_str()),
+        &bundle.assets[&sequence_id],
+    )
+    .unwrap();
+    let file = std::fs::File::open(assets_dir.join(sequence_id.as_str())).unwrap();
+    let loaded = read_asset(file, &sequence_id, Limits::default(), Some(&cache)).unwrap();
+    assert!(loaded.source().is_some() && loaded.has_id(&sequence_id));
+    let file = std::fs::File::open(assets_dir.join(sequence_id.as_str())).unwrap();
+    assert!(read_asset(file, &AssetId::of(b"x"), Limits::default(), Some(&cache)).is_err());
+    let file = std::fs::File::open(assets_dir.join(sequence_id.as_str())).unwrap();
+    assert!(
+        read_asset(file, &sequence_id, Limits::default(), None)
+            .unwrap()
+            .in_memory()
+            .is_some()
+    );
+}
+
+/// A failed cached load (here a hash mismatch) leaves no new cache entry behind, and a
+/// sequence over the per-asset disk limit is rejected before anything is written.
+#[test]
+fn failed_cached_loads_leave_the_cache_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = AssetCache::open(dir.path().join("cache")).unwrap();
+    let sequence = fake_sequence(4096);
+    let (project, assets) = two_asset_project(&sequence, b"other");
+    let archive = write_amio(Cursor::new(Vec::new()), &project, &assets)
+        .unwrap()
+        .into_inner();
+    let entries = || std::fs::read_dir(cache.dir()).unwrap().count();
+    let limits = Limits {
+        sequence_bytes: 100,
+        ..Limits::default()
+    };
+    assert!(read_amio_cached(Cursor::new(&archive), limits, &cache).is_err());
+    assert_eq!(entries(), 0);
+    // Corrupt the small asset (stored after the sequence): the sequence was cached, then
+    // the load failed and removed it again.
+    let mut corrupt = archive.clone();
+    let at = corrupt
+        .windows(5)
+        .rposition(|window| window == b"other")
+        .unwrap();
+    corrupt[at] = b'O';
+    assert!(read_amio_cached(Cursor::new(&corrupt), Limits::default(), &cache).is_err());
+    assert_eq!(entries(), 0);
+    read_amio_cached(Cursor::new(&archive), Limits::default(), &cache).unwrap();
+    assert_eq!(entries(), 1);
 }

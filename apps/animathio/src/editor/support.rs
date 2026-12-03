@@ -1665,7 +1665,9 @@ pub(super) fn load_audio(
         let bytes = assets
             .get(&id)
             .ok_or_else(|| format!("audio asset missing: {}", id.as_str()))?;
-        if let Ok(source) = SymphoniaSource::from_bytes(bytes.clone()) {
+        if let Some(memory) = bytes.in_memory().cloned()
+            && let Ok(source) = SymphoniaSource::from_bytes(memory)
+        {
             pool.insert(id, &source).map_err(|e| e.to_string())?;
         } else {
             // An undecodable asset plays silence instead of aborting the mix.
@@ -1835,10 +1837,12 @@ pub(super) fn modified(path: &Path) -> Option<SystemTime> {
 
 pub(crate) fn read_project(path: &Path) -> Result<(Project, AssetMap), String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let bundle = animathio_format::read_amio(
-        std::io::BufReader::new(file),
-        animathio_format::Limits::default(),
-    )
+    let reader = std::io::BufReader::new(file);
+    let limits = animathio_format::Limits::default();
+    let bundle = match crate::editor_env::asset_cache() {
+        Some(cache) => animathio_format::read_amio_cached(reader, limits, &cache),
+        None => animathio_format::read_amio(reader, limits),
+    }
     .map_err(|e| e.to_string())?;
     Ok((bundle.project, bundle.assets))
 }

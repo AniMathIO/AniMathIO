@@ -135,7 +135,8 @@ fn record_meter_stop_adds_one_undoable_asset_and_clip(cx: &mut TestAppContext) {
             .find(|(_, asset)| asset.media_type == "audio/wav")
             .expect("the recording is registered as a WAV asset");
         assert_eq!(asset.name, "Recording 1.wav");
-        let source = SymphoniaSource::from_bytes(e.assets[id].clone()).unwrap();
+        let source =
+            SymphoniaSource::from_bytes(e.assets[id].in_memory().unwrap().clone()).unwrap();
         assert_eq!(source.info().rate, 48_000);
         let clips = audio_clips(e);
         assert_eq!(clips.len(), 1, "one clip at the playhead");
@@ -210,7 +211,8 @@ fn the_chosen_device_is_the_one_recorded(cx: &mut TestAppContext) {
             .iter()
             .find(|(_, asset)| asset.media_type == "audio/wav")
             .expect("the recorded asset");
-        let source = SymphoniaSource::from_bytes(e.assets[id].clone()).unwrap();
+        let source =
+            SymphoniaSource::from_bytes(e.assets[id].in_memory().unwrap().clone()).unwrap();
         let info = source.info();
         assert_eq!((info.rate, info.channels), (44_100, 2));
     });

@@ -224,6 +224,32 @@ pub(crate) fn community_plugins_enabled() -> bool {
     community_store().is_some_and(|store| store.settings().enabled)
 }
 
+/// The shared on-disk cache for PNG sequences (see `animathio_control::default_asset_cache_dir`),
+/// opened and pruned once per process. `None` when it cannot be created: sequences then stay in
+/// memory, up to the in-memory limit.
+pub(crate) fn asset_cache() -> Option<animathio_format::AssetCache> {
+    static CACHE: OnceLock<Option<animathio_format::AssetCache>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let dir = private_config_dir()
+                .map_or_else(animathio_control::default_asset_cache_dir, |dir| {
+                    dir.join("asset-cache")
+                });
+            match animathio_format::AssetCache::open(&dir) {
+                Ok(cache) => Some(cache),
+                Err(error) => {
+                    eprintln!(
+                        "warning: asset cache {} unavailable ({error}); image sequences stay \
+                         in memory",
+                        dir.display()
+                    );
+                    None
+                }
+            }
+        })
+        .clone()
+}
+
 /// The compiled-plugin cache directory.
 pub(crate) fn plugin_cache_dir() -> PathBuf {
     match private_config_dir() {

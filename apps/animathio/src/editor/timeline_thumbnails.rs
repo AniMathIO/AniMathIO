@@ -76,7 +76,7 @@ const MAX_STILLS: usize = 16;
 /// Worker-side caches. `bytes` holds one shared copy of each encoded video asset;
 /// the decoders and any later re-open share that allocation instead of copying it.
 struct WorkerCaches {
-    bytes: Lru<AssetId, Arc<[u8]>>,
+    bytes: Lru<AssetId, animathio_core::AssetBytes>,
     decoders: Lru<AssetId, Arc<dyn VideoDecoder>>,
     stills: Lru<AssetId, (image::RgbaImage, (u32, u32))>,
 }
@@ -196,7 +196,7 @@ fn decode(request: &Request, caches: &mut WorkerCaches) -> Option<Thumbnail> {
     let (rgba, source_size) = if request.image {
         if caches.stills.get(asset).is_none() {
             // Retain only a small source thumbnail, never the full decoded still.
-            let image = image::load_from_memory(bytes).ok()?;
+            let image = image::load_from_memory(bytes.in_memory()?).ok()?;
             let source_size = (image.width(), image.height());
             let small = image.thumbnail(256, 144).to_rgba8();
             caches.stills.insert(asset.clone(), (small, source_size));
@@ -208,8 +208,10 @@ fn decode(request: &Request, caches: &mut WorkerCaches) -> Option<Thumbnail> {
             if caches.bytes.get(asset).is_none() {
                 caches.bytes.insert(asset.clone(), bytes.clone());
             }
-            let shared = Arc::clone(caches.bytes.get(asset)?);
-            let decoder = FilmCraftBackend.open_video_bytes("timeline", shared).ok()?;
+            let shared = caches.bytes.get(asset)?.clone();
+            let decoder = FilmCraftBackend
+                .open_video_asset("timeline", &shared)
+                .ok()?;
             caches.decoders.insert(asset.clone(), Arc::from(decoder));
         }
         let decoder = Arc::clone(caches.decoders.get(asset)?);
@@ -288,7 +290,7 @@ mod tests {
         assert_eq!(caches.decoders.len(), 1);
         assert_eq!(caches.bytes.len(), 1);
         // The cache and the open decoder reference the same allocation.
-        let shared = Arc::clone(caches.bytes.get(&video).unwrap());
+        let shared = Arc::clone(caches.bytes.get(&video).unwrap().in_memory().unwrap());
         assert!(
             Arc::strong_count(&shared) >= 3,
             "{}",

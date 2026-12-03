@@ -268,3 +268,83 @@ fn preview_and_export_match_pixel_for_pixel_for_alpha_videos_and_sequences() {
         assert_preview_export_parity(name, &handler, &[0, 1, 2]);
     }
 }
+
+fn render_pixel(handler: &mut HeadlessHandler, time: Time, out: &Path) -> [u8; 4] {
+    handler
+        .handle(Call::RenderFrame {
+            params: animathio_control::RenderFrameParams {
+                time,
+                width: 16,
+                height: 16,
+                output: Some(out.to_owned()),
+            },
+        })
+        .unwrap();
+    image::open(out).unwrap().to_rgba8().get_pixel(0, 0).0
+}
+
+/// With an asset cache, sequences are disk-backed from import through save, reload (archive
+/// and folder project) and render, and survive the source archive being saved over and
+/// deleted.
+#[test]
+fn cached_sequences_stay_on_disk_through_save_reload_and_render() {
+    let dir = tempfile::tempdir().unwrap();
+    let seq_dir = dir.path().join("frames");
+    std::fs::create_dir(&seq_dir).unwrap();
+    let colors = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 128]];
+    for (i, rgba) in colors.iter().enumerate() {
+        write_png(&seq_dir.join(format!("f_{i:04}.png")), *rgba);
+    }
+    let cache = animathio_format::AssetCache::open(dir.path().join("cache")).unwrap();
+    let mut handler = HeadlessHandler::new().with_asset_cache(cache.clone());
+    let fps = FrameRate::new(12, 1).unwrap();
+    let added = handler
+        .handle(Call::MediaAddSequence {
+            params: MediaAddSequenceParams {
+                directory: seq_dir,
+                pattern: "f_%04d.png".into(),
+                start_number: Some(0),
+                frame_rate: Some(fps),
+                source_script: None,
+                source_hash: None,
+            },
+        })
+        .unwrap();
+    let id =
+        animathio_core::AssetId::try_from(added["asset_id"].as_str().unwrap().to_owned()).unwrap();
+    let disk_backed = |handler: &HeadlessHandler| handler.assets()[&id].in_memory().is_none();
+    assert!(disk_backed(&handler), "the import packs into the cache");
+    let frame2 = fps.frame_to_time(2, Rounding::Floor).unwrap();
+    let out = dir.path().join("frame.png");
+    assert_eq!(render_pixel(&mut handler, frame2, &out), colors[2]);
+
+    let amio = dir.path().join("scene.amio");
+    handler
+        .handle(Call::ProjectSave {
+            path: Some(amio.clone()),
+        })
+        .unwrap();
+    let mut reopened = HeadlessHandler::load_cached(&amio, Some(cache.clone())).unwrap();
+    assert!(disk_backed(&reopened));
+    // Saving over the open archive, then deleting it, leaves the frames readable.
+    reopened.handle(Call::ProjectSave { path: None }).unwrap();
+    std::fs::remove_file(&amio).unwrap();
+    let frame1 = fps.frame_to_time(1, Rounding::Floor).unwrap();
+    assert_eq!(render_pixel(&mut reopened, frame1, &out), colors[1]);
+
+    // A folder project reads the same asset into the cache, or into memory without one.
+    let folder = dir.path().join("folder");
+    std::fs::create_dir_all(folder.join("assets")).unwrap();
+    let json = folder.join("project.json");
+    animathio_format::write_json(std::fs::File::create(&json).unwrap(), reopened.project())
+        .unwrap();
+    let mut file = std::fs::File::create(folder.join("assets").join(id.as_str())).unwrap();
+    reopened.assets()[&id].write_to(&mut file).unwrap();
+    drop(file);
+    let mut cached = HeadlessHandler::load_cached(&json, Some(cache)).unwrap();
+    assert!(disk_backed(&cached));
+    assert_eq!(render_pixel(&mut cached, frame2, &out), colors[2]);
+    let mut in_memory = HeadlessHandler::load(&json).unwrap();
+    assert!(!disk_backed(&in_memory));
+    assert_eq!(render_pixel(&mut in_memory, frame2, &out), colors[2]);
+}
