@@ -508,6 +508,12 @@ fn pack_sequence_frames(
         .map_err(|e| ControlError::Other(e.to_string()))?;
     let mut frame_buf = Vec::new();
     let mut count = 0_usize;
+    // Held until the packed entry is published, so concurrent imports and loads in this
+    // process cannot all pass the same free-space check.
+    let mut reservation = cache
+        .map(|cache| cache.reserve(0))
+        .transpose()
+        .map_err(|e| ControlError::Other(e.to_string()))?;
 
     for offset in 0_u64.. {
         let number = start
@@ -530,10 +536,10 @@ fn pack_sequence_frames(
         read_bounded_into(file, &filename, per_frame_limit, &mut frame_buf, |limit| {
             format!("sequence frame {filename} exceeds per-frame limit of {limit} bytes")
         })?;
-        if let Some(cache) = cache {
+        if let Some(reservation) = &mut reservation {
             // The staged frames and then the packed entry each take the sequence's size.
-            cache
-                .ensure_space(frame_buf.len() as u64)
+            reservation
+                .grow(frame_buf.len() as u64)
                 .map_err(|e| ControlError::Other(e.to_string()))?;
         }
         packer.push_frame(&frame_buf).map_err(|e| {
@@ -561,9 +567,11 @@ fn pack_sequence_frames(
     let other = |e: animathio_media::MediaError| ControlError::Other(e.to_string());
     // Streamed into the cache while hashing: never held in memory.
     if let Some(cache) = cache {
-        cache
-            .ensure_space(packer.container_len())
-            .map_err(|e| ControlError::Other(e.to_string()))?;
+        if let Some(reservation) = &mut reservation {
+            reservation
+                .grow(packer.container_len())
+                .map_err(|e| ControlError::Other(e.to_string()))?;
+        }
         let mut metadata = None;
         let bytes = cache.store_with(|out| {
             metadata = Some(

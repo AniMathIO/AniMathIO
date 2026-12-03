@@ -11,13 +11,22 @@
 //! An existing entry is re-hashed before it is reused and replaced when it no longer matches
 //! its name, so a cache file changed on disk heals on the next load; saves re-hash what they
 //! copy out of the cache (see [`write_verified`]), so a changed entry can never be written
-//! into a project. Stores refuse to run the disk down to less than [`MIN_FREE_BYTES`] (or 5%
-//! of the file system) where the free space can be read (Unix).
+//! into a project. Entries are opened without following links and without blocking on
+//! FIFOs, and their type is checked on the opened handle.
+//!
+//! Writing a new or repaired entry first reserves its size (see [`AssetCache::reserve`]):
+//! the reservation fails when less than [`MIN_FREE_BYTES`] (or 5% of the file system) would
+//! stay free after every reservation this process holds in the directory. Other processes
+//! are not counted, and Windows has no free-space reading, so there a full disk fails the
+//! write instead. A store can be cancelled (see [`AssetCache::with_cancel`]); it then stops
+//! copying and publishes nothing.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use animathio_core::{AssetBytes, AssetHasher, AssetId, AssetSource};
@@ -32,15 +41,23 @@ const TEMP_PREFIX: &str = ".tmp-";
 const COPY_CHUNK: usize = 1 << 20;
 /// Free space a store must leave on the cache's file system (or 5% of it, if larger).
 pub const MIN_FREE_BYTES: u64 = 1024 * 1024 * 1024;
+const CANCELLED: &str = "asset cache store cancelled";
+
+/// Bytes reserved by stores still writing, per cache directory, in this process.
+static RESERVED: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 
 /// A directory of verified, content-addressed asset files.
 #[derive(Clone, Debug)]
 pub struct AssetCache {
     dir: PathBuf,
+    cancel: Option<Arc<AtomicBool>>,
+    free_space: Option<(u64, u64)>,
 }
 
 impl AssetCache {
     /// Open (creating if needed) the cache in `dir` and prune old entries and leftovers.
+    /// Fails, so callers can fall back to memory at once, when `dir` is not a directory
+    /// (a symlink, FIFO or file is refused) or cannot be written.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
         let dir = dir.into();
         match fs::symlink_metadata(&dir) {
@@ -50,9 +67,40 @@ impl AssetCache {
             Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&dir)?,
             Err(error) => return Err(error.into()),
         }
-        let cache = Self { dir };
+        // An existing but read-only directory fails here rather than at the first store.
+        drop(
+            tempfile::Builder::new()
+                .prefix(TEMP_PREFIX)
+                .tempfile_in(&dir)?,
+        );
+        let cache = Self {
+            dir,
+            cancel: None,
+            free_space: None,
+        };
         cache.prune(SystemTime::now());
         Ok(cache)
+    }
+
+    /// The same cache, with stores that stop with an error once `cancel` is set: checked
+    /// while copying and again before an entry is published, so a cancelled store leaves
+    /// nothing behind (an editor drops an open that a later open superseded).
+    #[must_use]
+    pub fn with_cancel(&self, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            cancel: Some(cancel),
+            ..self.clone()
+        }
+    }
+
+    /// Test hook: treat the file system as having `available` of `total` bytes free.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_free_space(&self, available: u64, total: u64) -> Self {
+        Self {
+            free_space: Some((available, total)),
+            ..self.clone()
+        }
     }
 
     /// The cache directory.
@@ -70,24 +118,30 @@ impl AssetCache {
         limit: u64,
         expected: Option<&AssetId>,
     ) -> Result<AssetBytes, Error> {
-        self.store_tracked(reader, limit, expected)
+        self.store_tracked(reader, limit, expected, None)
             .map(|stored| stored.bytes)
     }
 
     /// [`Self::store`], also reporting whether this call created the entry (and so may
-    /// remove it again with [`Self::discard`] when the surrounding load fails).
+    /// remove it again with [`Self::discard`] when the surrounding load fails). `size`, when
+    /// known, is reserved (see [`Self::reserve`]) before a new or repaired entry is written;
+    /// reusing a verified entry needs no space and reserves nothing.
     pub fn store_tracked(
         &self,
         reader: impl Read,
         limit: u64,
         expected: Option<&AssetId>,
+        size: Option<u64>,
     ) -> Result<Stored, Error> {
-        let mut reader = reader.take(limit.saturating_add(1));
+        let mut reader = Cancellable {
+            inner: reader.take(limit.saturating_add(1)),
+            cancel: self.cancel.as_deref(),
+        };
         // A verified existing entry only needs the source hashed, not written again.
         // An unreadable or non-regular entry counts as missing: the rename below replaces it.
         if let Some(id) = expected
             && let Some(existing) = self.get(id).ok().flatten()
-            && entry_matches(&existing, id)
+            && self.entry_matches(&existing, id)
         {
             let mut hasher = AssetHasher::default();
             let len = copy_hashing(&mut reader, &mut io::sink(), &mut hasher)?;
@@ -101,6 +155,7 @@ impl AssetCache {
             });
         }
         // Missing, or changed on disk: write it again (a changed entry is replaced).
+        let _reservation = size.map(|size| self.reserve(size)).transpose()?;
         self.write_entry(
             |out| {
                 let len = io::copy(&mut reader, out)?;
@@ -111,7 +166,7 @@ impl AssetCache {
     }
 
     /// Write an asset through `write` into the cache, hashing as it goes, and return it as a
-    /// disk-backed asset named by its hash.
+    /// disk-backed asset named by its hash. The caller reserves the space it needs.
     pub fn store_with<E: Into<Error>>(
         &self,
         write: impl FnOnce(&mut dyn Write) -> Result<(), E>,
@@ -119,25 +174,52 @@ impl AssetCache {
         self.write_entry(write, None).map(|stored| stored.bytes)
     }
 
-    /// Fail with a clear message unless `bytes` more can be written to the cache's file
-    /// system while leaving [`MIN_FREE_BYTES`] (or 5% of it) free. Always passes where the
-    /// free space cannot be read.
-    pub fn ensure_space(&self, bytes: u64) -> Result<(), Error> {
-        let Some((available, total)) = free_space(&self.dir) else {
-            return Ok(());
+    /// Reserve `bytes` of the cache's file system for a store until the returned
+    /// [`Reservation`] is dropped. Fails with a clear message unless they fit while leaving
+    /// [`MIN_FREE_BYTES`] (or 5% of the file system) free beyond every other reservation in
+    /// this directory in this process. Always succeeds where the free space cannot be read.
+    pub fn reserve(&self, bytes: u64) -> Result<Reservation, Error> {
+        let mut reservation = Reservation {
+            cache: self.clone(),
+            bytes: 0,
         };
-        let reserve = MIN_FREE_BYTES.max(total / 20);
-        if available.saturating_sub(bytes) < reserve {
-            return Err(Error::Invalid(format!(
-                "not enough disk space for the asset cache in {}: {} MiB needed, {} MiB free, \
-                 {} MiB must stay free",
-                self.dir.display(),
-                bytes.div_ceil(1 << 20),
-                available >> 20,
-                reserve >> 20
-            )));
+        reservation.grow(bytes)?;
+        Ok(reservation)
+    }
+
+    fn add_reserved(&self, bytes: u64) -> Result<(), Error> {
+        let mut reserved = RESERVED.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = reserved.get(&self.dir).copied().unwrap_or(0);
+        let wanted = held.saturating_add(bytes);
+        if let Some((available, total)) = self.free_space.or_else(|| free_space(&self.dir)) {
+            let floor = MIN_FREE_BYTES.max(total / 20);
+            if available.saturating_sub(wanted) < floor {
+                return Err(Error::Invalid(format!(
+                    "not enough disk space for the asset cache in {}: {} MiB needed, {} MiB \
+                     free, {} MiB must stay free",
+                    self.dir.display(),
+                    wanted.div_ceil(1 << 20),
+                    available >> 20,
+                    floor >> 20
+                )));
+            }
         }
+        reserved.insert(self.dir.clone(), wanted);
         Ok(())
+    }
+
+    fn release(&self, bytes: u64) {
+        let mut reserved = RESERVED.lock().unwrap_or_else(PoisonError::into_inner);
+        let left = reserved
+            .get(&self.dir)
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(bytes);
+        if left == 0 {
+            reserved.remove(&self.dir);
+        } else {
+            reserved.insert(self.dir.clone(), left);
+        }
     }
 
     /// Remove entries a failed load created (see [`Stored::created`]). Best effort; open
@@ -146,6 +228,10 @@ impl AssetCache {
         for id in ids {
             self.remove(id);
         }
+    }
+
+    fn check_cancelled(&self) -> Result<(), Error> {
+        check_cancel(self.cancel.as_deref()).map_err(Error::from)
     }
 
     fn write_entry<E: Into<Error>>(
@@ -160,6 +246,7 @@ impl AssetCache {
             inner: BufWriter::new(temporary.as_file_mut()),
             hasher: AssetHasher::default(),
             len: 0,
+            cancel: self.cancel.as_deref(),
         };
         write(&mut hashing).map_err(Into::into)?;
         hashing.inner.flush()?;
@@ -170,52 +257,66 @@ impl AssetCache {
             return Err(invalid("asset hash mismatch"));
         }
         temporary.as_file().sync_all()?;
+        // Last check before publication: a cancelled store leaves nothing behind.
+        self.check_cancelled()?;
         let path = self.path(&id);
-        let created = match temporary.persist_noclobber(&path) {
-            Ok(_) => true,
+        match temporary.persist_noclobber(&path) {
+            Ok(_) => {}
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                 // Another writer stored the same content first, or the entry changed on disk:
                 // keep it only if it still matches, else replace it with the verified copy.
-                if !self
-                    .get(&id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|existing| entry_matches(&existing, &id))
+                if let Some(existing) = self.get(&id).ok().flatten()
+                    && self.entry_matches(&existing, &id)
                 {
-                    error.file.persist(&path).map_err(|e| e.error)?;
+                    return Ok(Stored {
+                        bytes: existing,
+                        created: false,
+                    });
                 }
-                false
+                self.check_cancelled()?;
+                return Ok(replace_entry(error.file, &path, id, len));
             }
             Err(error) => return Err(error.error.into()),
-        };
+        }
         let bytes = self
             .get(&id)?
             .filter(|bytes| bytes.len() == len)
             .ok_or_else(|| invalid("cached asset length mismatch"))?;
-        Ok(Stored { bytes, created })
+        Ok(Stored {
+            bytes,
+            created: true,
+        })
+    }
+
+    /// Whether a cache entry still hashes to its name (it may have been changed on disk).
+    /// A cancelled check reports a mismatch; the store that follows then stops too.
+    fn entry_matches(&self, bytes: &AssetBytes, id: &AssetId) -> bool {
+        let mut hashing = HashingWriter {
+            inner: io::sink(),
+            hasher: AssetHasher::default(),
+            len: 0,
+            cancel: self.cancel.as_deref(),
+        };
+        bytes.write_to(&mut hashing).is_ok()
+            && hashing.len == bytes.len()
+            && hashing.hasher.finish() == *id
     }
 
     /// The stored entry for `id`, if present, opened for reading.
-    pub fn get(&self, id: &AssetId) -> Result<Option<AssetBytes>, Error> {
-        let path = self.path(id);
-        // Checked without following links before opening: a symlink must not redirect the
-        // read and a FIFO must not block it.
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => return Err(invalid("cached asset is not a regular file")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        }
-        let file = match File::open(&path) {
+    pub(crate) fn get(&self, id: &AssetId) -> Result<Option<AssetBytes>, Error> {
+        let file = match open_entry(&self.path(id)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
+        // The type is checked on the opened handle, so nothing swapped in after a path check
+        // can be read.
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(invalid("cached asset is not a regular file"));
         }
-        touch(&path);
+        // Record a use on the opened file so pruning keeps it. Best effort.
+        let _ = file.set_modified(SystemTime::now());
         Ok(Some(AssetBytes::from_source(Arc::new(CachedFile {
             id: id.clone(),
             len: metadata.len(),
@@ -261,6 +362,29 @@ impl AssetCache {
     }
 }
 
+/// Space held for a store by [`AssetCache::reserve`], released on drop.
+#[derive(Debug)]
+pub struct Reservation {
+    cache: AssetCache,
+    bytes: u64,
+}
+
+impl Reservation {
+    /// Reserve `bytes` more (a store whose size grows as it is staged), with the same check
+    /// as [`AssetCache::reserve`].
+    pub fn grow(&mut self, bytes: u64) -> Result<(), Error> {
+        self.cache.add_reserved(bytes)?;
+        self.bytes = self.bytes.saturating_add(bytes);
+        Ok(())
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.cache.release(self.bytes);
+    }
+}
+
 /// The outcome of [`AssetCache::store_tracked`].
 #[derive(Debug)]
 pub struct Stored {
@@ -270,16 +394,44 @@ pub struct Stored {
     pub created: bool,
 }
 
-/// Whether a cache entry still hashes to its name (it may have been changed on disk).
-fn entry_matches(bytes: &AssetBytes, id: &AssetId) -> bool {
-    let mut hashing = HashingWriter {
-        inner: io::sink(),
-        hasher: AssetHasher::default(),
-        len: 0,
-    };
-    bytes.write_to(&mut hashing).is_ok()
-        && hashing.len == bytes.len()
-        && hashing.hasher.finish() == *id
+/// Replace a changed entry with the verified temporary copy and read from that copy. The
+/// standard rename replaces a destination that is still open where the system allows it
+/// (POSIX rename semantics, including current Windows); where it cannot, the copy stays
+/// under its temporary name (pruned once unused) and a later load repairs the entry.
+fn replace_entry(temporary: tempfile::NamedTempFile, path: &Path, id: AssetId, len: u64) -> Stored {
+    let (file, temp_path) = temporary.into_parts();
+    let _ = fs::rename(&temp_path, path);
+    // Renamed or not, the path must not be deleted while the handle below reads it.
+    let _ = temp_path.keep();
+    Stored {
+        bytes: AssetBytes::from_source(Arc::new(CachedFile { id, len, file })),
+        created: false,
+    }
+}
+
+/// Open a cache entry for reading without following a symlink or reparse point and without
+/// blocking on a FIFO.
+fn open_entry(path: &Path) -> io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        options.custom_flags(flags.bits().cast_signed());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        // Needed to record the use (the modification time) on this handle.
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .access_mode(GENERIC_READ | FILE_WRITE_ATTRIBUTES);
+    }
+    options.open(path)
 }
 
 /// Stream `bytes` into `writer`. A disk-backed asset is re-hashed on the way and must still
@@ -298,6 +450,7 @@ pub(crate) fn write_verified(
         inner: writer,
         hasher: AssetHasher::default(),
         len: 0,
+        cancel: None,
     };
     bytes.write_to(&mut hashing)?;
     if hashing.len != bytes.len() || hashing.hasher.finish() != *id {
@@ -325,10 +478,23 @@ fn free_space(_dir: &Path) -> Option<(u64, u64)> {
     None
 }
 
-/// Record a use so pruning keeps the entry. Best effort.
-fn touch(path: &Path) {
-    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
-        let _ = file.set_modified(SystemTime::now());
+fn check_cancel(cancel: Option<&AtomicBool>) -> io::Result<()> {
+    if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+        return Err(io::Error::other(CANCELLED));
+    }
+    Ok(())
+}
+
+/// A reader that fails once its store is cancelled.
+struct Cancellable<'a, R> {
+    inner: R,
+    cancel: Option<&'a AtomicBool>,
+}
+
+impl<R: Read> Read for Cancellable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        check_cancel(self.cancel)?;
+        self.inner.read(buf)
     }
 }
 
@@ -361,13 +527,15 @@ fn copy_hashing(
     }
 }
 
-struct HashingWriter<W: Write> {
+struct HashingWriter<'a, W: Write> {
     inner: W,
     hasher: AssetHasher,
     len: u64,
+    cancel: Option<&'a AtomicBool>,
 }
-impl<W: Write> Write for HashingWriter<W> {
+impl<W: Write> Write for HashingWriter<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        check_cancel(self.cancel)?;
         let n = self.inner.write(buf)?;
         self.hasher.update(&buf[..n]);
         self.len += n as u64;
@@ -477,24 +645,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = AssetCache::open(dir.path()).unwrap();
         let id = AssetId::of(b"payload");
-        assert!(
+        let store = || {
             cache
-                .store_tracked(&b"payload"[..], 100, Some(&id))
+                .store_tracked(&b"payload"[..], 100, Some(&id), Some(7))
                 .unwrap()
-                .created
-        );
-        assert!(
-            !cache
-                .store_tracked(&b"payload"[..], 100, Some(&id))
-                .unwrap()
-                .created
-        );
+        };
+        assert!(store().created);
+        assert!(!store().created);
         // A changed entry is repaired, not reported as created by this store.
         fs::write(dir.path().join(id.as_str()), b"PAYLOAD").unwrap();
-        let repaired = cache
-            .store_tracked(&b"payload"[..], 100, Some(&id))
-            .unwrap();
+        let repaired = store();
         assert!(!repaired.created);
+        assert!(repaired.bytes.has_id(&id));
         assert_eq!(fs::read(dir.path().join(id.as_str())).unwrap(), b"payload");
         // Closed first: Windows keeps a deleted file that is still open visible.
         drop(repaired);
@@ -502,31 +664,142 @@ mod tests {
         assert!(cache.get(&id).unwrap().is_none());
     }
 
+    /// #413 review: a warm hit needs no space; only a new or repaired entry is reserved.
     #[test]
-    fn space_checks_refuse_what_cannot_fit() {
+    fn only_written_entries_need_free_space() {
         let dir = tempfile::tempdir().unwrap();
         let cache = AssetCache::open(dir.path()).unwrap();
-        cache.ensure_space(0).unwrap();
-        #[cfg(unix)]
-        {
-            let error = cache.ensure_space(u64::MAX).unwrap_err();
-            assert!(
-                error.to_string().contains("not enough disk space"),
-                "{error}"
-            );
+        let data = vec![5_u8; 4096];
+        let id = AssetId::of(&data);
+        // 1 GiB + 4 KiB free of 1 GiB total: exactly room for one 4 KiB entry.
+        let tight = cache.with_free_space(MIN_FREE_BYTES + 4096, MIN_FREE_BYTES);
+        let error = tight
+            .store_tracked(&data[..], u64::MAX, Some(&id), Some(4097))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("not enough disk space"),
+            "{error}"
+        );
+        assert!(
+            cache.get(&id).unwrap().is_none(),
+            "a cold miss writes nothing"
+        );
+        tight
+            .store_tracked(&data[..], u64::MAX, Some(&id), Some(4096))
+            .unwrap();
+        // With no room at all, the warm hit still succeeds.
+        let full = cache.with_free_space(0, MIN_FREE_BYTES);
+        full.store_tracked(&data[..], u64::MAX, Some(&id), Some(4096))
+            .unwrap();
+        let other = vec![6_u8; 4096];
+        assert!(
+            full.store_tracked(&other[..], u64::MAX, Some(&AssetId::of(&other)), Some(4096))
+                .is_err()
+        );
+    }
+
+    /// Two stores in one process cannot both pass the same free-space check.
+    #[test]
+    fn concurrent_reservations_share_one_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = AssetCache::open(dir.path())
+            .unwrap()
+            .with_free_space(MIN_FREE_BYTES + 100, MIN_FREE_BYTES);
+        let mut first = cache.reserve(60).unwrap();
+        assert!(
+            cache.reserve(60).is_err(),
+            "the second writer exceeds the budget"
+        );
+        let second = cache.reserve(40).unwrap();
+        assert!(first.grow(1).is_err());
+        drop(second);
+        first.grow(40).unwrap();
+        drop(first);
+        drop(cache.reserve(100).unwrap());
+        // Other directories keep their own budget.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = AssetCache::open(elsewhere.path())
+            .unwrap()
+            .with_free_space(MIN_FREE_BYTES + 100, MIN_FREE_BYTES);
+        let _held = cache.reserve(100).unwrap();
+        other.reserve(100).unwrap();
+    }
+
+    /// A reader that sets `cancel` after the first chunk it returns.
+    struct CancelAfterFirstRead<'a> {
+        data: &'a [u8],
+        cancel: Arc<AtomicBool>,
+    }
+
+    impl Read for CancelAfterFirstRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.data.read(&mut buf[..buf.len().min(1024)])?;
+            self.cancel.store(true, Ordering::Relaxed);
+            Ok(n)
         }
+    }
+
+    #[test]
+    fn cancelled_stores_stop_mid_copy_and_publish_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cache = AssetCache::open(dir.path())
+            .unwrap()
+            .with_cancel(Arc::clone(&cancel));
+        let data = vec![9_u8; 64 * 1024];
+        let reader = CancelAfterFirstRead {
+            data: &data,
+            cancel: Arc::clone(&cancel),
+        };
+        let error = cache
+            .store_tracked(reader, u64::MAX, Some(&AssetId::of(&data)), Some(64 * 1024))
+            .unwrap_err();
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        // Cancelled after the last byte is written: still not published.
+        let late = Arc::new(AtomicBool::new(false));
+        let error = AssetCache::open(dir.path())
+            .unwrap()
+            .with_cancel(Arc::clone(&late))
+            .store_with(|out| {
+                out.write_all(&data)?;
+                late.store(true, Ordering::Relaxed);
+                Ok::<_, io::Error>(())
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        // The reservation was released with the failed store.
+        assert!(!RESERVED.lock().unwrap().contains_key(dir.path()));
     }
 
     #[cfg(unix)]
     #[test]
-    fn links_and_fifos_are_neither_followed_nor_opened() {
+    fn unwritable_cache_directories_fail_to_open() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        // Root ignores the mode; the check only means something for other users.
+        if fs::File::create(locked.join("probe")).is_err() {
+            assert!(AssetCache::open(&locked).is_err());
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_neither_followed_nor_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let linked = dir.path().join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        assert!(AssetCache::open(&linked).is_err(), "a link to a directory");
+
         let target = dir.path().join("elsewhere");
         fs::write(&target, b"payload").unwrap();
-        let linked = dir.path().join("linked");
-        std::os::unix::fs::symlink(&target, &linked).unwrap();
-        assert!(AssetCache::open(&linked).is_err());
-
         let cache = AssetCache::open(dir.path().join("cache")).unwrap();
         let id = AssetId::of(b"payload");
         let entry = cache.dir().join(id.as_str());
@@ -536,7 +809,15 @@ mod tests {
         let stored = cache.store(&b"payload"[..], 100, Some(&id)).unwrap();
         assert!(stored.has_id(&id));
         assert!(fs::symlink_metadata(&entry).unwrap().is_file());
+        assert_eq!(fs::read(&target).unwrap(), b"payload");
+    }
 
+    // rustix has no `mknodat` on Apple platforms; CI tests run on Linux and Windows.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fifo_entries_are_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = AssetCache::open(dir.path()).unwrap();
         let fifo_id = AssetId::of(b"fifo");
         rustix::fs::mknodat(
             rustix::fs::CWD,
@@ -546,8 +827,10 @@ mod tests {
             0,
         )
         .unwrap();
-        // Would block forever if opened.
+        // Would block forever if opened without O_NONBLOCK.
         assert!(cache.get(&fifo_id).is_err());
+        let stored = cache.store(&b"fifo"[..], 100, Some(&fifo_id)).unwrap();
+        assert!(stored.has_id(&fifo_id));
     }
 
     #[test]

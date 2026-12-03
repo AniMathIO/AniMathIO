@@ -12,6 +12,8 @@ impl Editor {
     /// started on the old project are discarded.
     pub(super) fn reset_project_session(&mut self) {
         self.project_session = self.project_session.wrapping_add(1);
+        // A read still running belongs to the project being replaced.
+        self.cancel_open();
         self.autosave_skip_noticed = false;
         self.color_edit = None;
         self.last_live_audio_sync = None;
@@ -143,7 +145,22 @@ impl Editor {
             }
             return;
         }
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(|(opening, _)| *opening == path)
+        {
+            if !autosave {
+                self.error = Some(format!(
+                    "{} is still being opened. Save again when it has opened.",
+                    file_name(&path)
+                ));
+            }
+            return;
+        }
         self.save_pending = true;
+        self.save_target = Some(path.clone());
+        let session = self.project_session;
         let project = self.project.clone();
         let assets = self.assets.clone();
         let generation = self.audio_generation;
@@ -157,12 +174,16 @@ impl Editor {
                 .await;
             let _ = this.update(cx, |editor, cx| {
                 editor.save_pending = false;
+                editor.save_target = None;
+                // A project opened or created meanwhile (even from this same file) is not the
+                // one that was saved: its path and unsaved state stay as they are.
+                let same_project = editor.project_session == session;
                 match result {
                     Ok(()) if !autosave => {
-                        if editor.path == original_path {
+                        if same_project && editor.path == original_path {
                             editor.path = Some(path.clone());
                         }
-                        if editor.audio_generation == generation {
+                        if same_project && editor.audio_generation == generation {
                             editor.dirty = false;
                         }
                         editor.recent.add(&path);
@@ -192,37 +213,134 @@ impl Editor {
     }
 
     /// Open a project without blocking the interface: reading verifies every asset and may
-    /// copy gigabytes of image sequences into the asset cache, so it runs in the background.
-    /// A later open, or a new project, supersedes a read still in flight.
+    /// copy gigabytes of image sequences into the asset cache, so it runs in the background
+    /// (see [`Editor::begin_open`] for which results still apply).
     pub(super) fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.open_generation = self.open_generation.wrapping_add(1);
-        let generation = self.open_generation;
-        let session = self.project_session;
-        let path = path.to_path_buf();
-        self.notices.push(crate::style::Toast::info(format!(
-            "Opening {}…",
-            file_name(&path)
-        )));
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let source = path.clone();
-            let loaded = cx
-                .background_spawn(async move { read_project_with_recovery(&source) })
-                .await;
-            let _ = this.update(cx, |editor, cx| {
-                if editor.open_generation == generation && editor.project_session == session {
-                    editor.apply_opened(&path, loaded, cx);
-                }
-            });
-        })
-        .detach();
+        match self.begin_open(path) {
+            Ok(request) => self.spawn_open(request, None, cx),
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+            }
+        }
     }
 
     /// [`Editor::open_path`] on the calling thread, reporting whether the project was opened
     /// (tests and callers that need the result at once).
     pub(super) fn try_open_path(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
-        let loaded = read_project_with_recovery(path);
-        self.apply_opened(path, loaded, cx)
+        let request = match self.begin_open(path) {
+            Ok(request) => request,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return false;
+            }
+        };
+        let loaded = read_project_with_recovery_cancellable(path, Some(&request.cancel));
+        self.finish_open(&request, loaded, cx) == OpenOutcome::Opened
+    }
+
+    /// Start opening `path`, the one entry point for every open (menu, recent list, control):
+    /// cancels any read still running, which then neither applies nor keeps copying into the
+    /// asset cache, and refuses a file that a save is still writing.
+    pub(super) fn begin_open(&mut self, path: &Path) -> Result<OpenRequest, String> {
+        if self.save_target.as_deref() == Some(path) {
+            return Err(format!(
+                "{} is still being saved. Open it again when the save has finished.",
+                file_name(path)
+            ));
+        }
+        self.cancel_open();
+        self.open_generation = self.open_generation.wrapping_add(1);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.opening = Some((path.to_path_buf(), Arc::clone(&cancel)));
+        Ok(OpenRequest {
+            id: self.open_generation,
+            session: self.project_session,
+            project: self.project.clone(),
+            path: path.to_path_buf(),
+            cancel,
+        })
+    }
+
+    /// Cancel the open still reading, if any.
+    pub(super) fn cancel_open(&mut self) {
+        if let Some((_, cancel)) = self.opening.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Apply a finished read if it is still wanted: the latest open, not cancelled, and the
+    /// project unchanged since it began (same session, no edits). A load error, or an edit made
+    /// while loading, is shown as the editor error.
+    pub(super) fn finish_open(
+        &mut self,
+        request: &OpenRequest,
+        loaded: Result<LoadedProject, String>,
+        cx: &mut Context<Self>,
+    ) -> OpenOutcome {
+        if self.open_generation != request.id
+            || request.cancel.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return OpenOutcome::Superseded;
+        }
+        self.opening = None;
+        if self.project_session != request.session || self.project != request.project {
+            self.error = Some(format!(
+                "{} was not opened: the project changed while it was loading. Open it again.",
+                file_name(&request.path)
+            ));
+            cx.notify();
+            return OpenOutcome::Changed;
+        }
+        if self.apply_opened(&request.path, loaded, cx) {
+            OpenOutcome::Opened
+        } else {
+            OpenOutcome::Failed
+        }
+    }
+
+    /// Read `request` in the background and apply it with [`Editor::finish_open`], answering
+    /// `reply` (a control `project.open`) with the outcome.
+    pub(super) fn spawn_open(
+        &mut self,
+        request: OpenRequest,
+        reply: Option<std::sync::mpsc::SyncSender<Result<serde_json::Value, ControlError>>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.notices.push(crate::style::Toast::info(format!(
+            "Opening {}…",
+            file_name(&request.path)
+        )));
+        cx.notify();
+        let path = request.path.clone();
+        let cancel = Arc::clone(&request.cancel);
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    read_project_with_recovery_cancellable(&path, Some(&cancel))
+                })
+                .await;
+            let _ = this.update(cx, |editor, cx| {
+                let outcome = editor.finish_open(&request, loaded, cx);
+                if let Some(reply) = reply {
+                    let result = match outcome {
+                        OpenOutcome::Opened => Ok(serde_json::Value::Null),
+                        OpenOutcome::Superseded => Err(ControlError::Other(
+                            "superseded by a later open or a new project".to_owned(),
+                        )),
+                        OpenOutcome::Changed | OpenOutcome::Failed => Err(ControlError::Other(
+                            editor
+                                .error
+                                .take()
+                                .unwrap_or_else(|| "open failed".to_owned()),
+                        )),
+                    };
+                    let _ = reply.send(result);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Replace the open project with one read by [`read_project_with_recovery`].
@@ -233,7 +351,6 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> bool {
         self.finish_color_edit(cx);
-        self.open_generation = self.open_generation.wrapping_add(1);
         let opened = match loaded {
             Ok((project, assets, recovered)) => {
                 let _ = self.clock.pause();
@@ -612,4 +729,27 @@ mod tests {
         command.apply(&mut project).unwrap();
         assert_eq!(project, original);
     }
+}
+
+/// A project read started by [`Editor::begin_open`].
+pub(super) struct OpenRequest {
+    pub(super) id: u64,
+    pub(super) session: u64,
+    /// The project when the open began: an edit made while loading cancels the open.
+    pub(super) project: Project,
+    pub(super) path: PathBuf,
+    pub(super) cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// What [`Editor::finish_open`] did with a read.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OpenOutcome {
+    /// The project was replaced.
+    Opened,
+    /// A later open, or a new project, replaced this one; nothing changed.
+    Superseded,
+    /// The project was edited while loading; nothing changed.
+    Changed,
+    /// The file could not be read; nothing changed.
+    Failed,
 }

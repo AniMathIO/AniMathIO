@@ -348,3 +348,72 @@ fn cached_sequences_stay_on_disk_through_save_reload_and_render() {
     assert!(!disk_backed(&in_memory));
     assert_eq!(render_pixel(&mut in_memory, frame2, &out), colors[2]);
 }
+
+/// #418 review: a folder load that stores a sequence and then fails on a later asset leaves
+/// no cache entry behind, and an import is refused (writing nothing) when the cache's disk
+/// floor leaves no room for its frames.
+#[test]
+fn failed_folder_loads_and_short_imports_leave_the_cache_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let seq_dir = dir.path().join("frames");
+    std::fs::create_dir(&seq_dir).unwrap();
+    for i in 0..3 {
+        write_png(&seq_dir.join(format!("f_{i:04}.png")), [255, 0, 0, 255]);
+    }
+    let import = |handler: &mut HeadlessHandler| {
+        handler.handle(Call::MediaAddSequence {
+            params: MediaAddSequenceParams {
+                directory: seq_dir.clone(),
+                pattern: "f_%04d.png".into(),
+                start_number: Some(0),
+                frame_rate: Some(FrameRate::new(12, 1).unwrap()),
+                source_script: None,
+                source_hash: None,
+            },
+        })
+    };
+    let entries =
+        |cache: &animathio_format::AssetCache| std::fs::read_dir(cache.dir()).unwrap().count();
+
+    // The import call site: no headroom above the floor is refused; 1 MiB is plenty.
+    let cache = animathio_format::AssetCache::open(dir.path().join("cache")).unwrap();
+    let total = 10 << 30;
+    let floor = animathio_format::ASSET_CACHE_MIN_FREE_BYTES;
+    let mut short = HeadlessHandler::new().with_asset_cache(cache.with_free_space(floor, total));
+    let error = import(&mut short).unwrap_err().to_string();
+    assert!(error.contains("not enough disk space"), "{error}");
+    assert_eq!(entries(&cache), 0);
+    let mut handler =
+        HeadlessHandler::new().with_asset_cache(cache.with_free_space(floor + (1 << 20), total));
+    let added = import(&mut handler).unwrap();
+    let id =
+        animathio_core::AssetId::try_from(added["asset_id"].as_str().unwrap().to_owned()).unwrap();
+    assert!(handler.assets()[&id].in_memory().is_none());
+
+    // A folder project whose second asset (by id order, so read after the sequence) is
+    // missing: the load fails and the sequence entry it stored is removed again.
+    let missing = (0_u32..)
+        .map(|i| animathio_core::AssetId::of(&i.to_le_bytes()))
+        .find(|other| *other > id)
+        .unwrap();
+    let mut project = handler.project().clone();
+    animathio_core::Command::AddAsset {
+        id: missing,
+        asset: animathio_core::Asset {
+            name: "gone.png".into(),
+            media_type: "image/png".into(),
+        },
+    }
+    .apply(&mut project)
+    .unwrap();
+    let folder = dir.path().join("folder");
+    std::fs::create_dir_all(folder.join("assets")).unwrap();
+    let json = folder.join("project.json");
+    animathio_format::write_json(std::fs::File::create(&json).unwrap(), &project).unwrap();
+    let mut file = std::fs::File::create(folder.join("assets").join(id.as_str())).unwrap();
+    handler.assets()[&id].write_to(&mut file).unwrap();
+    drop(file);
+    let fresh = animathio_format::AssetCache::open(dir.path().join("fresh-cache")).unwrap();
+    assert!(HeadlessHandler::load_cached(&json, Some(fresh.clone())).is_err());
+    assert_eq!(entries(&fresh), 0, "the stored sequence was removed");
+}

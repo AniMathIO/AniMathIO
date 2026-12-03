@@ -95,24 +95,31 @@ The cache lives in `$ANIMATHIO_ASSET_CACHE` when set, else in the per-user cache
 `%LOCALAPPDATA%\animathio\assets` on Windows). Point `$ANIMATHIO_ASSET_CACHE` only at a
 directory of your own, never at one shared with other users: entries are verified, but
 another user could fill or delete them. A symlink, FIFO or file in place of the directory
-or of an entry is refused, never followed or opened. Without a per-user cache directory, or
-when the directory cannot be created, sequences fall back to memory with a 1 GiB limit, and
+or of an entry is refused, never followed or opened: entries are opened without following
+links (and without blocking on a FIFO) and the opened handle is checked to be a regular file.
+Without a per-user cache directory, or when the directory cannot be created or written to,
+sequences fall back to memory with a 1 GiB limit, and
 the error for a larger sequence says that the asset cache is unavailable (the editor also
 shows why in a notice).
 
 Disk use: the cache holds one copy of each sequence besides the project that contains it,
 so an open `.amio` with a 10 GiB sequence uses about 20 GiB. Importing a sequence briefly
 takes twice its size in the cache directory, because the frames are staged before the
-container is packed. Before writing, a load or import checks the free space and refuses
-with a message when less than 1 GiB (or 5% of the file system) would remain; Windows has no
-such check yet, so a full disk fails the write instead. The total cache size has no cap.
+container is packed. Before writing a new or repaired entry, a load or import checks the
+free space and refuses with a message when less than 1 GiB (or 5% of the file system) would
+remain; reusing a verified entry needs no free space. Writes in flight in the same process
+reserve their size, so concurrent loads and imports share one budget; other processes using
+the same cache are not counted. Windows has no such check yet, so a full disk fails the
+write instead. In the editor, opening another project, or starting a new one, cancels a
+project still loading: its copy stops and publishes nothing. A file is not opened while it
+is being saved, nor saved while it is being opened. The total cache size has no cap.
 Entries are kept for 30 days after their last use; entries and abandoned temporary files
 (after a day) are removed when the editor or the CLI next opens the cache. To reclaim the
 space at once, quit the editor and delete the cache directory: projects keep their own copy
 and refill it the next time they open.
 
-Saving streams every asset into the archive (uncompressed entries, ZIP64 for entries of
-4 GiB or more) without building it in memory, so a large disk-backed sequence is copied
+Saving streams every asset into the archive (uncompressed entries; ZIP64 for entries over
+`u32::MAX` bytes, and for entries that start past that offset) without building it in memory, so a large disk-backed sequence is copied
 from the cache into the new `.amio` chunk by chunk. The editor's autosave pauses for
 projects with a disk-backed sequence or more than 1 GiB of media, and says so: copying them
 every few seconds would load the disk and hold up manual saves.

@@ -1084,18 +1084,66 @@ fn changed_cache_entries_fail_saves_and_heal_on_reload() {
     assert!(save_asset(&folder, &bundle.assets[&sequence_id]).is_err());
     assert!(!folder.exists());
 
-    // Reloading re-verifies the entry and replaces it from the archive (with the old handle
-    // closed, as reopening a project does; Windows refuses to replace an open file).
-    drop(bundle);
+    // Reloading re-verifies the entry and replaces it from the archive, even while the
+    // first bundle still holds the old entry open (on Windows too: the replacement is a
+    // rename over an open file, which `MoveFileExW` alone would refuse).
     let healed = open().unwrap();
     assert_eq!(std::fs::read(&entry).unwrap(), sequence);
     assert_eq!(healed.assets, assets);
     save_amio(&path, &healed.project, &healed.assets).unwrap();
-    drop(healed);
+    assert!(
+        bundle.assets.contains_key(&sequence_id),
+        "the old bundle is still alive"
+    );
     // A changed length heals the same way instead of blocking the load.
     std::fs::write(&entry, &sequence[..10]).unwrap();
     assert_eq!(open().unwrap().assets, assets);
     assert_eq!(std::fs::read(&entry).unwrap(), sequence);
+    drop((bundle, healed));
+}
+
+/// #418 review: only a load that writes a new (or repaired) cache entry needs free space; a
+/// verified hit under the same budget opens, and the boundary is exactly the entry size.
+#[test]
+fn only_cache_misses_need_free_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = AssetCache::open(dir.path().join("cache")).unwrap();
+    let sequence = fake_sequence(64 << 10);
+    let (project, assets) = two_asset_project(&sequence, b"small image");
+    let path = dir.path().join("project.amio");
+    save_amio(&path, &project, &assets).unwrap();
+    let open = |cache: &AssetCache| {
+        read_amio_cached(
+            std::fs::File::open(&path).unwrap(),
+            Limits::default(),
+            cache,
+        )
+    };
+    let total = 10 << 30;
+    let floor = ASSET_CACHE_MIN_FREE_BYTES;
+    let len = sequence.len() as u64;
+
+    // Cold: one byte short of the entry is refused and writes nothing; exactly enough loads.
+    let short = cache.with_free_space(floor + len - 1, total);
+    let error = open(&short).map(|_| ()).unwrap_err();
+    assert!(
+        error.to_string().contains("not enough disk space"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_dir(cache.dir()).unwrap().count(), 0);
+    assert_eq!(
+        open(&cache.with_free_space(floor + len, total))
+            .unwrap()
+            .assets,
+        assets
+    );
+
+    // Warm: the same short budget (and even none at all) opens the verified entry.
+    assert_eq!(open(&short).unwrap().assets, assets);
+    assert_eq!(
+        open(&cache.with_free_space(0, total)).unwrap().assets,
+        assets
+    );
 }
 
 /// A failed cached load (here a hash mismatch) leaves no new cache entry behind, and a

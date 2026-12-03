@@ -7,7 +7,7 @@ use animathio_core::{AssetBytes, AssetId, AssetMap, Project};
 mod cache;
 pub use cache::{
     AssetCache, MAX_AGE as ASSET_CACHE_MAX_AGE, MIN_FREE_BYTES as ASSET_CACHE_MIN_FREE_BYTES,
-    Stored as StoredAsset,
+    Reservation as AssetCacheReservation, Stored as StoredAsset,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -317,7 +317,7 @@ pub fn read_amio_cached<R: Read + Seek>(
 
 /// Read one asset (a JSON project's `assets/<id>` file of `len` bytes, when known) and
 /// verify it hashes to `id`. With a cache, a PNG sequence is streamed there instead of into
-/// memory, after checking the disk has room for `len` bytes; ids of entries this call
+/// memory (reserving `len` bytes of disk if it has to be written); ids of entries this call
 /// created are pushed to `created`, so a caller whose load fails can
 /// [`AssetCache::discard`] them.
 pub fn read_asset(
@@ -333,13 +333,11 @@ pub fn read_asset(
     if let Some(cache) = cache
         && sequence
     {
-        if let Some(len) = len {
-            if len > limits.sequence_bytes {
-                return Err(invalid("archive byte limit exceeded"));
-            }
-            cache.ensure_space(len)?;
+        if len.is_some_and(|len| len > limits.sequence_bytes) {
+            return Err(invalid("archive byte limit exceeded"));
         }
-        let stored = cache.store_tracked(reader, limits.sequence_bytes, Some(id))?;
+        // Space is reserved only if the entry has to be written (not for a verified hit).
+        let stored = cache.store_tracked(reader, limits.sequence_bytes, Some(id), len)?;
         if stored.created {
             created.push(id.clone());
         }
@@ -440,10 +438,10 @@ fn read_amio_entries<R: Read + Seek>(
                     .checked_add(declared)
                     .filter(|&n| declared <= limits.sequence_bytes && n <= archive_len)
                     .ok_or_else(|| invalid("archive byte limit exceeded"))?;
-                cache.ensure_space(declared)?;
-                // Verified against `id` while streaming; never held in memory. Only entries
-                // this load published are removed again if it fails.
-                let stored = cache.store_tracked(reader, declared, Some(&id))?;
+                // Verified against `id` while streaming; never held in memory. Space is
+                // reserved only if the entry has to be written; only entries this load
+                // published are removed again if it fails.
+                let stored = cache.store_tracked(reader, declared, Some(&id), Some(declared))?;
                 if stored.created {
                     created.push(id.clone());
                 }
