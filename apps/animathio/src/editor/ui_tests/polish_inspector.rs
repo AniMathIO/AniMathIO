@@ -98,7 +98,7 @@ fn wait_for_ink_bounds(ui: &mut Ui) -> (ClipId, Transform, Transform) {
         let bounds = ui
             .update(|e, _, _| e.selected_visual())
             .expect("a visual clip is selected");
-        if !ui.read(|e| e.ink_query_running()) {
+        if !ui.read(crate::editor::Editor::ink_query_running) {
             return bounds;
         }
         assert!(
