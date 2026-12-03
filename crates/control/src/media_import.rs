@@ -514,6 +514,7 @@ fn pack_sequence_frames(
     // disk, so concurrent imports and loads in this process cannot all pass the same
     // free-space check. Staged frames are released once written: the free space then shows
     // them, and holding them as well would count them twice.
+    let mut staged_on_disk = 0_u64;
     let mut reservation = cache
         .map(|cache| cache.reserve(0))
         .transpose()
@@ -557,9 +558,13 @@ fn pack_sequence_frames(
                 ControlError::Other(e.to_string())
             }
         })?;
-        if let Some(reservation) = &mut reservation {
-            // On disk now (up to the packer's small write buffer).
-            reservation.written(frame_buf.len() as u64);
+        if let (Some(reservation), Some(named)) = (&mut reservation, &named_staging) {
+            // Release only what has reached the staging file: the free space shows it from
+            // now on. Bytes still in the packer's write buffer stay reserved, so the check
+            // before the packed entry charges every staged byte exactly once.
+            let on_disk = named.as_file().metadata()?.len();
+            reservation.written(on_disk.saturating_sub(staged_on_disk));
+            staged_on_disk = staged_on_disk.max(on_disk);
         }
         count += 1;
     }

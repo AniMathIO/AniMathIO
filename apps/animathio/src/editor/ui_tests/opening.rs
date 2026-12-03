@@ -152,6 +152,39 @@ fn control_saves_share_the_save_coordinator(cx: &mut TestAppContext) {
     std::fs::remove_file(path).ok();
 }
 
+/// #418 review round 4: a symlink to a project names the same file as its real path, so an
+/// open through the link and a save to the real path (in either order) refuse each other.
+#[cfg(unix)]
+#[gpui::test]
+fn opens_and_saves_through_a_symlink_refuse_each_other(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    let real = config_dir().join("linked-real.amio");
+    let alias = config_dir().join("linked-alias.amio");
+    write_project(&real, &Project::new(fps(24)), &BTreeMap::new()).unwrap();
+    std::fs::remove_file(&alias).ok();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    ui.update(|editor, _, _| {
+        // Open through the link, then save to the real path.
+        let _reading = editor.begin_open(&alias).unwrap();
+        let error = editor
+            .begin_save(real.clone(), false)
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains("still being opened"), "{error}");
+        assert!(!editor.save_pending);
+        editor.cancel_open();
+
+        // Save to the real path, then open through the link.
+        let saving = editor.begin_save(real.clone(), false).unwrap();
+        let error = editor.begin_open(&alias).err().unwrap_or_default();
+        assert!(error.contains("still being saved"), "{error}");
+        editor.finish_save(&saving, Ok(())).unwrap();
+    });
+    for path in [alias, real] {
+        std::fs::remove_file(path).ok();
+    }
+}
+
 /// Autosave pauses (once telling the user) while the project holds a disk-backed sequence,
 /// and runs again once it does not.
 #[gpui::test]

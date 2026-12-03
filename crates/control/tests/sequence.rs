@@ -418,27 +418,33 @@ fn failed_folder_loads_and_short_imports_leave_the_cache_clean() {
     assert_eq!(entries(&fresh), 0, "the stored sequence was removed");
 }
 
-/// #418 review: staged frames are on disk, so the free-space check sees them once (in the
-/// file system) and not again as reserved. An import needs exactly its staged frames plus
-/// the packed entry above the floor: that fits, one byte less is refused and leaves nothing.
+/// #418 review: staged frames are charged exactly once by the free-space check, whether
+/// they have reached the staging file (seen by the file system) or still sit in the packer's
+/// write buffer (still reserved). An import needs exactly its staged frames plus the packed
+/// entry above the floor: that fits, one byte less is refused and leaves nothing.
 #[test]
 fn imports_need_staged_frames_plus_entry_above_the_floor() {
+    // Noise PNGs larger than the packer's 8 KiB write buffer reach the staging file as
+    // they are pushed; small ones all stay in the buffer until the entry is packed.
+    exact_import_budget(64, |len| len > 8 << 10);
+    exact_import_budget(8, |len| len < 1 << 10);
+}
+
+fn exact_import_budget(side: u32, frame_size_ok: fn(usize) -> bool) {
     let dir = tempfile::tempdir().unwrap();
     let seq_dir = dir.path().join("frames");
     std::fs::create_dir(&seq_dir).unwrap();
-    // Noise, so each PNG is larger than the packer's 8 KiB write buffer and reaches the
-    // staging file as soon as it is pushed.
     let mut state = 0x2545_f491_u32;
     let mut staged = 0_u64;
     for i in 0..3 {
-        let img = RgbaImage::from_fn(64, 64, |_, _| {
+        let img = RgbaImage::from_fn(side, side, |_, _| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             Rgba(state.to_le_bytes())
         });
         let mut bytes = Vec::new();
         img.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
             .unwrap();
-        assert!(bytes.len() > 8 << 10);
+        assert!(frame_size_ok(bytes.len()), "{} bytes", bytes.len());
         staged += bytes.len() as u64;
         std::fs::write(seq_dir.join(format!("f_{i:04}.png")), bytes).unwrap();
     }
@@ -472,7 +478,10 @@ fn imports_need_staged_frames_plus_entry_above_the_floor() {
     let error = import(short.with_free_space(floor + staged + packed - 1, total))
         .unwrap_err()
         .to_string();
-    assert!(error.contains("not enough disk space"), "{error}");
+    assert!(
+        error.contains("not enough disk space"),
+        "{side}px frames: {error}"
+    );
     assert_eq!(std::fs::read_dir(short.dir()).unwrap().count(), 0);
     let exact = open("exact");
     assert_eq!(

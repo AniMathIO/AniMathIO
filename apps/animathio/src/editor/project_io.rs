@@ -715,11 +715,14 @@ impl Editor {
     }
 }
 
-/// Whether two paths name the same file: equal, or equal once their parent directories are
-/// resolved (a control call may pass a path spelled differently, and the file itself may not
-/// exist yet).
+/// Whether two paths name the same file. An existing file is compared by identity, so a
+/// symlink (or hard link) to it matches its real path; a file that does not exist yet
+/// matches when the paths are equal once their parent directories are resolved (a control
+/// call may spell the same path differently).
 fn same_path(a: &Path, b: &Path) -> bool {
-    a == b || resolved(a).is_some_and(|a| resolved(b) == Some(a))
+    a == b
+        || animathio_control::same_file(a, b)
+        || resolved(a).is_some_and(|a| resolved(b) == Some(a))
 }
 
 fn resolved(path: &Path) -> Option<PathBuf> {
