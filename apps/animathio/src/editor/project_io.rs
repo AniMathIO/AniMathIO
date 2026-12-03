@@ -671,6 +671,29 @@ fn file_name(path: &Path) -> String {
     )
 }
 
+/// A project read started by [`Editor::begin_open`].
+pub(super) struct OpenRequest {
+    pub(super) id: u64,
+    pub(super) session: u64,
+    /// The project when the open began: an edit made while loading cancels the open.
+    pub(super) project: Project,
+    pub(super) path: PathBuf,
+    pub(super) cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// What [`Editor::finish_open`] did with a read.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OpenOutcome {
+    /// The project was replaced.
+    Opened,
+    /// A later open, or a new project, replaced this one; nothing changed.
+    Superseded,
+    /// The project was edited while loading; nothing changed.
+    Changed,
+    /// The file could not be read; nothing changed.
+    Failed,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,27 +752,4 @@ mod tests {
         command.apply(&mut project).unwrap();
         assert_eq!(project, original);
     }
-}
-
-/// A project read started by [`Editor::begin_open`].
-pub(super) struct OpenRequest {
-    pub(super) id: u64,
-    pub(super) session: u64,
-    /// The project when the open began: an edit made while loading cancels the open.
-    pub(super) project: Project,
-    pub(super) path: PathBuf,
-    pub(super) cancel: Arc<std::sync::atomic::AtomicBool>,
-}
-
-/// What [`Editor::finish_open`] did with a read.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum OpenOutcome {
-    /// The project was replaced.
-    Opened,
-    /// A later open, or a new project, replaced this one; nothing changed.
-    Superseded,
-    /// The project was edited while loading; nothing changed.
-    Changed,
-    /// The file could not be read; nothing changed.
-    Failed,
 }

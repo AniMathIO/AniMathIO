@@ -733,7 +733,8 @@ mod tests {
 
     impl Read for CancelAfterFirstRead<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let n = self.data.read(&mut buf[..buf.len().min(1024)])?;
+            let take = buf.len().min(1024);
+            let n = self.data.read(&mut buf[..take])?;
             self.cancel.store(true, Ordering::Relaxed);
             Ok(n)
         }
