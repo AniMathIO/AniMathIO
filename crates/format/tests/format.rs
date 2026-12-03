@@ -997,7 +997,7 @@ fn cached_load_spills_sequences_and_survives_saving_over_the_source() {
     .unwrap();
     assert!(loaded.source().is_some() && loaded.has_id(&sequence_id));
     // The entry already existed (the archive load created it).
-    assert!(created.is_empty());
+    assert_eq!(created, Vec::<AssetId>::new());
     assert!(
         read_asset(
             open(),
