@@ -1,11 +1,12 @@
 //! Real decoding, transform geometry, transactional undo and stale/cancel guards.
 use animathio_control::{ReframeParams, analyse_reframe, reframe_command};
+use animathio_core::AssetMap;
 use animathio_core::{
     Asset, AssetId, Clip, ClipId, ClipKind, Command, History, Interpolation, Keyframe, ParamValue,
     Project, TICKS_PER_SECOND, Target, Time, TimeRange, Track, TrackId, TransformProperty,
 };
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
-fn fixture() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+fn fixture() -> (Project, AssetMap) {
     let bytes = include_bytes!("../../media/tests/fixtures/sample.mp4").to_vec();
     let id = AssetId::of(&bytes);
     let mut project = Project::default();
@@ -46,7 +47,7 @@ fn fixture() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
     }
     .apply(&mut project)
     .unwrap();
-    (project, BTreeMap::from([(id, bytes)]))
+    (project, BTreeMap::from([(id, bytes.into())]))
 }
 #[test]
 fn decode_fill_all_aspects_and_exact_single_step_undo_redo() {

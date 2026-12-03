@@ -255,20 +255,24 @@ impl SymphoniaSource {
         )
     }
     /// Use already-read asset bytes. The content is probed directly, so the
-    /// caller does not need to supply a filename or extension.
-    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, Error> {
+    /// caller does not need to supply a filename or extension. Shared bytes
+    /// (`Arc<[u8]>`) are kept as they are, not copied.
+    pub fn from_bytes(bytes: impl Into<Arc<[u8]>>) -> Result<Self, Error> {
         Self::from_bytes_with_limits(bytes, DecodeLimits::default())
     }
     /// Use in-memory bytes, enforcing `limits` on decoded duration and
     /// interleaved sample count.
-    pub fn from_bytes_with_limits(bytes: Vec<u8>, limits: DecodeLimits) -> Result<Self, Error> {
+    pub fn from_bytes_with_limits(
+        bytes: impl Into<Arc<[u8]>>,
+        limits: DecodeLimits,
+    ) -> Result<Self, Error> {
         Self::scan(Origin::Bytes(bytes.into()), None, limits, SEGMENT_FRAMES)
     }
     /// [`SymphoniaSource::from_bytes_with_limits`] with a custom decode-segment length, for
     /// tests that need many segments in a short file. Segments shorter than the pre-roll
     /// (a quarter second) all restart from the beginning.
     pub fn from_bytes_with_segments(
-        bytes: Vec<u8>,
+        bytes: impl Into<Arc<[u8]>>,
         limits: DecodeLimits,
         segment_frames: u64,
     ) -> Result<Self, Error> {

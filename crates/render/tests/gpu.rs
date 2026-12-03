@@ -2,6 +2,7 @@
 //! Skipped (with a message) when no GPU adapter is available, as on CI.
 #![cfg(feature = "gpu")]
 mod common;
+use animathio_core::AssetMap;
 use animathio_core::{
     AssetId, ClipId, ClipKind, EffectId, EffectInstance, Rounding, Scene, SceneClip, Time, TrackId,
     Transform, evaluate,
@@ -40,13 +41,13 @@ fn load(project: &str) -> Bundle {
         .keys()
         .map(|id| {
             let path = input.parent().unwrap().join("assets").join(id.as_str());
-            (id.clone(), std::fs::read(path).unwrap())
+            (id.clone(), std::fs::read(path).unwrap().into())
         })
         .collect();
     Bundle { project, assets }
 }
 
-fn ctx(assets: &BTreeMap<AssetId, Vec<u8>>, gpu: Option<GpuBackend>) -> RenderCtx {
+fn ctx(assets: &AssetMap, gpu: Option<GpuBackend>) -> RenderCtx {
     let mut ctx = match gpu {
         Some(gpu) => RenderCtx::new(gpu, PlaceholderFrameSource::default()),
         None => RenderCtx::new(CpuBackend::default(), PlaceholderFrameSource::default()),
@@ -146,7 +147,7 @@ fn gpu_composites_cpu_effect_layers() {
             transition: None,
         }],
     };
-    let assets = BTreeMap::from([(id, bytes)]);
+    let assets = AssetMap::from([(id, bytes.into())]);
     let expected = render(&scene, &mut ctx(&assets, None), (64, 64)).unwrap();
     let actual = render(&scene, &mut ctx(&assets, Some(gpu)), (64, 64)).unwrap();
     compare("effect-blur", &expected, &actual);

@@ -10,12 +10,12 @@
     clippy::assert_is_empty
 )]
 
+use animathio_core::AssetMap;
 use animathio_core::{
     AssetId, Clip, ClipKind, FrameRate, Project, TICKS_PER_SECOND, Target, Time, TrackId,
     TransformProperty,
 };
 use animathio_import_manim::{ManimOptions, import_manim, import_manim_with_options};
-use std::collections::BTreeMap;
 use std::fs;
 
 const FRAME_WIDTH: f64 = 14.22;
@@ -310,8 +310,7 @@ class S(Scene):
         self.wait(1)
 "#;
     let (project, assets) = import_manim(source).unwrap();
-    let asset_bytes: BTreeMap<AssetId, Vec<u8>> =
-        assets.into_iter().map(|a| (a.id, a.bytes)).collect();
+    let asset_bytes: AssetMap = assets.into_iter().map(|a| (a.id, a.bytes.into())).collect();
     let mut cursor =
         animathio_format::write_amio(std::io::Cursor::new(Vec::new()), &project, &asset_bytes)
             .unwrap();

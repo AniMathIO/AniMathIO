@@ -317,11 +317,12 @@ fn indexed_container(bytes: &[u8]) -> bool {
 }
 
 /// Open audio-only media (WAV, MP3, FLAC, Vorbis, Opus, ...) as a streaming source: the
-/// asset is scanned once for its exact length, never held decoded in memory.
-fn bounded_audio(bytes: &[u8]) -> Result<animathio_audio::SymphoniaSource> {
-    crate::limits::input(bytes)?;
+/// asset is scanned once for its exact length, never held decoded in memory. The source
+/// shares `bytes`, so the caller's encoded copy is the only one.
+fn bounded_audio(bytes: Arc<[u8]>) -> Result<animathio_audio::SymphoniaSource> {
+    crate::limits::input(&bytes)?;
     let source = animathio_audio::SymphoniaSource::from_bytes_with_limits(
-        bytes.to_vec(),
+        bytes,
         animathio_audio::DecodeLimits {
             max_duration: std::time::Duration::from_hours(4),
             max_samples: animathio_audio::MAX_INTERLEAVED_SAMPLES,
@@ -406,7 +407,7 @@ impl MediaBackend for FilmCraftBackend {
             return crate::sequence::probe_sequence(&bytes);
         }
         if !indexed_container(&bytes) {
-            let source = bounded_audio(&bytes)?;
+            let source = bounded_audio(bytes)?;
             let pcm = source.info();
             return Ok(MediaInfo {
                 kind: MediaKind::AudioOnly,
@@ -469,7 +470,7 @@ impl MediaBackend for FilmCraftBackend {
             return Err(MediaError::NoStream("audio"));
         }
         if !indexed_container(&bytes) {
-            let source = bounded_audio(&bytes)?;
+            let source = bounded_audio(bytes)?;
             let stream = source.info();
             let info = AudioStreamInfo {
                 sample_rate: stream.rate,
@@ -500,6 +501,39 @@ impl MediaBackend for FilmCraftBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mono 16-bit PCM WAV of `frames` silent samples at 8 kHz.
+    fn wav(frames: u32) -> Vec<u8> {
+        let data = frames * 2;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16_u32.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&8000_u32.to_le_bytes());
+        out.extend_from_slice(&16000_u32.to_le_bytes());
+        out.extend_from_slice(&2_u16.to_le_bytes());
+        out.extend_from_slice(&16_u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data.to_le_bytes());
+        out.resize(out.len() + data as usize, 0);
+        out
+    }
+
+    /// #413: an audio decoder shares the caller's encoded bytes instead of copying them.
+    #[test]
+    fn audio_decoders_share_the_encoded_bytes() {
+        let bytes: Arc<[u8]> = wav(800).into();
+        let backend = FilmCraftBackend::new();
+        backend.probe_bytes("t", bytes.clone()).unwrap();
+        assert_eq!(Arc::strong_count(&bytes), 1);
+        let decoder = backend.open_audio_bytes("t", bytes.clone()).unwrap();
+        assert!(Arc::strong_count(&bytes) > 1);
+        drop(decoder);
+        assert_eq!(Arc::strong_count(&bytes), 1);
+    }
 
     fn atom(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(8 + body.len());

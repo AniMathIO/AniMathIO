@@ -1,9 +1,9 @@
 //! Snapshot export on a worker; the editor keeps responding to input and cancellation.
 use animathio_control::{ControlError, ExportParams};
-use animathio_core::{AssetId, Project, TimeRange};
+use animathio_core::AssetMap;
+use animathio_core::{Project, TimeRange};
 use animathio_export::{Exporter, Progress};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{
     Arc,
@@ -25,7 +25,7 @@ impl Drop for ExportTask {
 impl ExportTask {
     pub(crate) fn spawn(
         project: Project,
-        assets: Arc<BTreeMap<AssetId, Vec<u8>>>,
+        assets: Arc<AssetMap>,
         params: ExportParams,
         reply: Option<SyncSender<Result<Value, ControlError>>>,
     ) -> Result<Self, String> {

@@ -98,7 +98,7 @@ fn recording() -> HeadlessHandler {
     HeadlessHandler::from_bundle(
         Bundle {
             project,
-            assets: BTreeMap::from([(id, wav)]),
+            assets: BTreeMap::from([(id, wav.into())]),
         },
         None,
     )

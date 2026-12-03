@@ -11,14 +11,13 @@
 
 use crate::autocut::{SAMPLE_TICKS, revision, selection};
 use crate::{AutocutParams, ControlError};
-use animathio_core::AssetId;
+use animathio_core::AssetMap;
 use animathio_core::{
     ClipId, ClipKind, Command, History, Interpolation, Keyframe, ParamValue, Project,
     TICKS_PER_SECOND, Target, Time, TimeRange, TrackId,
 };
 use animathio_transcribe::prepare::{Selection, mix_selection};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 /// Most voice regions one proposal may contain.
 const MAX_REGIONS: usize = 2000;
@@ -319,7 +318,7 @@ fn audio_end(project: &Project, selection: Selection) -> Time {
 /// Merged voice regions of every voice clip and track.
 fn voice_regions(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &DuckParams,
 ) -> Result<Vec<TimeRange>, ControlError> {
     let mut sources = Vec::new();
@@ -375,7 +374,7 @@ fn voice_regions(
 /// in a GUI.
 pub fn propose_duck(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &DuckParams,
 ) -> Result<DuckProposal, ControlError> {
     validate(params)?;

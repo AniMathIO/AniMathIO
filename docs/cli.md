@@ -220,7 +220,8 @@ MCP `add_media_sequence` (or control method `media.add_sequence`) to import a
 contiguous numbered PNG sequence to an existing project (`start_number` defaults to
 inferred pattern digits or `0` if present else `1`, `frame_rate` defaults to project
 rate; rejects numbering gaps and symlinks; max `10,000` frames, `64 MiB` per PNG
-frame, `1 GiB` aggregate sequence asset, `8192x8192` max dimensions / `32 MP` per frame,
+frame, `1 GiB` aggregate sequence asset (held in memory once and shared by preview,
+render and export), `8192x8192` max dimensions / `32 MP` per frame,
 and optional `source_script`/`source_hash` metadata `<= 4096` bytes).
 
 <!-- help:import-media -->

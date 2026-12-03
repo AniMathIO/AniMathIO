@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::style::{self, color as colors, tokens::TextRole as _};
+use animathio_core::AssetMap;
 use std::collections::HashMap;
 
 /// Paint-ready waveform paths, shared by snapshots; bounded independently of PCM.
@@ -1655,7 +1656,7 @@ pub(crate) fn plugin_descriptors(host: &PluginHost) -> Vec<PluginDescriptor> {
 pub(super) fn load_audio(
     pool: &mut AudioPool,
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
 ) -> Result<(), String> {
     for id in audio_asset_ids(project) {
         if pool.contains(&id) {
@@ -1832,7 +1833,7 @@ pub(super) fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-pub(crate) fn read_project(path: &Path) -> Result<(Project, BTreeMap<AssetId, Vec<u8>>), String> {
+pub(crate) fn read_project(path: &Path) -> Result<(Project, AssetMap), String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let bundle = animathio_format::read_amio(
         std::io::BufReader::new(file),
@@ -1859,7 +1860,7 @@ pub(crate) fn read_project_with_recovery(path: &Path) -> Result<LoadedProject, S
 pub(super) fn write_project(
     path: &Path,
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
 ) -> Result<(), String> {
     // `save_amio` keeps only manifest-referenced bytes, so undoing an asset
     // removal cannot leave orphaned entries that fail the manifest check.

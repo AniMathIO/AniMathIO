@@ -1,18 +1,18 @@
 //! Small, command-built demo shared by the CLI and rendering fixtures.
 use crate::{Error, Frame};
+use animathio_core::AssetMap;
 use animathio_core::{
     Asset, AssetId, Clip, ClipId, ClipKind, Command, Interpolation, Keyframe, Project,
     TICKS_PER_SECOND, Target, Time, TimeRange, Track, TrackId, Transform, TransformProperty,
 };
 use animathio_plugin_api::sources::{PathElement, Shape, Stroke};
-use std::collections::BTreeMap;
 
 /// Plain demo project and its content-addressed encoded image.
 pub struct Sample {
     /// Project assembled exclusively through commands.
     pub project: Project,
     /// Encoded PNG bytes to write into an archive or load into a resource pool.
-    pub assets: BTreeMap<AssetId, Vec<u8>>,
+    pub assets: AssetMap,
 }
 
 /// Three seconds of animated image, Unicode text, rectangle, ellipse and cubic path.
@@ -179,6 +179,6 @@ pub fn build() -> Result<Sample, Error> {
     }
     Ok(Sample {
         project,
-        assets: BTreeMap::from([(image_id, bytes)]),
+        assets: AssetMap::from([(image_id, bytes.into())]),
     })
 }

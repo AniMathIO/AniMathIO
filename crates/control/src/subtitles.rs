@@ -12,9 +12,9 @@ use crate::{
     captions::{resolve, style_new_bar_clip, style_new_text_clip, words_param},
     title_preset_command,
 };
+use animathio_core::AssetMap;
 use animathio_core::{
-    AssetId, ClipId, ClipKind, Command, History, Project, TICKS_PER_SECOND, Time, TimeRange,
-    TrackId,
+    ClipId, ClipKind, Command, History, Project, TICKS_PER_SECOND, Time, TimeRange, TrackId,
 };
 use animathio_transcribe::{
     Cancel, Cue, Format, ModelSize, SplitOptions, TranscribeOptions, cues::clean_text, format_cues,
@@ -213,7 +213,7 @@ impl From<animathio_transcribe::Error> for ControlError {
 /// `cancel` returns an error whose message is `cancelled`.
 pub fn transcribe_project(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &SubtitleGenerateParams,
     cancel: &Cancel,
     progress: &ProgressFn,
@@ -268,7 +268,7 @@ pub fn transcribe_project(
 pub fn generate_subtitles(
     project: &mut Project,
     history: &mut History,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &SubtitleGenerateParams,
     cancel: &Cancel,
     progress: &ProgressFn,

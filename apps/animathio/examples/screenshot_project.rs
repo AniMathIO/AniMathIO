@@ -39,7 +39,7 @@ fn main() {
         }
         .apply(&mut sample.project)
         .expect("audio tracks");
-        sample.assets.insert(asset_id, bytes);
+        sample.assets.insert(asset_id, bytes.into());
     }
     for (ms, name, color) in [
         (0, "Introduction", MarkerColor::Blue),

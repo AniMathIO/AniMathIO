@@ -186,7 +186,7 @@ fn learn_noise_in_out_apply_and_undo(cx: &mut TestAppContext) {
     assert_eq!(ui.read(|e| e.project.clone()), before);
 }
 
-fn music_with_denoise() -> (Project, BTreeMap<animathio_core::AssetId, Vec<u8>>) {
+fn music_with_denoise() -> (Project, animathio_core::AssetMap) {
     let (mut project, assets) = voice_and_music();
     Command::AddAudioEffect {
         chain: AudioChain::Clip(MUSIC_CLIP),

@@ -1,13 +1,14 @@
 //! The CLI requires an explicit mode and preserves source archives during review.
+use animathio_core::AssetMap;
 use animathio_core::{
     Asset, AssetId, Clip, ClipId, ClipKind, Command, Project, TICKS_PER_SECOND, Time, TimeRange,
     Track, TrackId,
 };
 use animathio_format::{Limits, read_amio, save_amio};
-use std::{collections::BTreeMap, fs, process::Command as Process};
+use std::{fs, process::Command as Process};
 use tempfile::tempdir;
 
-fn source() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+fn source() -> (Project, AssetMap) {
     let mut wav = b"RIFF".to_vec();
     wav.extend(32_036_u32.to_le_bytes());
     wav.extend(b"WAVEfmt ");
@@ -48,7 +49,7 @@ fn source() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
     }
     .apply(&mut project)
     .unwrap();
-    (project, BTreeMap::from([(id, wav)]))
+    (project, AssetMap::from([(id, wav.into())]))
 }
 #[test]
 fn dry_run_apply_negative_threshold_and_output_protection() {

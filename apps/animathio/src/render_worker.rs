@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use animathio_core::AssetMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use animathio_core::{AssetId, Scene};
+use animathio_core::Scene;
 use animathio_plugin_host::CommunityStore;
 use animathio_render::{BackendKind, RenderCtx, preview_backend, render_preview};
 use gpui::RenderImage;
@@ -29,7 +29,7 @@ pub(crate) struct RenderResult {
 }
 
 pub(crate) enum WorkerMsg {
-    Load(Arc<BTreeMap<AssetId, Vec<u8>>>),
+    Load(Arc<AssetMap>),
     SyncCommunity(CommunityStore),
     /// Switch the preview backend; GPU falls back to CPU when unavailable.
     Backend(BackendKind),
@@ -108,7 +108,7 @@ impl RenderWorker {
         ActiveBackend::from_code(self.active.load(Ordering::Relaxed))
     }
 
-    pub(crate) fn load(&self, assets: Arc<BTreeMap<AssetId, Vec<u8>>>) {
+    pub(crate) fn load(&self, assets: Arc<AssetMap>) {
         let _ = self.tx.send(WorkerMsg::Load(assets));
     }
 

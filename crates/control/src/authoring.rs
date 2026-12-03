@@ -5,9 +5,10 @@ use crate::{
     MathAddParams,
     path::{read_bounded_canonical, validate_existing_file},
 };
+use animathio_core::AssetMap;
 use animathio_core::{
-    AssetId, Clip, ClipId, ClipKind, Command, History, Interpolation, Keyframe, ParamValue,
-    Project, Target, Time, TimeRange, Track, TrackId, Transform,
+    Clip, ClipId, ClipKind, Command, History, Interpolation, Keyframe, ParamValue, Project, Target,
+    Time, TimeRange, Track, TrackId, Transform,
 };
 use animathio_plugin_host::{ImportRequest, ImportedAsset, PluginHost};
 use animathio_typeset::{MathMode, TypesetEngine};
@@ -66,7 +67,7 @@ pub fn import_manim_with_plugin(
 pub fn apply_authoring_call(
     project: &mut Project,
     history: &mut History,
-    assets: &mut BTreeMap<AssetId, Vec<u8>>,
+    assets: &mut AssetMap,
     call: &Call,
     plugins: Option<&PluginHost>,
 ) -> Result<Value, ControlError> {
@@ -104,7 +105,7 @@ pub fn apply_authoring_call(
 struct AuthoringSession<'a> {
     project: &'a mut Project,
     history: &'a mut History,
-    assets: &'a mut BTreeMap<AssetId, Vec<u8>>,
+    assets: &'a mut AssetMap,
     plugins: Option<&'a PluginHost>,
 }
 
@@ -358,7 +359,7 @@ impl AuthoringSession<'_> {
             *self.project = imported;
             *self.assets = imported_assets
                 .into_iter()
-                .map(|asset| (asset.id, asset.bytes))
+                .map(|asset| (asset.id, asset.bytes.into()))
                 .collect();
             *self.history = History::default();
         } else {
@@ -393,7 +394,9 @@ impl AuthoringSession<'_> {
                     },
                 )?;
             }
-            self.assets.entry(asset.id.clone()).or_insert(asset.bytes);
+            self.assets
+                .entry(asset.id.clone())
+                .or_insert_with(|| asset.bytes.into());
         }
 
         let mut next_track = self

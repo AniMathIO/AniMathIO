@@ -53,7 +53,11 @@ fn thumbnail_image(image: image::DynamicImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(image)]))
 }
 
-fn load_thumbnail(name: &str, media_type: &str, bytes: Vec<u8>) -> MediaThumbnail {
+fn load_thumbnail(
+    name: &str,
+    media_type: &str,
+    bytes: animathio_core::AssetBytes,
+) -> MediaThumbnail {
     use animathio_media::MediaBackend;
     let mut result = MediaThumbnail {
         frames: Vec::new(),
@@ -85,7 +89,6 @@ fn load_thumbnail(name: &str, media_type: &str, bytes: Vec<u8>) -> MediaThumbnai
         }
     } else if media_type.starts_with("video/") {
         let backend = animathio_media::FilmCraftBackend::new();
-        let bytes: Arc<[u8]> = bytes.into();
         if let Ok(info) = backend.probe_bytes(name, bytes.clone()) {
             result.duration = info.duration;
             if let Some(video) = info.video {
@@ -357,7 +360,7 @@ impl Editor {
         let info = match &clip.kind {
             ClipKind::Video(id) => self.assets.get(id).and_then(|bytes| {
                 animathio_media::FilmCraftBackend::new()
-                    .probe_bytes("media", bytes.clone().into())
+                    .probe_bytes("media", bytes.clone())
                     .ok()
             }),
             _ => None,

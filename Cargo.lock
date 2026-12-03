@@ -361,6 +361,7 @@ dependencies = [
  "animathio-plugin-host",
  "animathio-render",
  "filmcraft-matroska",
+ "image",
  "serde",
  "serde_json",
  "tempfile",

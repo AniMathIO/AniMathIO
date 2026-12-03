@@ -3,15 +3,13 @@ use crate::{
     ControlError,
     scene_detector::{Detector, thumbnail},
 };
+use animathio_core::AssetMap;
 use animathio_core::{
     AssetId, ClipId, ClipKind, Command, Marker, Project, TICKS_PER_SECOND, Time, TrackId,
 };
 use animathio_media::{FilmCraftBackend, MediaBackend};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Scene analysis options. Exactly one clip or track must be selected.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,7 +71,7 @@ fn invalid(s: &str) -> ControlError {
 )]
 pub fn detect_scenes(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &SceneParams,
     cancel: &AtomicBool,
     progress: &dyn Fn(u32),
@@ -124,7 +122,7 @@ pub fn detect_scenes(
             return Err(invalid("video asset hash mismatch"));
         }
         let decoder = FilmCraftBackend::new()
-            .open_video_bytes("media", bytes.clone().into())
+            .open_video_bytes("media", bytes.clone())
             .map_err(|e| ControlError::Other(e.to_string()))?;
         let mut detector = Detector::default();
         for local in (0..clip.range.end.0 - clip.range.start.0)

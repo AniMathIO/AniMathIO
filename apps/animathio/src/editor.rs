@@ -1,3 +1,4 @@
+use animathio_core::AssetMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -157,7 +158,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 
 /// A project loaded from disk together with its asset bytes and the autosave
 /// recovery flag.
-type LoadedProject = (Project, BTreeMap<AssetId, Vec<u8>>, bool);
+type LoadedProject = (Project, AssetMap, bool);
 
 /// A context-menu action on one clip.
 type ClipAction = fn(&mut Editor, ClipId, &mut Context<Editor>);
@@ -568,7 +569,7 @@ impl RecentFiles {
 pub(crate) struct Editor {
     project: Project,
     history: History,
-    assets: Arc<BTreeMap<AssetId, Vec<u8>>>,
+    assets: Arc<AssetMap>,
     audio_generation: u64,
     /// When a live parameter drag last handed the playback mixer a fresh project snapshot.
     last_live_audio_sync: Option<Instant>,
@@ -892,7 +893,7 @@ impl Editor {
         cx: &mut Context<Self>,
         window: &mut Window,
         project: Project,
-        assets: BTreeMap<AssetId, Vec<u8>>,
+        assets: AssetMap,
         path: Option<PathBuf>,
         recovered: bool,
         control: Option<ControlRuntime>,
@@ -917,7 +918,7 @@ impl Editor {
         cx: &mut Context<Self>,
         window: &mut Window,
         project: Project,
-        assets: BTreeMap<AssetId, Vec<u8>>,
+        assets: AssetMap,
         path: Option<PathBuf>,
         recovered: bool,
         control: Option<ControlRuntime>,

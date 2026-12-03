@@ -1,6 +1,7 @@
 //! Offline frame-stepped export (H.264/AAC MP4 or VP9/Opus `WebM`) using the preview renderer and
 //! audio mixer.
-use std::collections::{BTreeMap, BTreeSet};
+use animathio_core::AssetMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -243,14 +244,11 @@ pub struct Exporter {
 }
 impl Exporter {
     /// Prepare video/image resources and native audio outside playback.
-    pub fn new(project: &Project, assets: &BTreeMap<AssetId, Vec<u8>>) -> Result<Self, Error> {
-        // One shared copy of each encoded asset, used by both the audio decoders and
-        // the render context, so a large asset (a PNG sequence can reach 1 GiB) costs
-        // one extra allocation for the export instead of one per consumer.
-        let shared: BTreeMap<AssetId, Arc<[u8]>> = assets
-            .iter()
-            .map(|(id, bytes)| (id.clone(), Arc::from(bytes.as_slice())))
-            .collect();
+    pub fn new(project: &Project, assets: &AssetMap) -> Result<Self, Error> {
+        // The caller's shared bytes, used by both the audio decoders and the render
+        // context: cloning the map clones `Arc`s, so the export copies no asset (a PNG
+        // sequence can reach the container cap) and shares it with preview and the project.
+        let shared = assets.clone();
         let mut pool = AudioPool::default();
         let backend = FilmCraftBackend::new();
         let ids: BTreeSet<_> = project
@@ -293,7 +291,7 @@ impl Exporter {
             pool.insert(id.clone(), &source)?;
         }
         Ok(Self {
-            ctx: RenderCtx::from_shared_assets(shared)?,
+            ctx: RenderCtx::from_assets(shared)?,
             mixer: pool.prepare(48_000, 2)?,
         })
     }
@@ -578,7 +576,7 @@ pub fn duration(project: &Project) -> Time {
 /// project has plugin clips in range. Call `Exporter::export` with a plugin resolver for those.
 pub fn export(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     range: TimeRange,
     settings: Settings,
     progress: impl FnMut(Progress) -> bool,
@@ -595,7 +593,7 @@ pub fn export(
 /// The returned path is the destination, which is only created on success.
 pub fn export_to_file(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     range: TimeRange,
     settings: Settings,
     destination: &Destination,

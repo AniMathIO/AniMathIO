@@ -27,19 +27,18 @@ const IMAGE_CHURN_PASSES: usize = 3;
 const MAX_RSS_GROWTH_BYTES: usize = 4 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
+/// Anonymous memory the process owns: resident (`RssAnon`) plus swapped out (`VmSwap`), so
+/// pages swapped out at the baseline and back in later under load do not read as growth.
 fn rss_anon_bytes() -> usize {
     let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix("RssAnon:") {
-            let kb: usize = rest
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse().ok())
-                .expect("parse RssAnon KiB");
-            return kb * 1024;
-        }
-    }
-    panic!("RssAnon missing from /proc/self/status");
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|rest| rest.split_whitespace().next()?.parse::<usize>().ok())
+    };
+    let resident = field("RssAnon:").expect("RssAnon missing from /proc/self/status");
+    (resident + field("VmSwap:").unwrap_or(0)) * 1024
 }
 
 fn text_and_vector_clip(step: usize) -> SceneClip {
@@ -172,7 +171,7 @@ fn repeated_render_and_image_gc_cycles_keep_heap_flat() {
         scene.clips.push(text_and_vector_clip(index));
         render(&scene, &mut ctx, size).expect("warm-up render");
     }
-    for pass in 0..1_u16 {
+    for pass in 0..2_u16 {
         run_image_churn_pass(&mut ctx, pass);
     }
     for (id, bytes) in &sample.assets {

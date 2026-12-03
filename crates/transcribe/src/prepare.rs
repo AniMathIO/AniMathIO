@@ -5,10 +5,10 @@
 
 use crate::Error;
 use animathio_audio::{AudioPool, Pcm, SymphoniaSource};
+use animathio_core::AssetMap;
 use animathio_core::{
     AssetId, ClipId, ClipKind, Command, Project, Time, TimeRange, Track, TrackId,
 };
-use std::collections::BTreeMap;
 
 /// Whisper's required sample rate.
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -32,7 +32,7 @@ fn audio_error(error: &animathio_audio::Error) -> Error {
 /// first sample, so recognised times can be mapped back onto the timeline.
 pub fn mix_selection(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     selection: Selection,
 ) -> Result<(Vec<f32>, Time), Error> {
     let mut analysis = project.clone();

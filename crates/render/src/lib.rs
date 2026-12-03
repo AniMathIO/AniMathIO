@@ -10,7 +10,8 @@ pub mod sample;
 mod transition;
 
 use animathio_core::{
-    AssetId, ClipKind, EffectProcessor, Project, Rounding, Scene, SceneClip, Time,
+    AssetBytes, AssetId, AssetMap, ClipKind, EffectProcessor, Project, Rounding, Scene, SceneClip,
+    Time,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -109,7 +110,7 @@ pub(crate) fn check_size(size: Size) -> Result<(u16, u16), Error> {
 /// Engine-owned, content-addressed resources. Images decode lazily once per asset.
 #[derive(Default)]
 pub struct ResourcePool {
-    encoded: BTreeMap<AssetId, Arc<[u8]>>,
+    encoded: AssetMap,
     images: BTreeMap<AssetId, Arc<Frame>>,
     /// Runs clip effects; set with [`RenderCtx::set_effect_processor`].
     pub(crate) effects: Option<Box<dyn EffectProcessor>>,
@@ -131,19 +132,19 @@ impl ResourcePool {
     }
 
     /// Register verified bytes; re-registering identical content preserves its cache.
-    pub fn insert(&mut self, id: AssetId, bytes: Vec<u8>) -> Result<(), Error> {
+    pub fn insert(&mut self, id: AssetId, bytes: impl Into<AssetBytes>) -> Result<(), Error> {
+        let bytes = bytes.into();
         if AssetId::of(&bytes) != id {
             return Err(Error::AssetHash);
         }
-        self.encoded.entry(id).or_insert_with(|| bytes.into());
+        self.encoded.entry(id).or_insert(bytes);
         Ok(())
     }
     /// Register content and return its hash.
-    pub fn add(&mut self, bytes: Vec<u8>) -> AssetId {
+    pub fn add(&mut self, bytes: impl Into<AssetBytes>) -> AssetId {
+        let bytes = bytes.into();
         let id = AssetId::of(&bytes);
-        self.encoded
-            .entry(id.clone())
-            .or_insert_with(|| bytes.into());
+        self.encoded.entry(id.clone()).or_insert(bytes);
         id
     }
     /// Decode PNG/JPEG by probing bytes; metadata never selects the codec.
@@ -180,6 +181,11 @@ impl ResourcePool {
     #[must_use]
     pub(crate) fn has_decoded_image(&self, asset: &AssetId) -> bool {
         self.images.contains_key(asset)
+    }
+    /// The shared encoded bytes registered for `asset`, if any.
+    #[must_use]
+    pub fn encoded(&self, asset: &AssetId) -> Option<&AssetBytes> {
+        self.encoded.get(asset)
     }
     /// Number of registered encoded assets.
     #[must_use]
@@ -510,7 +516,7 @@ impl FrameSource for animathio_media::MediaPool {
 
 struct AssetFrameSource {
     pool: animathio_media::MediaPool,
-    pending: BTreeMap<AssetId, Arc<[u8]>>,
+    pending: AssetMap,
 }
 impl AssetFrameSource {
     /// Register the asset's bytes with the pool on first use.
@@ -566,19 +572,9 @@ impl Default for RenderCtx {
 impl RenderCtx {
     /// Build the shared preview/export context from verified encoded assets.
     /// Video decoders open lazily on the render worker; image assets decode through the image pool.
-    pub fn from_assets(assets: BTreeMap<AssetId, Vec<u8>>) -> Result<Self, Error> {
-        Self::from_shared_assets(
-            assets
-                .into_iter()
-                .map(|(id, bytes)| (id, Arc::from(bytes)))
-                .collect(),
-        )
-    }
-
-    /// Like [`Self::from_assets`], over encoded bytes the caller already shares: the
-    /// context keeps these `Arc`s and copies no asset bytes (exports reuse the same
-    /// allocation for audio and video instead of cloning a large sequence again).
-    pub fn from_shared_assets(assets: BTreeMap<AssetId, Arc<[u8]>>) -> Result<Self, Error> {
+    /// The context keeps the given `Arc`s and copies no asset bytes, so preview, export and
+    /// the project share one allocation per asset.
+    pub fn from_assets(assets: AssetMap) -> Result<Self, Error> {
         let mut resources = ResourcePool::default();
         let mut pending = BTreeMap::new();
         for (id, bytes) in assets {

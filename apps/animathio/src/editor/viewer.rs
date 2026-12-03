@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::style::{self, color, hex, tint, tokens::TextRole as _};
+use animathio_core::AssetMap;
 
 pub(super) struct ViewerState {
     bounds: Bounds<Pixels>,
@@ -150,7 +151,7 @@ fn contains_clip(t: Transform, canvas: Bounds<Pixels>, pointer: Point<Pixels>) -
 /// Probe dimensions once per asset; no decoded frames are retained by the gizmo.
 fn media_size(
     kind: &ClipKind,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     cache: &mut BTreeMap<AssetId, Option<(u32, u32)>>,
 ) -> Option<(u32, u32)> {
     let (ClipKind::Image(id) | ClipKind::Video(id)) = kind else {
@@ -167,7 +168,7 @@ fn media_size(
         } else {
             use animathio_media::MediaBackend as _;
             let info = animathio_media::FilmCraftBackend::new()
-                .probe_bytes("gizmo", Arc::from(bytes.as_slice()))
+                .probe_bytes("gizmo", bytes.clone())
                 .ok()?
                 .video?;
             Some((info.width, info.height))

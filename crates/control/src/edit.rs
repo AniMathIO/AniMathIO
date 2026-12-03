@@ -3,10 +3,11 @@
 //! export presets. Every mutation is expressed as one core [`Command`] (usually a
 //! [`Command::Batch`]) so it is a single undo step.
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use animathio_core::AssetMap;
+use std::fmt::Write as _;
 
 use animathio_core::{
-    AssetId, Clip, ClipId, ClipKind, Command, FrameRate, History, Project, TICKS_PER_SECOND, Time,
+    Clip, ClipId, ClipKind, Command, FrameRate, History, Project, TICKS_PER_SECOND, Time,
     TimeRange, Track, TrackId, Transform,
 };
 use serde::{Deserialize, Serialize};
@@ -65,7 +66,7 @@ pub struct TrimSilenceResult {
 pub fn trim_silence(
     project: &mut Project,
     history: &mut History,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &TrimSilenceParams,
 ) -> Result<TrimSilenceResult, ControlError> {
     let removed = detect_silence(project, assets, params)?;
@@ -93,7 +94,7 @@ pub fn trim_silence(
 /// the span covered by audio clips. Muted clips and track gain are honoured.
 pub fn detect_silence(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &TrimSilenceParams,
 ) -> Result<Vec<TimeRange>, ControlError> {
     let proposal = crate::propose_autocuts(

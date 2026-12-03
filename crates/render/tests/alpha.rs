@@ -31,7 +31,7 @@ fn setup_two_track_project(
     overlay_media_type: &str,
     fps: FrameRate,
     duration: Time,
-) -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+) -> (Project, AssetMap) {
     let (bg_id, bg_png) = build_bg_png();
     let overlay_id = AssetId::of(&overlay_bytes);
 
@@ -91,8 +91,8 @@ fn setup_two_track_project(
     .unwrap();
 
     let mut assets = BTreeMap::new();
-    assets.insert(bg_id, bg_png);
-    assets.insert(overlay_id, overlay_bytes);
+    assets.insert(bg_id, bg_png.into());
+    assets.insert(overlay_id, overlay_bytes.into());
     (project, assets)
 }
 

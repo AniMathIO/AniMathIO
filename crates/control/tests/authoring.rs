@@ -199,7 +199,7 @@ fn replacing_with_manim_resets_session_and_embeds_relative_assets() {
     assert!(!state.playing);
     assert!(!handler.history_undo().unwrap());
     assert_eq!(
-        handler.assets()[&animathio_core::AssetId::of(png)].as_slice(),
+        handler.assets()[&animathio_core::AssetId::of(png)].as_ref(),
         png
     );
     let archive = dir.path().join("imported.amio");

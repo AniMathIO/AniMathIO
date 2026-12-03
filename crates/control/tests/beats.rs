@@ -9,6 +9,7 @@ use animathio_control::{
     SourceLimits, SyncCutsParams, SyncMode, SyncSource, analyze_beats, apply_beat_markers,
     apply_sync_cuts,
 };
+use animathio_core::AssetMap;
 use animathio_core::{
     Asset, AssetId, Clip, ClipId, ClipKind, Command, History, Project, TICKS_PER_SECOND, Time,
     TimeRange, Track, TrackId,
@@ -67,7 +68,7 @@ fn plugin_clip(id: u64, s: i64, e: i64) -> Clip {
 /// Track 1: music (audio clip 1, starts at 1 s, 12 s long, so beats fall on k/2 + 1.1 s).
 /// Track 2: video cuts 10 `[0, 3.1)`, 11 `[3.1, 6.4)`, 12 `[6.4, 10)` seconds.
 /// Track 3: linked audio companions of 10..12 as plugin clips 20..22.
-fn session() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+fn session() -> (Project, AssetMap) {
     let wav = click_wav(12);
     let id = AssetId::of(&wav);
     let mut project = Project::default();
@@ -112,7 +113,7 @@ fn session() -> (Project, BTreeMap<AssetId, Vec<u8>>) {
             .unwrap();
         }
     }
-    (project, BTreeMap::from([(id, wav)]))
+    (project, BTreeMap::from([(id, wav.into())]))
 }
 fn music() -> BeatDetectParams {
     BeatDetectParams {

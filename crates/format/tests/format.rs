@@ -9,7 +9,7 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-fn fixture(bytes: &[u8]) -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+fn fixture(bytes: &[u8]) -> (Project, AssetMap) {
     let mut project = Project::default();
     let id = AssetId::of(bytes);
     Command::AddAsset {
@@ -56,7 +56,7 @@ fn fixture(bytes: &[u8]) -> (Project, BTreeMap<AssetId, Vec<u8>>) {
     }
     .apply(&mut project)
     .unwrap();
-    (project, BTreeMap::from([(id, bytes.to_vec())]))
+    (project, BTreeMap::from([(id, AssetBytes::from(bytes))]))
 }
 fn json_bytes(project: &Project) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -169,10 +169,10 @@ fn rejects_missing_extra_and_corrupt_asset_bytes_on_write() {
     let (project, assets) = fixture(b"original");
     assert!(write_amio(Cursor::new(Vec::new()), &project, &BTreeMap::new()).is_err());
     let mut corrupt = assets.clone();
-    *corrupt.values_mut().next().unwrap() = b"corrupt".to_vec();
+    *corrupt.values_mut().next().unwrap() = AssetBytes::from(&b"corrupt"[..]);
     assert!(write_amio(Cursor::new(Vec::new()), &project, &corrupt).is_err());
     let mut extra = assets;
-    extra.insert(AssetId::of(b"extra"), b"extra".to_vec());
+    extra.insert(AssetId::of(b"extra"), AssetBytes::from(&b"extra"[..]));
     assert!(write_amio(Cursor::new(Vec::new()), &project, &extra).is_err());
 }
 
@@ -614,7 +614,7 @@ fn save_amio_drops_orphan_bytes_but_keeps_manifest_assets() {
     let mut cache = assets.clone();
     // Bytes of a removed asset: the manifest no longer lists it, so the save
     // must not write them, but the cache keeps them for undo.
-    cache.insert(AssetId::of(b"removed"), b"removed".to_vec());
+    cache.insert(AssetId::of(b"removed"), AssetBytes::from(&b"removed"[..]));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.amio");
     save_amio(&path, &project, &cache).unwrap();
@@ -633,7 +633,7 @@ fn save_amio_drops_orphan_bytes_but_keeps_manifest_assets() {
     }
     .apply(&mut unused)
     .unwrap();
-    let unused_bytes = b"unused bytes".to_vec();
+    let unused_bytes = AssetBytes::from(&b"unused bytes"[..]);
     let mut cache = cache.clone();
     cache.insert(unused_id, unused_bytes.clone());
     let path = dir.path().join("unused.amio");
@@ -668,7 +668,7 @@ fn save_amio_drops_orphan_bytes_but_keeps_manifest_assets() {
 fn referenced_assets_matches_manifest_filter() {
     let (project, assets) = fixture(b"kept");
     let mut cache = assets.clone();
-    cache.insert(AssetId::of(b"dropped"), b"dropped".to_vec());
+    cache.insert(AssetId::of(b"dropped"), AssetBytes::from(&b"dropped"[..]));
     let referenced = referenced_assets(&project, &cache);
     assert_eq!(referenced, assets);
 }
@@ -826,4 +826,80 @@ fn schema_seven_migration_writes_pitch_off_into_every_clip_and_keeps_explicit_va
             .flat_map(|t| t.clips().values())
             .all(|clip| !clip.maintain_pitch)
     );
+}
+
+/// #413: filtering a cache to the manifest shares each payload instead of copying it.
+#[test]
+fn referenced_assets_share_payloads() {
+    let (project, assets) = fixture(b"shared payload");
+    let referenced = referenced_assets(&project, &assets);
+    let (id, bytes) = assets.iter().next().unwrap();
+    assert!(std::sync::Arc::ptr_eq(bytes, &referenced[id]));
+}
+
+/// Assets read from an archive are a single, unshared allocation the caller owns.
+#[test]
+fn read_amio_returns_owned_shared_assets() {
+    let (project, assets) = fixture(b"payload read straight into its Arc");
+    let written = write_amio(Cursor::new(Vec::new()), &project, &assets)
+        .unwrap()
+        .into_inner();
+    let bundle = read_amio(Cursor::new(written), Limits::default()).unwrap();
+    assert_eq!(bundle.assets, assets);
+    for bytes in bundle.assets.values() {
+        assert_eq!(std::sync::Arc::strong_count(bytes), 1);
+    }
+}
+
+/// Patch the sizes the central directory and local header record for the asset entry.
+fn forge_asset_sizes(archive: &mut [u8], compressed: u32, uncompressed: u32) {
+    let name = b"assets/";
+    for (signature, compressed_at, uncompressed_at, name_at) in
+        [(*b"PK\x01\x02", 20, 24, 46), (*b"PK\x03\x04", 18, 22, 30)]
+    {
+        let mut start = 0;
+        while let Some(found) = archive[start..]
+            .windows(4)
+            .position(|window| window == signature)
+        {
+            let at = start + found;
+            if archive[at + name_at..].starts_with(name) {
+                archive[at + compressed_at..at + compressed_at + 4]
+                    .copy_from_slice(&compressed.to_le_bytes());
+                archive[at + uncompressed_at..at + uncompressed_at + 4]
+                    .copy_from_slice(&uncompressed.to_le_bytes());
+            }
+            start = at + 4;
+        }
+    }
+}
+
+/// #413: asset entries whose recorded sizes disagree with their data are rejected; a
+/// forged size cannot make the reader preallocate more than the archive holds.
+#[test]
+fn asset_entries_shorter_or_longer_than_declared_are_rejected() {
+    let payload = b"forty bytes of asset payload, roughly!!!";
+    let (project, assets) = fixture(payload);
+    let original = write_amio(Cursor::new(Vec::new()), &project, &assets)
+        .unwrap()
+        .into_inner();
+    assert!(read_amio(Cursor::new(&original), Limits::default()).is_ok());
+    let len = u32::try_from(payload.len()).unwrap();
+    for (compressed, uncompressed) in [
+        // Headers disagree with each other.
+        (len, len + 1),
+        (len, len - 1),
+        // Both claim a longer entry, or a shorter one.
+        (len + 4, len + 4),
+        (len - 4, len - 4),
+        // A huge entry in a tiny archive.
+        (1 << 30, 1 << 30),
+    ] {
+        let mut forged = original.clone();
+        forge_asset_sizes(&mut forged, compressed, uncompressed);
+        assert!(
+            read_amio(Cursor::new(&forged), Limits::default()).is_err(),
+            "{compressed}/{uncompressed}"
+        );
+    }
 }

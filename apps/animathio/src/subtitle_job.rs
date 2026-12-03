@@ -5,10 +5,10 @@
 use animathio_control::{
     ControlError, SubtitleDraft, SubtitleGenerateParams, SubtitleProgress, transcribe_project,
 };
-use animathio_core::{AssetId, Project};
+use animathio_core::AssetMap;
+use animathio_core::Project;
 use animathio_transcribe::Cancel;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -58,7 +58,7 @@ impl Drop for SubtitleJob {
 impl SubtitleJob {
     pub(crate) fn spawn(
         project: Project,
-        assets: Arc<BTreeMap<AssetId, Vec<u8>>>,
+        assets: Arc<AssetMap>,
         params: SubtitleGenerateParams,
         label: String,
         project_session: u64,

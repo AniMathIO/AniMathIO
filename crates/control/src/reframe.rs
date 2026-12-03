@@ -1,5 +1,6 @@
 //! Offline subject-aware reframing. Analysis is snapshot-only; application is one batch.
 use crate::ControlError;
+use animathio_core::AssetMap;
 use animathio_core::{
     AssetId, ClipId, ClipKind, Command, History, Interpolation, Keyframe, ParamValue, Project,
     TICKS_PER_SECOND, Target, Time, TransformProperty,
@@ -7,7 +8,7 @@ use animathio_core::{
 use animathio_media::{FilmCraftBackend, MediaBackend};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -222,7 +223,7 @@ fn bounded_batch(mut commands: Vec<Command>) -> Command {
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
 pub fn analyse_reframe(
     project: &Project,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &ReframeParams,
     cancel: &AtomicBool,
     progress: &dyn Fn(u32),
@@ -284,7 +285,7 @@ pub fn analyse_reframe(
             return Err(invalid("video asset hash mismatch"));
         }
         let decoder = FilmCraftBackend::new()
-            .open_video_bytes("media", bytes.clone().into())
+            .open_video_bytes("media", bytes.clone())
             .map_err(|e| ControlError::Other(e.to_string()))?;
         let info = decoder.info();
         let source_aspect = f64::from(info.width) / f64::from(info.height);
@@ -421,7 +422,7 @@ pub fn reframe_command(project: &Project, draft: &ReframeDraft) -> Result<Comman
 pub fn auto_reframe(
     project: &mut Project,
     history: &mut History,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
+    assets: &AssetMap,
     params: &ReframeParams,
 ) -> Result<usize, ControlError> {
     let draft = analyse_reframe(project, assets, params, &AtomicBool::new(false), &|_| {})?;

@@ -199,7 +199,7 @@ impl Editor {
     /// render triggered by the edit already finds its bytes.
     fn apply_template_fill(&mut self, fill: TemplateFill, cx: &mut Context<Self>) -> bool {
         let ids: Vec<_> = fill.assets.keys().cloned().collect();
-        Arc::make_mut(&mut self.assets).extend(fill.assets);
+        animathio_core::extend_assets(Arc::make_mut(&mut self.assets), fill.assets);
         self.worker.load(self.assets.clone());
         if !self.try_execute(&fill.command, cx) {
             for id in ids {

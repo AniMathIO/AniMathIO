@@ -7,6 +7,7 @@
 //! clips (plugins, vectors) and clips whose duration is unknown are unbounded. Shortening
 //! or moving a clip, and splitting, never extend the source range, so they always pass.
 
+use animathio_core::AssetMap;
 use animathio_core::{AssetId, ClipId, ClipKind, Command, Project, Time};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,7 +41,7 @@ impl SourceLimits {
 
     /// Probe every video/audio asset used by a clip that has not been probed yet. Assets that
     /// cannot be probed stay unbounded (and are not probed again).
-    pub fn probe_missing(&mut self, project: &Project, assets: &BTreeMap<AssetId, Vec<u8>>) {
+    pub fn probe_missing(&mut self, project: &Project, assets: &AssetMap) {
         use animathio_media::MediaBackend;
         for track in project.tracks() {
             for clip in track.clips().values() {
@@ -53,8 +54,8 @@ impl SourceLimits {
                 if !self.probed.insert(id.clone()) {
                     continue;
                 }
-                if let Ok(info) = animathio_media::FilmCraftBackend::new()
-                    .probe_bytes("media", bytes.clone().into())
+                if let Ok(info) =
+                    animathio_media::FilmCraftBackend::new().probe_bytes("media", bytes.clone())
                 {
                     self.durations.insert(id.clone(), info.duration);
                 }
@@ -184,7 +185,7 @@ impl SourceLimits {
     pub fn guard(
         &mut self,
         project: &Project,
-        assets: &BTreeMap<AssetId, Vec<u8>>,
+        assets: &AssetMap,
         command: &Command,
     ) -> Result<(), String> {
         let mut ids = Vec::new();

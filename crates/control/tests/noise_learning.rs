@@ -1,6 +1,7 @@
 //! Denoise profile learning from a selected range, on synthetic noise and tone.
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 use animathio_control::{learn_noise_command, noise_bands};
+use animathio_core::AssetMap;
 use animathio_core::{
     Asset, AssetId, AudioChain, Clip, ClipId, ClipKind, Command, EffectId, EffectInstance, History,
     Project, TICKS_PER_SECOND, Time, TimeRange, Track, TrackId,
@@ -62,7 +63,7 @@ fn wav(samples: &[f32]) -> Vec<u8> {
     wav
 }
 
-fn session(locked: bool) -> (Project, BTreeMap<AssetId, Vec<u8>>) {
+fn session(locked: bool) -> (Project, AssetMap) {
     let bytes = wav(&signal());
     let id = AssetId::of(&bytes);
     let mut project = Project::default();
@@ -106,10 +107,10 @@ fn session(locked: bool) -> (Project, BTreeMap<AssetId, Vec<u8>>) {
         .apply(&mut project)
         .unwrap();
     }
-    (project, BTreeMap::from([(id, bytes)]))
+    (project, BTreeMap::from([(id, bytes.into())]))
 }
 
-fn learned(project: &Project, assets: &BTreeMap<AssetId, Vec<u8>>, r: TimeRange) -> [f64; 16] {
+fn learned(project: &Project, assets: &AssetMap, r: TimeRange) -> [f64; 16] {
     let command = learn_noise_command(project, assets, CLIP, EFFECT, r).unwrap();
     let mut project = project.clone();
     command.apply(&mut project).unwrap();

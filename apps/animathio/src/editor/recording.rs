@@ -405,7 +405,9 @@ impl Editor {
             // all and the decode check opens it — seconds of work at the size cap.
             let prepared = cx
                 .background_spawn(async move {
-                    let wav = recording.into_wav();
+                    // Shared once here, so the audio pool and the asset map hold one copy
+                    // and the interface thread never copies the take.
+                    let wav: animathio_core::AssetBytes = recording.into_wav().into();
                     let id = AssetId::of(&wav);
                     let source = SymphoniaSource::from_bytes(wav.clone()).ok();
                     (id, wav, source)
@@ -425,7 +427,7 @@ impl Editor {
     fn finish_saving(
         &mut self,
         token: u64,
-        prepared: (AssetId, Vec<u8>, Option<SymphoniaSource>),
+        prepared: (AssetId, animathio_core::AssetBytes, Option<SymphoniaSource>),
         cx: &mut Context<Self>,
     ) {
         let Some(panel) = self.record_panel.as_mut() else {
@@ -450,7 +452,7 @@ impl Editor {
             if let Some(source) = &source {
                 let _ = self.pool.insert(id.clone(), source);
             }
-            Arc::make_mut(&mut self.assets).insert(id.clone(), wav);
+            animathio_core::insert_asset(Arc::make_mut(&mut self.assets), id.clone(), wav);
         }
         // The take is the user's work: when it cannot be placed on the timeline, keep it as
         // a library-only asset instead of dropping the audio.
