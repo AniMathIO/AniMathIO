@@ -62,7 +62,7 @@ name = "worlds_1_1"
 required-features = ["test-support"]
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }
 
 [[test]]
 name = "char_slide"

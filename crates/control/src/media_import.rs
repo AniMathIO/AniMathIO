@@ -15,6 +15,9 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(windows)]
+mod windows;
+
 const MAX_SOURCE_METADATA_BYTES: usize = 4096;
 const SEQUENCE_MEDIA_TYPE: &str = "video/x-animathio-sequence";
 
@@ -350,9 +353,7 @@ struct SequenceDir {
     path: PathBuf,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
-    /// The held directory (volume serial + file index identity). Opened without
-    /// delete sharing, so neither it nor an ancestor can be renamed or replaced
-    /// while the import runs.
+    /// The held directory, opened without write or delete sharing.
     #[cfg(windows)]
     dir_id: same_file::Handle,
 }
@@ -387,27 +388,7 @@ impl SequenceDir {
             fd
         };
         #[cfg(windows)]
-        let dir_handle = {
-            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-            const FILE_SHARE_READ: u32 = 0x0000_0001;
-            let handle = std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&canonical)
-                .map_err(|e| ControlError::InvalidPath(format!("{}: {e}", directory.display())))?;
-            let meta = handle.metadata()?;
-            if !meta.is_dir() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                return Err(ControlError::InvalidPath(format!(
-                    "not a regular directory: {}",
-                    directory.display()
-                )));
-            }
-            same_file::Handle::from_file(handle)?
-        };
+        let (canonical, dir_id) = windows::open_directory(&canonical)?;
         #[cfg(not(any(unix, windows)))]
         return Err(ControlError::InvalidPath(
             "confined sequence open is unsupported on this platform".into(),
@@ -418,7 +399,7 @@ impl SequenceDir {
             #[cfg(unix)]
             fd,
             #[cfg(windows)]
-            dir_id: dir_handle,
+            dir_id,
         })
     }
 
@@ -448,46 +429,7 @@ impl SequenceDir {
         }
         #[cfg(windows)]
         {
-            use std::io::ErrorKind;
-            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-            const FILE_SHARE_READ: u32 = 0x0000_0001;
-            let candidate = self.path.join(filename);
-            let file = match std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&candidate)
-            {
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(ControlError::Io(e)),
-                Ok(file) => file,
-            };
-            let meta = file.metadata()?;
-            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                return Err(ControlError::InvalidPath(format!(
-                    "sequence frame symlink refuses to open (may resolve outside chosen directory {}): {filename}",
-                    self.path.display()
-                )));
-            }
-            if !meta.is_file() {
-                return Err(ControlError::InvalidPath(format!(
-                    "not a regular file: {filename}"
-                )));
-            }
-            // Windows has no safe directory-relative open, so bind the opened frame to
-            // the held directory: after the open, the path must still resolve to that
-            // exact directory (same volume serial and file index). The held handle's
-            // missing delete sharing stops the directory or an ancestor from being
-            // swapped between the open and this check.
-            if !same_file::Handle::from_path(&self.path).is_ok_and(|now| now == self.dir_id) {
-                return Err(ControlError::InvalidPath(format!(
-                    "sequence directory changed while importing (frame {filename} may be outside {})",
-                    self.path.display()
-                )));
-            }
-            Ok(Some(file))
+            windows::open_frame(&self.path, &self.dir_id, filename)
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -924,6 +866,76 @@ mod tests {
                 .unwrap_err();
             assert!(fifo_err.to_string().contains("regular file"), "{fifo_err}");
         }
+        assert!(handler.assets().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sequence_import_rejects_a_frame_directory_junction() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write_png(&dir.path().join("frame_0001.png"), [255, 0, 0, 255]);
+        let junction = dir.path().join("frame_0002.png");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(outside.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+
+        let mut handler = HeadlessHandler::new();
+        let result = handler.handle(Call::MediaAddSequence {
+            params: MediaAddSequenceParams {
+                directory: dir.path().to_path_buf(),
+                pattern: "frame_%04d.png".into(),
+                start_number: Some(1),
+                frame_rate: None,
+                source_script: None,
+                source_hash: None,
+            },
+        });
+        std::fs::remove_dir(junction).unwrap();
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, ControlError::InvalidPath(msg) if msg.contains("frame is a link") && msg.contains("frame_0002.png")),
+            "{err}"
+        );
+        assert_eq!(handler.project().tracks(), []);
+        assert!(handler.assets().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sequence_import_rejects_a_frame_file_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        write_png(&dir.path().join("frame_0001.png"), [255, 0, 0, 255]);
+        // A normal open of an in-directory target would pass the final-path check.
+        let target = dir.path().join("target.png");
+        write_png(&target, [0, 255, 0, 255]);
+        let link = dir.path().join("frame_0002.png");
+        if !super::windows::try_create_test_symlink(&target, &link) {
+            return;
+        }
+
+        let mut handler = HeadlessHandler::new();
+        let err = handler
+            .handle(Call::MediaAddSequence {
+                params: MediaAddSequenceParams {
+                    directory: dir.path().to_path_buf(),
+                    pattern: "frame_%04d.png".into(),
+                    start_number: Some(1),
+                    frame_rate: None,
+                    source_script: None,
+                    source_hash: None,
+                },
+            })
+            .unwrap_err();
+        assert!(
+            matches!(&err, ControlError::InvalidPath(msg) if msg.contains("frame is a link") && msg.contains("frame_0002.png")),
+            "{err}"
+        );
+        assert_eq!(handler.project().tracks(), []);
         assert!(handler.assets().is_empty());
     }
 

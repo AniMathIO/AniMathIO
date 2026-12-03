@@ -230,29 +230,28 @@ const VIDEO_BRANDS: &[&[u8; 4]] = &[
     b"qt  ", b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"iso7", b"iso8", b"iso9",
     b"mp41", b"mp42", b"mp71", b"avc1", b"av01", b"hvc1", b"hev1", b"M4V ", b"M4VH", b"M4VP",
     b"f4v ", b"3gp4", b"3gp5", b"3gp6", b"3gp7", b"3gg6", b"3g2a", b"dash", b"msdh", b"msix",
-    b"mmp4", b"MSNV", b"XAVC", b"crx ",
+    b"mmp4", b"MSNV", b"XAVC",
 ];
+
+fn ftyp_brands(bytes: &[u8]) -> Option<(&[u8; 4], &[[u8; 4]])> {
+    let (kind, size, header) = parse_atom_header(bytes)?;
+    if kind != b"ftyp" {
+        return None;
+    }
+    let (major, rest) = bytes[header..size].split_first_chunk::<4>()?;
+    // Major brand, minor version, then a list of 4-byte compatible brands.
+    Some((major, rest.get(4..)?.as_chunks::<4>().0))
+}
 
 /// `ftyp` must name a known video brand as its major brand or among its compatible
 /// brands, so an arbitrary file that happens to carry an `ftyp` header (HEIF images,
 /// AVIF and other brands with no video-family compatible brand) falls through to
 /// the audio probe instead of being routed to the video demuxer.
 fn known_video_brand(bytes: &[u8]) -> bool {
-    let Some((_, size, header)) = parse_atom_header(bytes) else {
-        return false;
-    };
-    let body = &bytes[header..size];
-    if body.len() < 8 {
-        return false;
-    }
-    let is_known = |brand: &[u8]| VIDEO_BRANDS.iter().any(|known| known.as_slice() == brand);
-    // Major brand, minor version, then a list of 4-byte compatible brands.
-    is_known(&body[..4])
-        || body[8..]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|brand| is_known(brand))
+    ftyp_brands(bytes).is_some_and(|(major, compatible)| {
+        VIDEO_BRANDS.contains(&major)
+            || compatible.iter().any(|brand| VIDEO_BRANDS.contains(&brand))
+    })
 }
 
 /// Whether `bytes` should be routed to the MP4/MOV demuxer: ISOBMFF framing and,
@@ -321,6 +320,7 @@ fn indexed_container(bytes: &[u8]) -> bool {
 /// shares `bytes`, so the caller's encoded copy is the only one.
 fn bounded_audio(bytes: Arc<[u8]>) -> Result<animathio_audio::SymphoniaSource> {
     crate::limits::input(&bytes)?;
+    let major_brand = ftyp_brands(&bytes).map(|(major, _)| *major);
     let source = animathio_audio::SymphoniaSource::from_bytes_with_limits(
         bytes,
         animathio_audio::DecodeLimits {
@@ -328,7 +328,17 @@ fn bounded_audio(bytes: Arc<[u8]>) -> Result<animathio_audio::SymphoniaSource> {
             max_samples: animathio_audio::MAX_INTERLEAVED_SAMPLES,
         },
     )
-    .map_err(|e| MediaError::Decode(e.to_string()))?;
+    .map_err(|e| {
+        major_brand.map_or_else(
+            || MediaError::Decode(e.to_string()),
+            |brand| {
+                MediaError::Format(format!(
+                    "unsupported MP4/MOV video brand {:?}; audio probe failed: {e}",
+                    String::from_utf8_lossy(&brand)
+                ))
+            },
+        )
+    })?;
     let info = source.info();
     crate::limits::audio(info.rate, usize::from(info.channels), 0)?;
     Ok(source)
@@ -564,10 +574,23 @@ mod tests {
         assert!(isobmff_container(&mp4));
         assert!(isobmff_container(&atom(*b"ftyp", b"XXXX\0\0\0\0mp42")));
         assert!(!isobmff_container(&atom(*b"ftyp", b"heic\0\0\0\0mif1heic")));
+        assert!(!isobmff_container(&atom(*b"ftyp", b"crx \0\0\0\0crx ")));
         assert!(!isobmff_container(&atom(*b"ftyp", b"isom")));
 
         // `free` header without structural `moov`/`ftyp` container falls through.
         let non_container = atom(*b"free", &[0_u8; 16]);
         assert!(!isobmff_container(&non_container));
+    }
+
+    #[test]
+    fn probe_reports_the_unlisted_mp4_major_brand() {
+        let bytes = atom(*b"ftyp", b"XXXX\0\0\0\0YYYY").into();
+        let err = FilmCraftBackend::new()
+            .probe_bytes("unlisted.mp4", bytes)
+            .unwrap_err();
+        assert!(
+            matches!(&err, MediaError::Format(msg) if msg.contains("MP4/MOV video brand \"XXXX\"")),
+            "{err}"
+        );
     }
 }
