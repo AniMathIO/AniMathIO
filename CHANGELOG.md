@@ -4,6 +4,29 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.4.0](https://github.com/AniMathIO/AniMathIO/compare/v2.3.1...v2.4.0) - 2026-12-03
+
+
+### Security
+
+- Confine Windows PNG sequence reads by handle ([#420](https://github.com/AniMathIO/AniMathIO/pull/420))
+
+### Added
+
+- *(plugins)* Raster-source plugin world (ABI 1.4.0) ([#414](https://github.com/AniMathIO/AniMathIO/pull/414))
+- *(media,control)* Alpha video, PNG sequence import, and source metadata ([#411](https://github.com/AniMathIO/AniMathIO/pull/411))
+- *(format,media,control)* Disk-backed PNG sequences and streamed saves (#413 parts 2–3) ([#418](https://github.com/AniMathIO/AniMathIO/pull/418))
+
+### Fixed
+
+- *(editor)* Bound plugin ink queries ([#419](https://github.com/AniMathIO/AniMathIO/pull/419))
+
+### Performance
+
+- *(render,editor)* Fix texture/image cache leaks, add leak-cycle tests, and speed up CPU rendering ([#409](https://github.com/AniMathIO/AniMathIO/pull/409))
+- Share encoded assets as Arc end to end (#413 part 1) ([#417](https://github.com/AniMathIO/AniMathIO/pull/417))
+
+
 ## [2.3.1](https://github.com/AniMathIO/AniMathIO/compare/v2.3.0...v2.3.1) - 2026-11-23
 
 ### Added
