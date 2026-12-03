@@ -397,7 +397,16 @@ impl CpuBackend {
                 self.placeholder(ctx, size, &format!("PLUGIN\n{plugin_id}"))?;
             }
             ClipKind::Raster(raster) => {
-                draw_owned_image(ctx, crate::raster_frame(raster), clip, fit)?;
+                let (width, height) = check_size(raster.size())?;
+                // The CPU sampler needs owned premultiplied pixels. Copy directly
+                // into that buffer from the plugin's shared straight-alpha pixels.
+                let pixmap = Pixmap::from_parts(
+                    raster.pixels().to_vec(),
+                    width,
+                    height,
+                    PixelMetadata::new(ImageAlphaType::Alpha, true),
+                );
+                draw_pixmap(ctx, raster.size(), Arc::new(pixmap), clip, fit);
             }
             ClipKind::Vector(scene) => {
                 self.vector_scene(ctx, size, scene)?;

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use animathio_core::{ClipKind, Scene as CoreScene, VectorScene};
+use animathio_core::{ClipKind, Scene as CoreScene, SceneClip, VectorScene};
 use animathio_plugin_api::{InspectorSchema, PluginKind, PluginManifestToml, PluginPackage};
 use animathio_typeset::{MathMode, TypesetEngine, TypesetResult, TypesetVerb};
 use lru::LruCache;
@@ -188,6 +188,16 @@ const MAX_LOG_ENTRIES: usize = 1_000;
 pub(crate) const MAX_EFFECTS_PER_PLUGIN: usize = 64;
 /// How often the epoch ticker advances the engine epoch.
 const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
+
+/// The viewer only needs a small thumbnail for ink queries.
+const UI_QUERY_FUEL: u64 = 20_000_000;
+const UI_QUERY_DEADLINE_TICKS: u64 = 5;
+
+/// Clamp a fresh store's execution budget for an editor ink query.
+fn limit_ui_query(store: &mut Store<HostState>, fuel: u64, ticks: u64) {
+    let _ = store.set_fuel(fuel.min(UI_QUERY_FUEL));
+    store.set_epoch_deadline(ticks.min(UI_QUERY_DEADLINE_TICKS));
+}
 
 /// Resource limits applied to sandboxed plugin execution.
 #[derive(Clone, Copy, Debug)]
@@ -819,8 +829,8 @@ pub struct PluginHost {
     importers: BTreeMap<String, importers::ImporterPlugin>,
     /// Raster-source plugins (API 1.4) by plugin id.
     rasters: BTreeMap<String, raster::RasterPlugin>,
-    /// Held only so its `Drop` stops and joins the epoch ticker thread.
-    _epoch_ticker: Arc<EpochTicker>,
+    /// Keeps the epoch ticker alive for this host and any prepared ink queries.
+    epoch_ticker: Arc<EpochTicker>,
     /// One message per plugin package that was found but could not be loaded.
     load_failures: Vec<String>,
     /// Ids of loaded plugins that came from the community folder (the only ones
@@ -932,7 +942,7 @@ impl PluginHost {
             ),
             cache_hits: AtomicUsize::new(0),
             cache_misses: AtomicUsize::new(0),
-            _epoch_ticker: epoch_ticker,
+            epoch_ticker,
             load_failures: Vec::new(),
             community_ids: BTreeSet::new(),
             generation: 0,
@@ -1394,6 +1404,7 @@ impl PluginHost {
             &wit_params,
             time_ticks,
             canvas_size,
+            false,
         )?;
         self.raster_cache.put(cache_key, frame.clone());
         Ok(frame)
@@ -1436,35 +1447,75 @@ impl PluginHost {
 
         // 2. Prepare WIT parameters (typed against the plugin's declared schema)
         let wit_params = build_wit_params(&plugin.wit_manifest, params, opaque_params);
-        let size = wit_types::Size {
-            width: canvas_size.0,
-            height: canvas_size.1,
-        };
-
-        // 3. Sandboxed execution with fuel and epoch limit
-        let mut store = self.create_store(CapabilityGrants::default())?;
+        let store = self.create_store(CapabilityGrants::default())?;
         let pre = compat::Pre::new(
             self.linker.instantiate_pre(&plugin.component)?,
             plugin.manifest.api_version.starts_with("0."),
         );
-        let instance = pre
-            .instantiate(&mut store)
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
-
-        let wit_scene = instance
-            .render(&mut store, &wit_params, time_ticks, size)
-            .map_err(|e| HostError::Trapped(e.to_string()))?
-            .map_err(|e| HostError::InvalidOutput(format!("{}: {}", e.code, e.message)))?;
-
-        let core_scene = wit_scene_to_core(wit_scene);
-        core_scene
-            .validate()
-            .map_err(|e| HostError::InvalidOutput(e.to_string()))?;
-
-        // 4. Cache output
+        let core_scene = render_vector_source(&pre, store, &wit_params, time_ticks, canvas_size)?;
         self.output_cache.put(cache_key, core_scene.clone());
-
         Ok(core_scene)
+    }
+
+    /// Prepare a single viewer ink query against the currently loaded component.
+    ///
+    /// Run the returned job off the UI thread: the shorter fuel and epoch budget bounds
+    /// guest execution, while a native host import can still take time to return. Queries
+    /// use fresh stores and leave the normal render caches and sandbox budgets alone.
+    pub fn prepare_ui_clip_query(
+        &self,
+        mut clip: SceneClip,
+        size: (u32, u32),
+    ) -> Result<impl FnOnce() -> Result<SceneClip, HostError> + Send + use<>, HostError> {
+        let ClipKind::Plugin { plugin_id, .. } = &clip.kind else {
+            return Err(HostError::InvalidOutput("expected a plugin clip".into()));
+        };
+        let plugin = self
+            .plugins
+            .get(plugin_id)
+            .ok_or_else(|| HostError::NotFound(plugin_id.clone()))?;
+        let raster = self.rasters.get(plugin_id).cloned();
+        let component = plugin.component.clone();
+        let legacy = plugin.manifest.api_version.starts_with("0.");
+        let manifest = plugin.wit_manifest.clone();
+        let engine = self.engine.clone();
+        let linker = Arc::clone(&self.linker);
+        let typeset = Arc::clone(&self.typeset);
+        let font_data = self.font_data.clone();
+        let limits = self.limits;
+        let ticker = Arc::clone(&self.epoch_ticker);
+        Ok(move || {
+            // Keep the ticker running even if the editor closes during the call.
+            let _ticker = ticker;
+            let ClipKind::Plugin { params, .. } = &clip.kind else {
+                unreachable!("only plugin clips can prepare an ink query");
+            };
+            let params = build_wit_params(&manifest, &clip.params, params);
+            let time = clip.source_time.0;
+            clip.kind = if let Some(raster) = raster {
+                ClipKind::Raster(
+                    raster.render(&engine, &typeset, limits, &params, time, size, true)?,
+                )
+            } else {
+                let pre = compat::Pre::new(linker.instantiate_pre(&component)?, legacy);
+                let mut store = build_store(
+                    &engine,
+                    WasiCtxBuilder::new().build(),
+                    font_data,
+                    typeset,
+                    sandbox_store_limits(&limits),
+                    (limits.fuel_per_call, limits.epoch_deadline_ticks),
+                    limits,
+                );
+                limit_ui_query(
+                    &mut store,
+                    limits.fuel_per_call,
+                    limits.epoch_deadline_ticks,
+                );
+                ClipKind::Vector(render_vector_source(&pre, store, &params, time, size)?)
+            };
+            Ok(clip)
+        })
     }
 
     /// Resolve an evaluated scene by running all plugin clips and replacing them with vector
@@ -1522,6 +1573,32 @@ impl PluginHost {
 
         resolved_scene
     }
+}
+
+fn render_vector_source(
+    pre: &compat::Pre,
+    mut store: Store<HostState>,
+    params: &[wit_types::ParamEntry],
+    time_ticks: i64,
+    (width, height): (u32, u32),
+) -> Result<VectorScene, HostError> {
+    let instance = pre
+        .instantiate(&mut store)
+        .map_err(|e| HostError::Trapped(e.to_string()))?;
+    let wit_scene = instance
+        .render(
+            &mut store,
+            params,
+            time_ticks,
+            wit_types::Size { width, height },
+        )
+        .map_err(|e| HostError::Trapped(e.to_string()))?
+        .map_err(|e| HostError::InvalidOutput(format!("{}: {}", e.code, e.message)))?;
+    let scene = wit_scene_to_core(wit_scene);
+    scene
+        .validate()
+        .map_err(|e| HostError::InvalidOutput(e.to_string()))?;
+    Ok(scene)
 }
 
 fn compute_cache_key(

@@ -117,7 +117,12 @@ Shared drawing/resource helpers live in
 number scrubbing and the viewer's transform gizmo all preview through it, so one
 gesture is one history entry). The gizmo maths in `viewer` shares the renderer's
 canvas mapping and builds its edit with `inspector::transform_edit_commands`, which
-merges plain properties into one `SetTransform` and keyframes animated ones. `editing.rs` holds pure
+merges plain properties into one `SetTransform` and keyframes animated ones. The viewer
+runs plugin ink queries for gizmos and picking on a worker with reduced fuel and epoch
+limits. Each viewer action waits up to 50 ms for them in total. A trap or timeout falls
+back to the full clip rectangle, cached by clip and evaluated parameters across frames
+and shared by both queries. Changes to parameters, canvas size or the loaded plugin set
+allow a new query. Preview and export keep their render budgets. `editing.rs` holds pure
 shuttle, in/out, blade and ripple command planning. In/out points and tool mode stay
 in view state. Ripple trim uses one `Command::Batch` on the source track;
 Shift+Delete uses `RippleDelete`. The ruler and export range share half-open bounds.

@@ -18,7 +18,7 @@ use wasmtime_wasi::WasiCtxBuilder;
 
 use crate::compat::{Bindings, Pre};
 use crate::raster_world::exports::animathio::plugin::raster_source as wit;
-use crate::{HostError, HostState, SandboxLimits, build_store, wit_types};
+use crate::{HostError, HostState, SandboxLimits, build_store, limit_ui_query, wit_types};
 
 /// Fixed memory budget of a raster call before the per-pixel allowance.
 const RASTER_BASE_MEMORY: usize = 64 * 1024 * 1024;
@@ -27,10 +27,11 @@ const RASTER_BASE_MEMORY: usize = 64 * 1024 * 1024;
 const RASTER_MEMORY_PER_PIXEL: usize = 48;
 /// Most frames retained by the raster cache.
 pub(crate) const RASTER_CACHE_ENTRIES: usize = 64;
-/// Bytes of RGBA8 pixels retained by the raster cache (256 MiB, eight 4K frames).
-pub(crate) const RASTER_CACHE_BYTES: usize = 256 * 1024 * 1024;
+/// Bytes of RGBA8 pixels retained per host (64 MiB, two UHD 4K frames).
+pub(crate) const RASTER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 /// A loaded raster-source plugin: its pre-resolved imports.
+#[derive(Clone)]
 pub(crate) struct RasterPlugin {
     pre: Pre,
 }
@@ -70,6 +71,7 @@ impl RasterPlugin {
         params: &[wit_types::ParamEntry],
         time_ticks: i64,
         size: (u32, u32),
+        ui_query: bool,
     ) -> Result<RasterFrame, HostError> {
         let pixels = u64::from(size.0) * u64::from(size.1);
         if pixels == 0 {
@@ -85,7 +87,7 @@ impl RasterPlugin {
         }
         // Bounded by max_raster_pixels, which fits in usize.
         let pixel_count = pixels as usize;
-        let mut store = raster_store(engine, typeset, limits, pixel_count);
+        let mut store = raster_store(engine, typeset, limits, pixel_count, ui_query);
         let instance = self
             .pre
             .instantiate(&mut store)
@@ -149,6 +151,7 @@ fn raster_store(
     typeset: &Arc<TypesetEngine>,
     limits: SandboxLimits,
     pixels: usize,
+    ui_query: bool,
 ) -> Store<HostState> {
     let memory = RASTER_MEMORY_PER_PIXEL
         .saturating_mul(pixels)
@@ -165,7 +168,7 @@ fn raster_store(
     let fuel = limits
         .fuel_per_call
         .saturating_add(limits.raster_fuel_per_pixel.saturating_mul(pixels as u64));
-    build_store(
+    let mut store = build_store(
         engine,
         WasiCtxBuilder::new().build(),
         Vec::new(),
@@ -173,7 +176,11 @@ fn raster_store(
         limiter,
         (fuel, limits.raster_epoch_deadline_ticks),
         limits,
-    )
+    );
+    if ui_query {
+        limit_ui_query(&mut store, fuel, limits.raster_epoch_deadline_ticks);
+    }
+    store
 }
 
 /// LRU of rendered frames, bounded by entry count and by retained pixel bytes.

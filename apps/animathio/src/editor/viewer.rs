@@ -2,13 +2,21 @@
 
 use super::*;
 use crate::style::{self, color, hex, tint, tokens::TextRole as _};
-use animathio_core::AssetMap;
+use animathio_core::{AssetMap, SceneClip};
+use animathio_render::Frame;
+use std::hash::{Hash as _, Hasher as _};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::time::{Duration, Instant};
+
+/// Total time a viewer action may wait for plugin ink, even with multiple overlapping clips.
+const INK_QUERY_TIMEOUT: Duration = Duration::from_millis(50);
 
 pub(super) struct ViewerState {
     bounds: Bounds<Pixels>,
     source_sizes: BTreeMap<AssetId, Option<(u32, u32)>>,
     /// Ink bounds of the selected generated clip, keyed by what determines them.
     content: Option<ContentCache>,
+    ink_queries: InkQueries,
     pub grid: bool,
     pub checker: bool,
     drag: Option<GizmoDrag>,
@@ -22,6 +30,7 @@ impl ViewerState {
     pub(super) fn clear_caches(&mut self) {
         self.source_sizes.clear();
         self.content = None;
+        self.ink_queries.failed.clear();
     }
 
     /// Offset of the clip's ink from its own centre, in unit-box fractions (zero without bounds).
@@ -40,6 +49,7 @@ impl Default for ViewerState {
             bounds: Bounds::default(),
             source_sizes: BTreeMap::new(),
             content: None,
+            ink_queries: InkQueries::default(),
             grid: false,
             checker: false,
             drag: None,
@@ -47,6 +57,107 @@ impl Default for ViewerState {
             timecode_editing: false,
             focus_timecode: false,
         }
+    }
+}
+
+#[derive(Default)]
+struct InkQueries {
+    /// A failed query stays failed across frames, clicks and selection changes. Store only
+    /// the latest parameter hash for each clip.
+    failed: BTreeMap<ClipId, u64>,
+    /// A native host call may outlive our wait. Allow at most one outstanding job and
+    /// never queue more work behind it.
+    pending: Option<Receiver<Option<Frame>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InkQueryError {
+    Fallback,
+    /// Another query used up this action's budget. Try again on the next action.
+    Retry,
+}
+
+fn ink_query_key(clip: &SceneClip, canvas: (u32, u32), host: Option<&PluginHost>) -> u64 {
+    hash_query_inputs(&(
+        &clip.kind,
+        &clip.params,
+        canvas,
+        host.map_or(0, PluginHost::generation),
+    ))
+}
+
+fn hash_query_inputs(inputs: &impl serde::Serialize) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(inputs)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+impl InkQueries {
+    fn render(
+        &mut self,
+        host: Option<&PluginHost>,
+        clip: SceneClip,
+        canvas: (u32, u32),
+        deadline: Instant,
+    ) -> Result<Frame, InkQueryError> {
+        let scale = 480. / canvas.0.max(canvas.1).max(1) as f32;
+        let size = (
+            ((canvas.0 as f32 * scale).round() as u32).max(1),
+            ((canvas.1 as f32 * scale).round() as u32).max(1),
+        );
+        let render = move |clip| {
+            let scene = Scene {
+                canvas,
+                background: [0; 4],
+                clips: vec![clip],
+            };
+            animathio_render::render(&scene, &mut animathio_render::RenderCtx::default(), size).ok()
+        };
+        if !matches!(clip.kind, ClipKind::Plugin { .. }) {
+            return render(clip).ok_or(InkQueryError::Fallback);
+        }
+
+        let id = clip.id;
+        let key = ink_query_key(&clip, canvas, host);
+        if self.failed.get(&id) == Some(&key) {
+            return Err(InkQueryError::Fallback);
+        }
+        self.failed.remove(&id);
+
+        if Instant::now() >= deadline
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|job| matches!(job.try_recv(), Err(TryRecvError::Empty)))
+        {
+            return Err(InkQueryError::Retry);
+        }
+        self.pending = None;
+
+        if let Some(job) = host.and_then(|host| host.prepare_ui_clip_query(clip, size).ok()) {
+            let (send, receive) = mpsc::channel();
+            let _worker = std::thread::Builder::new()
+                .name("viewer-ink".into())
+                .spawn(move || {
+                    let result = if Instant::now() < deadline {
+                        job().ok().and_then(render)
+                    } else {
+                        None
+                    };
+                    let _ = send.send(result);
+                })
+                .map_err(|_| InkQueryError::Retry)?;
+            match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Some(frame)) => return Ok(frame),
+                Err(RecvTimeoutError::Timeout) => self.pending = Some(receive),
+                Ok(None) | Err(RecvTimeoutError::Disconnected) => {}
+            }
+        }
+
+        self.failed.insert(id, key);
+        Err(InkQueryError::Fallback)
     }
 }
 
@@ -207,35 +318,20 @@ fn content_transform(t: Transform, canvas: (u32, u32), rect: ContentRect) -> Tra
     }
 }
 
-/// Render `clip` alone, centred and unrotated at preview-thumbnail size, and return the box its
-/// non-transparent pixels span. `None` when the clip draws nothing or cannot be rendered.
+/// Render `clip` centred and unrotated, and return the box its non-transparent pixels span.
 fn content_rect_of(
-    host: &mut Option<PluginHost>,
-    clip: &animathio_core::SceneClip,
+    queries: &mut InkQueries,
+    host: Option<&PluginHost>,
+    clip: &SceneClip,
     project_size: (u32, u32),
-) -> Option<ContentRect> {
-    const LONG_EDGE: f32 = 480.;
-    let (width, height) = project_size;
-    let scale = LONG_EDGE / width.max(height).max(1) as f32;
-    let size = (
-        ((width as f32 * scale).round() as u32).max(1),
-        ((height as f32 * scale).round() as u32).max(1),
-    );
+    deadline: Instant,
+) -> Result<Option<ContentRect>, InkQueryError> {
     let mut single = clip.clone();
     single.effects.clear();
     single.transition = None;
     single.transform = Transform::default();
-    let mut scene = Scene {
-        canvas: project_size,
-        background: [0; 4],
-        clips: vec![single],
-    };
-    if let Some(host) = host {
-        scene = host.resolve(&scene, size);
-    }
-    let frame =
-        animathio_render::render(&scene, &mut animathio_render::RenderCtx::default(), size).ok()?;
-    let (w, h) = (size.0 as usize, size.1 as usize);
+    let frame = queries.render(host, single, project_size, deadline)?;
+    let (w, h) = (frame.size.0 as usize, frame.size.1 as usize);
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
     for y in 0..h {
         for x in 0..w {
@@ -248,7 +344,7 @@ fn content_rect_of(
         }
     }
     if x0 >= x1 || y0 >= y1 {
-        return None;
+        return Ok(None);
     }
     // One pixel of breathing room so the box never cuts through the outline of a stroke.
     let (fx0, fx1) = (
@@ -259,10 +355,10 @@ fn content_rect_of(
         ((y0 as f64 - 1.) / h as f64).max(0.),
         ((y1 as f64 + 1.) / h as f64).min(1.),
     );
-    Some(ContentRect {
+    Ok(Some(ContentRect {
         offset: [f64::midpoint(fx0, fx1) - 0.5, f64::midpoint(fy0, fy1) - 0.5],
         size: [fx1 - fx0, fy1 - fy0],
-    })
+    }))
 }
 
 /// Visible clips under `pointer`, topmost first. Media clips hit anywhere inside
@@ -296,37 +392,23 @@ fn clips_under_pointer(
 /// within a few pixels of `pointer`. Rendering problems count as a hit so a clip
 /// is never unselectable.
 fn scene_clip_has_ink(
-    host: &mut Option<PluginHost>,
-    clip: &animathio_core::SceneClip,
+    queries: &mut InkQueries,
+    host: Option<&PluginHost>,
+    clip: &SceneClip,
     project_size: (u32, u32),
     canvas: Bounds<Pixels>,
     pointer: Point<Pixels>,
+    deadline: Instant,
 ) -> bool {
-    const LONG_EDGE: f32 = 480.;
     const RADIUS: i64 = 4;
-    let (width, height) = project_size;
-    let scale = LONG_EDGE / width.max(height).max(1) as f32;
-    let size = (
-        ((width as f32 * scale).round() as u32).max(1),
-        ((height as f32 * scale).round() as u32).max(1),
-    );
     let mut single = clip.clone();
     // Effects and opacity must not hide the clip's own shape.
     single.effects.clear();
     single.transform.opacity = 1.;
-    let mut scene = Scene {
-        canvas: project_size,
-        background: [0; 4],
-        clips: vec![single],
+    let Ok(frame) = queries.render(host, single, project_size, deadline) else {
+        return contains_clip(fitted_transform(clip, project_size, None), canvas, pointer);
     };
-    if let Some(host) = host {
-        scene = host.resolve(&scene, size);
-    }
-    let Ok(frame) =
-        animathio_render::render(&scene, &mut animathio_render::RenderCtx::default(), size)
-    else {
-        return true;
-    };
+    let size = frame.size;
     let fx = f32::from(pointer.x - canvas.origin.x) / f32::from(canvas.size.width).max(1.);
     let fy = f32::from(pointer.y - canvas.origin.y) / f32::from(canvas.size.height).max(1.);
     let (cx, cy) = ((fx * size.0 as f32) as i64, (fy * size.1 as f32) as i64);
@@ -481,6 +563,13 @@ const EMPTY_CANVAS_HINT: &str = "Import media or add an element from the Library
 
 impl Editor {
     pub(super) fn selected_visual(&mut self) -> Option<(ClipId, Transform, Transform)> {
+        self.selected_visual_until(Instant::now() + INK_QUERY_TIMEOUT)
+    }
+
+    fn selected_visual_until(
+        &mut self,
+        deadline: Instant,
+    ) -> Option<(ClipId, Transform, Transform)> {
         let id = self.selected?;
         let clip = evaluate(&self.project, self.position)
             .clips
@@ -494,7 +583,7 @@ impl Editor {
         let canvas = project_size(&self.project);
         let mut fitted = fitted_transform(&clip, canvas, source);
         if matches!(clip.kind, ClipKind::Plugin { .. } | ClipKind::Vector(_))
-            && let Some(rect) = self.content_rect(&clip, canvas)
+            && let Some(rect) = self.content_rect(&clip, canvas, deadline)
         {
             fitted = content_transform(clip.transform, canvas, rect);
         }
@@ -517,12 +606,18 @@ impl Editor {
     /// paused playhead misses without a frame step) or a plugin reload misses.
     fn content_rect(
         &mut self,
-        clip: &animathio_core::SceneClip,
+        clip: &SceneClip,
         canvas: (u32, u32),
+        deadline: Instant,
     ) -> Option<ContentRect> {
-        use std::hash::{Hash as _, Hasher as _};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        let generation = self.plugin_host.as_ref().map_or(0, PluginHost::generation);
+        let host = self.plugin_host.as_ref();
+        let query_key = ink_query_key(clip, canvas, host);
+        let queries = &mut self.viewer_state.ink_queries;
+        if queries.failed.get(&clip.id) == Some(&query_key) {
+            self.viewer_state.content = None;
+            return None;
+        }
+        queries.failed.remove(&clip.id);
         let output_frame = self
             .project
             .frame_rate()
@@ -531,24 +626,23 @@ impl Editor {
         let retime = self
             .find_clip(clip.id)
             .map(|c| (c.range, c.time_map.clone(), c.source_offset));
-        serde_json::to_string(&(
-            &clip.kind,
-            &clip.params,
-            output_frame,
-            retime,
-            canvas,
-            generation,
-        ))
-        .unwrap_or_default()
-        .hash(&mut hasher);
-        let key = hasher.finish();
+        let key = hash_query_inputs(&(query_key, output_frame, retime));
         if let Some(cache) = &self.viewer_state.content
             && cache.id == clip.id
             && (cache.key == key || self.playing)
         {
             return cache.rect;
         }
-        let rect = content_rect_of(&mut self.plugin_host, clip, canvas);
+        let Ok(rect) = content_rect_of(
+            &mut self.viewer_state.ink_queries,
+            host,
+            clip,
+            canvas,
+            deadline,
+        ) else {
+            self.viewer_state.content = None;
+            return None;
+        };
         self.viewer_state.content = Some(ContentCache {
             id: clip.id,
             key,
@@ -613,7 +707,8 @@ impl Editor {
                     }
                     let bounds = this.viewer_state.bounds;
                     let size = project_size(&this.project);
-                    let host = &mut this.plugin_host;
+                    let host = this.plugin_host.as_ref();
+                    let deadline = Instant::now() + INK_QUERY_TIMEOUT;
                     let hits = clips_under_pointer(
                         &this.project,
                         this.position,
@@ -635,15 +730,24 @@ impl Editor {
                                 clip.kind,
                                 ClipKind::Plugin { .. } | ClipKind::Vector(_)
                             ) {
-                                scene_clip_has_ink(host, clip, size, bounds, event.position)
+                                scene_clip_has_ink(
+                                    &mut this.viewer_state.ink_queries,
+                                    host,
+                                    clip,
+                                    size,
+                                    bounds,
+                                    event.position,
+                                    deadline,
+                                )
                             } else {
                                 true
                             }
                         },
                     );
-                    let selected_handle = this.selected_visual().and_then(|(_, _, t)| {
-                        hit_handle(t, this.viewer_state.bounds, event.position)
-                    });
+                    let selected_handle =
+                        this.selected_visual_until(deadline).and_then(|(_, _, t)| {
+                            hit_handle(t, this.viewer_state.bounds, event.position)
+                        });
                     if event.modifiers.alt
                         || !matches!(selected_handle, Some(Handle::Scale(..) | Handle::Rotate))
                     {
@@ -651,7 +755,7 @@ impl Editor {
                         this.set_selection(picked.into_iter().collect(), picked, cx);
                         cx.notify();
                     }
-                    let Some((id, transform, fitted)) = this.selected_visual() else {
+                    let Some((id, transform, fitted)) = this.selected_visual_until(deadline) else {
                         return;
                     };
                     if event.click_count >= 2 && this.edit_math(id, window, cx) {
@@ -1037,6 +1141,194 @@ fn paint_gizmo(t: Transform, canvas: Bounds<Pixels>, dragging: bool, window: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use animathio_plugin_api::{PluginManifestToml, PluginPackage};
+    use animathio_plugin_host::SandboxLimits;
+
+    fn generated_clip(plugin_id: String) -> SceneClip {
+        SceneClip {
+            id: ClipId(1),
+            track: TrackId(1),
+            kind: ClipKind::Plugin {
+                plugin_id,
+                params: serde_json::json!({ "radius": 40 }),
+            },
+            fit: Fit::Contain,
+            source_time: Time(0),
+            source_taps: Vec::new(),
+            transform: Transform::default(),
+            params: BTreeMap::new(),
+            effects: Vec::new(),
+            transition: None,
+        }
+    }
+
+    fn trap_package() -> PluginPackage {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let target = root.join("target/plugin-tests");
+        let cargo = env!("CARGO");
+        let mut build = if cfg!(target_os = "linux") {
+            let mut command = std::process::Command::new("nice");
+            command.args(["-n", "19", "ionice", "-c3", cargo]);
+            command
+        } else {
+            std::process::Command::new(cargo)
+        };
+        let status = build
+            .args([
+                "build",
+                "--locked",
+                "--release",
+                "--target",
+                "wasm32-wasip2",
+                "--manifest-path",
+            ])
+            .arg(root.join("plugins/trap/Cargo.toml"))
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_BUILD_JOBS", "3")
+            .env("CARGO_PROFILE_DEV_DEBUG", "0")
+            .status()
+            .expect("build the looping WASM fixture");
+        assert!(status.success(), "install the wasm32-wasip2 target");
+        let manifest =
+            PluginManifestToml::parse(include_str!("../../../../plugins/trap/plugin.toml"))
+                .unwrap();
+        let wasm = std::fs::read(target.join("wasm32-wasip2/release/trap.wasm")).unwrap();
+        PluginPackage::new(manifest, wasm).unwrap()
+    }
+
+    #[core::prelude::v1::test]
+    fn looping_plugin_falls_back_quickly_for_gizmos_and_picking() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut host = PluginHost::with_limits(
+            cache.path(),
+            SandboxLimits {
+                // A normal render of this plugin would keep running for seconds.
+                fuel_per_call: u64::MAX / 2,
+                epoch_deadline_ticks: 1000,
+                ..SandboxLimits::default()
+            },
+        )
+        .unwrap();
+        let mut clip = generated_clip(host.load_plugin_package(trap_package()).unwrap());
+        clip.transform.scale_x = 0.5;
+        let size = (480, 480);
+        let stage = Bounds::new(Point::default(), gpui::size(px(480.), px(480.)));
+        let inside = point(px(150.), px(100.));
+        let outside = point(px(100.), px(100.));
+
+        let mut gizmo = InkQueries::default();
+        let start = Instant::now();
+        assert_eq!(
+            content_rect_of(
+                &mut gizmo,
+                Some(&host),
+                &clip,
+                size,
+                start + INK_QUERY_TIMEOUT
+            ),
+            Err(InkQueryError::Fallback)
+        );
+        assert!(start.elapsed() < Duration::from_millis(500));
+
+        let mut picking = InkQueries::default();
+        let start = Instant::now();
+        assert!(scene_clip_has_ink(
+            &mut picking,
+            Some(&host),
+            &clip,
+            size,
+            stage,
+            inside,
+            start + INK_QUERY_TIMEOUT,
+        ));
+        assert!(start.elapsed() < Duration::from_millis(500));
+
+        let key = ink_query_key(&clip, size, Some(&host));
+        assert_eq!(gizmo.failed.get(&clip.id), Some(&key));
+        assert_eq!(picking.failed.get(&clip.id), Some(&key));
+        clip.source_time = Time(TICKS_PER_SECOND);
+        // Picking cached the fallback for the gizmo too, including after a frame
+        // change. An exhausted deadline would otherwise yield Retry.
+        assert_eq!(
+            content_rect_of(&mut picking, Some(&host), &clip, size, Instant::now()),
+            Err(InkQueryError::Fallback)
+        );
+        assert!(!scene_clip_has_ink(
+            &mut picking,
+            Some(&host),
+            &clip,
+            size,
+            stage,
+            outside,
+            Instant::now(),
+        ));
+        clip.params
+            .insert("radius".into(), animathio_core::ParamValue::Number(50.));
+        assert_eq!(
+            content_rect_of(&mut picking, Some(&host), &clip, size, Instant::now()),
+            Err(InkQueryError::Retry)
+        );
+        assert!(!picking.failed.contains_key(&clip.id));
+    }
+
+    #[core::prelude::v1::test]
+    fn normal_plugin_keeps_exact_bounds_and_ink_picking() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut host = PluginHost::new(cache.path()).unwrap();
+        let package = PluginPackage::from_bytes(include_bytes!(
+            "../../../../crates/plugin-host/tests/fixtures/hello-1.0.0.amplugin"
+        ))
+        .unwrap();
+        let clip = generated_clip(host.load_plugin_package(package).unwrap());
+        let size = (480, 480);
+        let stage = Bounds::new(Point::default(), gpui::size(px(480.), px(480.)));
+
+        let reference = host.resolve(
+            &Scene {
+                canvas: size,
+                clips: vec![clip.clone()],
+                background: [0; 4],
+            },
+            size,
+        );
+        let mut queries = InkQueries::default();
+        let expected = content_rect_of(
+            &mut queries,
+            None,
+            &reference.clips[0],
+            size,
+            Instant::now(),
+        )
+        .unwrap()
+        .unwrap();
+        // Leave headroom for scheduling on a loaded CI runner. The store still
+        // applies the short fuel and epoch budgets.
+        let deadline = || Instant::now() + Duration::from_millis(500);
+        let actual = content_rect_of(&mut queries, Some(&host), &clip, size, deadline())
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual, expected);
+        assert!(scene_clip_has_ink(
+            &mut queries,
+            Some(&host),
+            &clip,
+            size,
+            stage,
+            stage.center(),
+            deadline(),
+        ));
+        assert!(!scene_clip_has_ink(
+            &mut queries,
+            Some(&host),
+            &clip,
+            size,
+            stage,
+            point(px(40.), px(40.)),
+            deadline(),
+        ));
+        assert!(queries.failed.is_empty());
+    }
+
     #[core::prelude::v1::test]
     fn fitted_bounds_drive_gizmos_and_picking_without_hitting_letterbox_bars() {
         let canvas = Bounds::new(Point::default(), size(px(100.), px(100.)));

@@ -797,9 +797,11 @@ interface raster-source {
 
 - `pixels` is row-major, tightly packed, straight-alpha sRGB RGBA8, exactly
   `width * height * 4` bytes. The frame may be smaller than `size` (never more pixels) and is
-  placed with the clip's fit like an image; render at `size` for a pixel-exact result.
+  placed with the clip's fit like an image. Raster-source clips created through control
+  or MCP default to contain, which preserves the frame's aspect ratio. Render at `size`
+  to fill the default clip box.
 - The call must be a pure function of its arguments. The host caches frames by component
-  hash, parameters, time and size (64 frames, 256 MiB of pixels) and runs every miss in a
+  hash, parameters, time and size (up to 64 frames and 64 MiB of pixels per host) and runs every miss in a
   fresh store with the pixel-scaled budget under [Sandbox limits](#sandbox-limits).
 - `PluginHost::resolve` turns such a clip into a transient `ClipKind::Raster` frame that
   both renderers draw like an image clip, so CPU preview, GPU preview and export show the
