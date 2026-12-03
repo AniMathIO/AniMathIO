@@ -392,10 +392,10 @@ fn failed_folder_loads_and_short_imports_leave_the_cache_clean() {
 
     // A folder project whose second asset (by id order, so read after the sequence) is
     // missing: the load fails and the sequence entry it stored is removed again.
-    let missing = (0_u32..)
+    let missing = (0_u32..10_000)
         .map(|i| animathio_core::AssetId::of(&i.to_le_bytes()))
         .find(|other| *other > id)
-        .unwrap();
+        .expect("an id sorts after");
     let mut project = handler.project().clone();
     animathio_core::Command::AddAsset {
         id: missing,
