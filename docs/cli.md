@@ -65,6 +65,65 @@ exclusive. `--time` accepts exact decimal seconds (`1.25`) or integer ticks with
 `ticks` suffix (`705600000ticks`); 705,600,000 ticks = 1 second. Output size
 defaults to the project's canvas (640×360 when it is unset) unless overridden.
 
+### Memory model
+
+Encoded assets (images, video, audio) are held in memory once and shared: the project,
+preview, `render`/`render_frame` and an export all read the same allocation. A `.amio`
+archive allows up to 1 GiB per asset and 4 GiB in total.
+
+PNG image sequences (`MediaKind::Sequence`, the `AMSEQ001` container) are disk-backed
+instead. Loading a project (`.amio` or `project.json` with `assets/`) or importing a
+sequence streams the container into a content-addressed **asset cache**, verifying its
+BLAKE3 hash on the way, and frames are then read and decoded one at a time on demand. Such
+a sequence may be up to 64 GiB (and at most `10,000` frames of `64 MiB` each), does not
+count toward the 4 GiB in-memory total, and costs memory only for its frame index and the
+decoded frame caches, so exporting it needs about the same memory as a short one. Every
+frame read is bounds-checked and decoded with the same PNG limits as at import. Because
+the cache holds its own verified copy, the source archive can be saved over, moved or
+deleted while the project is open; a cache file that is truncated underneath makes the
+affected frames fail to decode instead of returning wrong pixels.
+
+Cache entries are trusted only while they still match their hash. Loading a project
+re-hashes an existing entry before reusing it and replaces it from the project when it no
+longer matches, so a cache file changed or cut short on disk is repaired by reopening the
+project. Saving re-hashes every disk-backed asset as it is copied out of the cache; if one
+changed, the save fails, the previous file is kept, and the message says to reopen the
+project.
+
+The cache lives in `$ANIMATHIO_ASSET_CACHE` when set, else in the per-user cache directory
+(`~/.cache/animathio/assets` on Linux, `~/Library/Caches/animathio/assets` on macOS,
+`%LOCALAPPDATA%\animathio\assets` on Windows). Point `$ANIMATHIO_ASSET_CACHE` only at a
+directory of your own, never at one shared with other users: entries are verified, but
+another user could fill or delete them. A symlink, FIFO or file in place of the directory
+or of an entry is refused, never followed or opened: entries are opened without following
+links (and without blocking on a FIFO) and the opened handle is checked to be a regular file.
+Without a per-user cache directory, or when the directory cannot be created or written to,
+sequences fall back to memory with a 1 GiB limit, and
+the error for a larger sequence says that the asset cache is unavailable (the editor also
+shows why in a notice).
+
+Disk use: the cache holds one copy of each sequence besides the project that contains it,
+so an open `.amio` with a 10 GiB sequence uses about 20 GiB. Importing a sequence briefly
+takes twice its size in the cache directory, because the frames are staged before the
+container is packed. Before writing a new or repaired entry, a load or import checks the
+free space and refuses with a message when less than 1 GiB (or 5% of the file system) would
+remain; reusing a verified entry needs no free space. Writes in flight in the same process
+reserve their size, so concurrent loads and imports share one budget; other processes using
+the same cache are not counted. Windows has no such check yet, so a full disk fails the
+write instead. In the editor, opening another project, or starting a new one, cancels a
+project still loading: its copy stops and publishes nothing. A file is not opened while it
+is being saved, nor saved while it is being opened. The total cache size has no cap.
+Entries are kept for 30 days after their last use; entries and abandoned temporary files
+(after a day) are removed when the editor or the CLI next opens the cache. To reclaim the
+space at once, quit the editor and delete the cache directory: projects keep their own copy
+and refill it the next time they open.
+
+Saving streams every asset into the archive (uncompressed entries; ZIP64 for entries over
+`u32::MAX` bytes, and for entries that start past that offset) without building it in memory, so a large disk-backed sequence is copied
+from the cache into the new `.amio` chunk by chunk. The editor's autosave pauses for
+projects with a disk-backed sequence or more than 1 GiB of media, and says so: copying them
+every few seconds would load the disk and hold up manual saves.
+
 ## `render`
 
 Render one frame to PNG. Exactly one of `--frame` or `--time` is required.
@@ -220,8 +279,9 @@ MCP `add_media_sequence` (or control method `media.add_sequence`) to import a
 contiguous numbered PNG sequence to an existing project (`start_number` defaults to
 inferred pattern digits or `0` if present else `1`, `frame_rate` defaults to project
 rate; rejects numbering gaps and frame links; max `10,000` frames, `64 MiB` per PNG
-frame, `1 GiB` aggregate sequence asset (held in memory once and shared by preview,
-render and export), `8192x8192` max dimensions / `32 MP` per frame,
+frame, `64 GiB` aggregate sequence asset (streamed to the asset cache and read per
+frame; `1 GiB` in memory when no cache is available, see [Memory model](#memory-model)),
+`8192x8192` max dimensions / `32 MP` per frame,
 and optional `source_script`/`source_hash` metadata `<= 4096` bytes).
 On Windows, frame links include symlinks and junctions. Reading a OneDrive
 placeholder can download the frame on demand.

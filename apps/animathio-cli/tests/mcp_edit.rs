@@ -66,6 +66,10 @@ fn describe_cut_remove_batch_and_preset() {
     let dir = tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
         .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
+        .env(
             "ANIMATHIO_PLUGIN_DIR",
             animathio_plugin_host::test_support::plugin_dir(),
         )
@@ -271,6 +275,10 @@ fn media_edit_save_reopen_and_export() {
     std::fs::write(&audio, wav).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
         .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
+        .env(
             "ANIMATHIO_PLUGIN_DIR",
             animathio_plugin_host::test_support::plugin_dir(),
         )
@@ -459,6 +467,10 @@ fn media_edit_save_reopen_and_export() {
     let second = dir.path().join("second.mp4");
     let result = Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
         .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
+        .env(
             "ANIMATHIO_PLUGIN_DIR",
             animathio_plugin_host::test_support::plugin_dir(),
         )
@@ -483,6 +495,10 @@ fn media_edit_save_reopen_and_export() {
 fn effects_come_from_loaded_plugins_and_render() {
     let dir = tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
         .env(
             "ANIMATHIO_PLUGIN_DIR",
             animathio_plugin_host::test_support::plugin_dir(),
@@ -581,6 +597,10 @@ fn effects_come_from_loaded_plugins_and_render() {
 fn marker_tools_add_list_remove_and_reject_bad_input() {
     let dir = tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
         .args(["mcp", "--project"])
         .arg(empty_project(dir.path()))
         .stdin(Stdio::piped())
@@ -681,6 +701,10 @@ fn add_media_sequence_imports_retimes_renders_and_preserves_source_metadata() {
     }
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
         .args(["mcp", "--project"])
         .arg(empty_project(dir.path()))
         .stdin(Stdio::piped())

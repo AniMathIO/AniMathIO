@@ -1,5 +1,6 @@
 use crate::{
-    EffectId, EffectInstance, Error, FrameRate, Keyframes, ParamValue, Rounding, Time, invalid,
+    AssetBytes, EffectId, EffectInstance, Error, FrameRate, Keyframes, ParamValue, Rounding, Time,
+    invalid,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +20,10 @@ impl AssetId {
     /// Hash asset bytes without opening or retaining any resource.
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
-        Self(blake3::hash(bytes).to_hex().to_string())
+        Self::from_hash(&blake3::hash(bytes))
+    }
+    pub(crate) fn from_hash(hash: &blake3::Hash) -> Self {
+        Self(hash.to_hex().to_string())
     }
     /// Canonical hash used as the archive entry name.
     #[must_use]
@@ -46,13 +50,8 @@ impl From<AssetId> for String {
     }
 }
 
-/// Encoded asset bytes, shared rather than copied. The project file, the editor,
-/// preview, export and the control server all hold clones of one `Arc`, so a large
-/// asset (a PNG sequence can reach the container cap) lives in memory once.
-pub type AssetBytes = std::sync::Arc<[u8]>;
-
-/// Encoded assets keyed by content hash. Cloning the map clones `Arc`s, never bytes.
-pub type AssetMap = BTreeMap<AssetId, AssetBytes>;
+/// Encoded assets keyed by content hash. Cloning the map clones handles, never bytes.
+pub type AssetMap = BTreeMap<AssetId, crate::AssetBytes>;
 
 /// Add `bytes` under `id` unless the map already holds that content. The first
 /// allocation is kept, so decoders, thumbnails, audio pools and running exports that

@@ -10,8 +10,8 @@
 )]
 
 use super::*;
-use animathio_core::AssetMap;
 use animathio_core::{Asset, Clip, ClipId, Command, Track, TrackId};
+use animathio_core::{AssetBytes, AssetId, AssetMap};
 use std::collections::BTreeMap;
 use std::process::Command as Process;
 
@@ -149,8 +149,11 @@ fn preview_and_export_share_the_project_asset_allocation() {
     let (id, bytes) = assets.iter().next().unwrap();
     let preview = RenderCtx::from_assets(assets.clone()).unwrap();
     let exporter = Exporter::new(&project, &assets).unwrap();
-    assert!(Arc::ptr_eq(bytes, preview.resources.encoded(id).unwrap()));
-    assert!(Arc::ptr_eq(
+    assert!(AssetBytes::ptr_eq(
+        bytes,
+        preview.resources.encoded(id).unwrap()
+    ));
+    assert!(AssetBytes::ptr_eq(
         bytes,
         exporter.ctx.resources.encoded(id).unwrap()
     ));
@@ -244,8 +247,8 @@ fn sequence_and_audio_assets_are_shared_then_released() {
     }
     Command::Batch { commands }.apply(&mut project).unwrap();
     let assets = AssetMap::from([
-        (sequence_id.clone(), sequence.clone()),
-        (audio_id.clone(), audio.clone()),
+        (sequence_id.clone(), sequence.clone().into()),
+        (audio_id.clone(), audio.clone().into()),
     ]);
     // Handles a render context alone holds; the export adds its audio decoder's on top.
     let context_only = {
@@ -264,11 +267,10 @@ fn sequence_and_audio_assets_are_shared_then_released() {
             .unwrap();
         assert_eq!(exported, frame);
         for (id, bytes) in [(&sequence_id, &sequence), (&audio_id, &audio)] {
-            assert!(Arc::ptr_eq(bytes, preview.resources.encoded(id).unwrap()));
-            assert!(Arc::ptr_eq(
-                bytes,
-                exporter.ctx.resources.encoded(id).unwrap()
-            ));
+            for context in [&preview, &exporter.ctx] {
+                let shared = context.resources.encoded(id).unwrap().in_memory().unwrap();
+                assert!(Arc::ptr_eq(bytes, shared));
+            }
         }
     }
     drop(assets);

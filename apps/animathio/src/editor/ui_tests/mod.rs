@@ -54,6 +54,7 @@ mod launcher;
 mod library;
 mod markers;
 mod math;
+mod opening;
 mod polish_audio;
 mod polish_inspector;
 mod polish_p1;

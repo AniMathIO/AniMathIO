@@ -212,19 +212,25 @@ impl MediaPool {
 
     /// Register content-addressed bytes, sharing their allocation between decoders.
     pub fn add_bytes(&self, asset: AssetId, bytes: Arc<[u8]>) -> Result<()> {
-        if AssetId::of(&bytes) != asset {
+        self.add_asset(asset, &bytes.into())
+    }
+
+    /// Register a content-addressed asset held in memory or on disk (a disk-backed PNG
+    /// sequence), sharing it between decoders.
+    pub fn add_asset(&self, asset: AssetId, bytes: &animathio_core::AssetBytes) -> Result<()> {
+        if !bytes.has_id(&asset) {
             return Err(MediaError::Invalid("asset hash mismatch".into()));
         }
-        let info = self.backend.probe_bytes("media", bytes.clone())?;
+        let info = self.backend.probe_asset("media", bytes)?;
         let video = if info.video.is_some() {
-            Some(self.backend.open_video_bytes("media", bytes.clone())?)
+            Some(self.backend.open_video_asset("media", bytes)?)
         } else {
             None
         };
         let audio = if info.audio.is_empty() {
             None
         } else {
-            Some(self.backend.open_audio_bytes("media", bytes)?)
+            Some(self.backend.open_audio_asset("media", bytes)?)
         };
         let state = Arc::new(AssetState {
             id: asset.clone(),

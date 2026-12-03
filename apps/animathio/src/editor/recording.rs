@@ -407,9 +407,10 @@ impl Editor {
                 .background_spawn(async move {
                     // Shared once here, so the audio pool and the asset map hold one copy
                     // and the interface thread never copies the take.
-                    let wav: animathio_core::AssetBytes = recording.into_wav().into();
-                    let id = AssetId::of(&wav);
-                    let source = SymphoniaSource::from_bytes(wav.clone()).ok();
+                    let shared: std::sync::Arc<[u8]> = recording.into_wav().into();
+                    let source = SymphoniaSource::from_bytes(std::sync::Arc::clone(&shared)).ok();
+                    let wav = animathio_core::AssetBytes::from(shared);
+                    let id = wav.id();
                     (id, wav, source)
                 })
                 .await;

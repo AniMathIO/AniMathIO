@@ -60,6 +60,7 @@ version = "2.3.1"
 dependencies = [
  "animathio-core",
  "animathio-plugin-api",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -7,8 +7,7 @@ use std::sync::Arc;
 
 use animathio_audio::{AudioPool, Mixer};
 use animathio_core::{
-    AssetId, ClipKind, FrameRate, Project, Rounding, Scene, TICKS_PER_SECOND, Time, TimeRange,
-    evaluate,
+    ClipKind, FrameRate, Project, Rounding, Scene, TICKS_PER_SECOND, Time, TimeRange, evaluate,
 };
 use animathio_media::{
     AudioConfig, EncoderConfig, FilmCraftBackend, MediaBackend, Mp4Encoder, Quality, VideoConfig,
@@ -267,10 +266,14 @@ impl Exporter {
             let bytes = shared
                 .get(id)
                 .ok_or_else(|| Error::Invalid(format!("missing audio asset {id:?}")))?;
-            if AssetId::of(bytes) != *id {
+            if !bytes.has_id(id) {
                 return Err(Error::Invalid("asset hash mismatch".into()));
             }
-            let bytes = Arc::clone(bytes);
+            let bytes = Arc::clone(
+                bytes
+                    .in_memory()
+                    .ok_or_else(|| Error::Invalid(format!("asset {id:?} is not audio")))?,
+            );
             let info = backend.probe_bytes("media", bytes.clone())?;
             let decoder = backend.open_audio_bytes("media", bytes)?;
             let audio = decoder.info().clone();

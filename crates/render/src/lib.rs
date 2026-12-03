@@ -134,7 +134,7 @@ impl ResourcePool {
     /// Register verified bytes; re-registering identical content preserves its cache.
     pub fn insert(&mut self, id: AssetId, bytes: impl Into<AssetBytes>) -> Result<(), Error> {
         let bytes = bytes.into();
-        if AssetId::of(&bytes) != id {
+        if !bytes.has_id(&id) {
             return Err(Error::AssetHash);
         }
         self.encoded.entry(id).or_insert(bytes);
@@ -143,7 +143,7 @@ impl ResourcePool {
     /// Register content and return its hash.
     pub fn add(&mut self, bytes: impl Into<AssetBytes>) -> AssetId {
         let bytes = bytes.into();
-        let id = AssetId::of(&bytes);
+        let id = bytes.id();
         self.encoded.entry(id.clone()).or_insert(bytes);
         id
     }
@@ -156,8 +156,12 @@ impl ResourcePool {
             .encoded
             .get(asset)
             .ok_or_else(|| Error::MissingAsset(asset.as_str().to_owned()))?;
-        let mut reader =
-            image::ImageReader::new(Cursor::new(bytes.as_ref())).with_guessed_format()?;
+        let mut reader = image::ImageReader::new(Cursor::new(
+            &bytes
+                .in_memory()
+                .ok_or(Error::Invalid("image assets must be held in memory"))?[..],
+        ))
+        .with_guessed_format()?;
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(u32::from(u16::MAX));
         limits.max_image_height = Some(u32::from(u16::MAX));
@@ -514,7 +518,7 @@ impl AssetFrameSource {
     /// Register the asset's bytes with the pool on first use.
     fn open(&mut self, asset: &AssetId) -> bool {
         if let Some(bytes) = self.pending.remove(asset)
-            && let Err(error) = self.pool.add_bytes(asset.clone(), bytes)
+            && let Err(error) = self.pool.add_asset(asset.clone(), &bytes)
         {
             eprintln!("video asset {asset:?}: {error}");
             return false;
@@ -570,7 +574,7 @@ impl RenderCtx {
         let mut resources = ResourcePool::default();
         let mut pending = BTreeMap::new();
         for (id, bytes) in assets {
-            if AssetId::of(&bytes) != id {
+            if !bytes.has_id(&id) {
                 return Err(Error::AssetHash);
             }
             resources.encoded.insert(id.clone(), bytes.clone());

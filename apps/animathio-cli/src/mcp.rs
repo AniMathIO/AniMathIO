@@ -67,7 +67,7 @@ pub(crate) type Backend = Box<dyn ControlHandler + Send>;
 pub(crate) fn build_backend(project: Option<PathBuf>) -> Result<Backend, String> {
     if let Some(path) = project {
         return Ok(Box::new(
-            HeadlessHandler::load(&path).map_err(|e| e.to_string())?,
+            HeadlessHandler::load_cached(&path, crate::asset_cache()).map_err(|e| e.to_string())?,
         ));
     }
     match ControlClient::connect(&default_socket_spec().map_err(|e| e.to_string())?) {

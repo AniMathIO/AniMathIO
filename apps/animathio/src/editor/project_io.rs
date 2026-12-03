@@ -12,6 +12,9 @@ impl Editor {
     /// started on the old project are discarded.
     pub(super) fn reset_project_session(&mut self) {
         self.project_session = self.project_session.wrapping_add(1);
+        // A read still running belongs to the project being replaced.
+        self.cancel_open();
+        self.autosave_skip_noticed = false;
         self.color_edit = None;
         self.last_live_audio_sync = None;
         self.marks = InOut::default();
@@ -135,43 +138,110 @@ impl Editor {
         autosave: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.save_pending {
-            if !autosave {
-                self.error =
-                    Some("A save is already running. Save again when it has finished.".into());
+        match self.begin_save(path, autosave) {
+            Ok(request) => Self::spawn_save(request, None, cx),
+            // An autosave that cannot run now simply waits for the next tick.
+            Err(error) if !autosave => {
+                self.error = Some(error);
+                cx.notify();
             }
-            return;
+            Err(_) => {}
+        }
+    }
+
+    /// Start saving the current project to `path`, the one entry point for every save
+    /// (menu, autosave, control): refuses while another save runs or while `path` is being
+    /// opened, and marks `path` as being written so it is not opened meanwhile.
+    pub(super) fn begin_save(
+        &mut self,
+        path: PathBuf,
+        autosave: bool,
+    ) -> Result<SaveRequest, String> {
+        if self.save_pending {
+            return Err("A save is already running. Save again when it has finished.".into());
+        }
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(|(opening, _)| same_path(opening, &path))
+        {
+            return Err(format!(
+                "{} is still being opened. Save again when it has opened.",
+                file_name(&path)
+            ));
         }
         self.save_pending = true;
-        let project = self.project.clone();
-        let assets = self.assets.clone();
-        let generation = self.audio_generation;
-        let original_path = self.path.clone();
-        let name = file_name(&path);
+        self.save_target = Some(path.clone());
         self.last_autosave = Instant::now();
+        Ok(SaveRequest {
+            path,
+            autosave,
+            session: self.project_session,
+            generation: self.audio_generation,
+            original_path: self.path.clone(),
+            project: self.project.clone(),
+            assets: self.assets.clone(),
+        })
+    }
+
+    /// Finish a save started by [`Editor::begin_save`]. A project opened or created meanwhile
+    /// (even from this same file) is not the one that was saved: its path and unsaved state
+    /// stay as they are.
+    pub(super) fn finish_save(
+        &mut self,
+        request: &SaveRequest,
+        result: Result<(), String>,
+    ) -> Result<(), String> {
+        self.save_pending = false;
+        self.save_target = None;
+        let name = file_name(&request.path);
+        result.map_err(|error| format!("Could not save {name}: {error}"))?;
+        if !request.autosave {
+            let same_project = self.project_session == request.session;
+            if same_project && self.path == request.original_path {
+                self.path = Some(request.path.clone());
+            }
+            if same_project && self.audio_generation == request.generation {
+                self.dirty = false;
+            }
+            self.recent.add(&request.path);
+        }
+        Ok(())
+    }
+
+    /// Write `request` in the background and finish it with [`Editor::finish_save`],
+    /// answering `reply` (a control `project.save`) with the saved path, or else telling the
+    /// user.
+    pub(super) fn spawn_save(
+        request: SaveRequest,
+        reply: Option<std::sync::mpsc::SyncSender<Result<serde_json::Value, ControlError>>>,
+        cx: &mut Context<Self>,
+    ) {
+        let destination = request.path.clone();
+        let project = request.project.clone();
+        let assets = request.assets.clone();
         cx.spawn(async move |this, cx| {
-            let destination = path.clone();
             let result = cx
                 .background_spawn(async move { write_project(&destination, &project, &assets) })
                 .await;
             let _ = this.update(cx, |editor, cx| {
-                editor.save_pending = false;
-                match result {
-                    Ok(()) if !autosave => {
-                        if editor.path == original_path {
-                            editor.path = Some(path.clone());
+                let result = editor.finish_save(&request, result);
+                if let Some(reply) = reply {
+                    let _ = reply.send(
+                        result
+                            .map(|()| serde_json::Value::String(request.path.display().to_string()))
+                            .map_err(ControlError::Other),
+                    );
+                } else {
+                    match result {
+                        Ok(()) if !request.autosave => {
+                            editor.notices.push(crate::style::Toast::success(format!(
+                                "Saved {}",
+                                file_name(&request.path)
+                            )));
                         }
-                        if editor.audio_generation == generation {
-                            editor.dirty = false;
-                        }
-                        editor.recent.add(&path);
-                        editor
-                            .notices
-                            .push(crate::style::Toast::success(format!("Saved {name}")));
-                    }
-                    Ok(()) => {}
-                    Err(error) => {
-                        editor.error = Some(format!("Could not save {name}: {error}"));
+                        Ok(()) => {}
+                        Err(error) => editor.error = Some(error),
                     }
                 }
                 cx.notify();
@@ -190,14 +260,150 @@ impl Editor {
         self.open_path(&path, cx);
     }
 
+    /// Open a project without blocking the interface: reading verifies every asset and may
+    /// copy gigabytes of image sequences into the asset cache, so it runs in the background
+    /// (see [`Editor::begin_open`] for which results still apply).
     pub(super) fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.try_open_path(path, cx);
+        match self.begin_open(path) {
+            Ok(request) => self.spawn_open(request, None, cx),
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+            }
+        }
     }
 
-    /// [`Editor::open_path`], reporting whether the project was opened.
+    /// [`Editor::open_path`] on the calling thread, reporting whether the project was opened
+    /// (tests and callers that need the result at once).
     pub(super) fn try_open_path(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        let request = match self.begin_open(path) {
+            Ok(request) => request,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return false;
+            }
+        };
+        let loaded = read_project_with_recovery_cancellable(path, Some(&request.cancel));
+        self.finish_open(&request, loaded, cx) == OpenOutcome::Opened
+    }
+
+    /// Start opening `path`, the one entry point for every open (menu, recent list, control):
+    /// cancels any read still running, which then neither applies nor keeps copying into the
+    /// asset cache, and refuses a file that a save is still writing.
+    pub(super) fn begin_open(&mut self, path: &Path) -> Result<OpenRequest, String> {
+        if self
+            .save_target
+            .as_deref()
+            .is_some_and(|target| same_path(target, path))
+        {
+            return Err(format!(
+                "{} is still being saved. Open it again when the save has finished.",
+                file_name(path)
+            ));
+        }
+        self.cancel_open();
+        self.open_generation = self.open_generation.wrapping_add(1);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.opening = Some((path.to_path_buf(), Arc::clone(&cancel)));
+        Ok(OpenRequest {
+            id: self.open_generation,
+            session: self.project_session,
+            project: self.project.clone(),
+            path: path.to_path_buf(),
+            cancel,
+        })
+    }
+
+    /// Cancel the open still reading, if any.
+    pub(super) fn cancel_open(&mut self) {
+        if let Some((_, cancel)) = self.opening.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Apply a finished read if it is still wanted: the latest open, not cancelled, and the
+    /// project unchanged since it began (same session, no edits). A load error, or an edit made
+    /// while loading, is shown as the editor error.
+    pub(super) fn finish_open(
+        &mut self,
+        request: &OpenRequest,
+        loaded: Result<LoadedProject, String>,
+        cx: &mut Context<Self>,
+    ) -> OpenOutcome {
+        if self.open_generation != request.id
+            || request.cancel.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return OpenOutcome::Superseded;
+        }
+        self.opening = None;
+        if self.project_session != request.session || self.project != request.project {
+            self.error = Some(format!(
+                "{} was not opened: the project changed while it was loading. Open it again.",
+                file_name(&request.path)
+            ));
+            cx.notify();
+            return OpenOutcome::Changed;
+        }
+        if self.apply_opened(&request.path, loaded, cx) {
+            OpenOutcome::Opened
+        } else {
+            OpenOutcome::Failed
+        }
+    }
+
+    /// Read `request` in the background and apply it with [`Editor::finish_open`], answering
+    /// `reply` (a control `project.open`) with the outcome.
+    pub(super) fn spawn_open(
+        &mut self,
+        request: OpenRequest,
+        reply: Option<std::sync::mpsc::SyncSender<Result<serde_json::Value, ControlError>>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.notices.push(crate::style::Toast::info(format!(
+            "Opening {}…",
+            file_name(&request.path)
+        )));
+        cx.notify();
+        let path = request.path.clone();
+        let cancel = Arc::clone(&request.cancel);
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    read_project_with_recovery_cancellable(&path, Some(&cancel))
+                })
+                .await;
+            let _ = this.update(cx, |editor, cx| {
+                let outcome = editor.finish_open(&request, loaded, cx);
+                if let Some(reply) = reply {
+                    let result = match outcome {
+                        OpenOutcome::Opened => Ok(serde_json::Value::Null),
+                        OpenOutcome::Superseded => Err(ControlError::Other(
+                            "superseded by a later open or a new project".to_owned(),
+                        )),
+                        OpenOutcome::Changed | OpenOutcome::Failed => Err(ControlError::Other(
+                            editor
+                                .error
+                                .take()
+                                .unwrap_or_else(|| "open failed".to_owned()),
+                        )),
+                    };
+                    let _ = reply.send(result);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Replace the open project with one read by [`read_project_with_recovery`].
+    pub(super) fn apply_opened(
+        &mut self,
+        path: &Path,
+        loaded: Result<LoadedProject, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.finish_color_edit(cx);
-        let opened = match read_project_with_recovery(path) {
+        let opened = match loaded {
             Ok((project, assets, recovered)) => {
                 let _ = self.clock.pause();
                 self.audio_generation = self.audio_generation.wrapping_add(1);
@@ -221,6 +427,14 @@ impl Editor {
                 self.worker.load(Arc::new(assets));
                 self.request_render(Time(0));
                 self.recent.add(path);
+                if !self.cache_notice_shown
+                    && let Some(reason) = crate::editor_env::asset_cache_error()
+                {
+                    self.cache_notice_shown = true;
+                    self.notices.push(crate::style::Toast::info(format!(
+                        "Image sequences stay in memory (up to 1 GiB each): {reason}"
+                    )));
+                }
                 if recovered {
                     self.notices.push(crate::style::Toast::info(format!(
                         "Recovered {} from its autosave",
@@ -369,11 +583,12 @@ impl Editor {
         }
         // Shared once, right after the read: the audio pool's source and the project's
         // asset map hold this one allocation.
-        let bytes: animathio_core::AssetBytes =
+        let shared: std::sync::Arc<[u8]> =
             read_bounded(path, animathio_format::Limits::default().asset_bytes)
                 .map_err(|e| e.to_string())?
                 .into();
-        let id = AssetId::of(&bytes);
+        let bytes = animathio_core::AssetBytes::from(std::sync::Arc::clone(&shared));
+        let id = bytes.id();
         let media_type = media_type_for(path);
         let name = path
             .file_name()
@@ -389,7 +604,7 @@ impl Editor {
             });
         }
         let (kind, duration) = if media_type.starts_with("audio/") {
-            if let Ok(source) = SymphoniaSource::from_bytes(bytes.clone()) {
+            if let Ok(source) = SymphoniaSource::from_bytes(std::sync::Arc::clone(&shared)) {
                 let duration = frames_to_ticks(
                     usize::try_from(source.info().frames).unwrap_or(usize::MAX),
                     source.info().rate,
@@ -471,7 +686,7 @@ impl Editor {
                     track: audio_track,
                     clip: audio,
                 });
-                if let Ok(source) = SymphoniaSource::from_bytes(bytes.clone()) {
+                if let Ok(source) = SymphoniaSource::from_bytes(std::sync::Arc::clone(&shared)) {
                     pool.insert(id.clone(), &source)
                         .map_err(|e| e.to_string())?;
                 }
@@ -500,12 +715,64 @@ impl Editor {
     }
 }
 
+/// Whether two paths name the same file. An existing file is compared by identity, so a
+/// symlink (or hard link) to it matches its real path; a file that does not exist yet
+/// matches when the paths are equal once their parent directories are resolved (a control
+/// call may spell the same path differently).
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || animathio_control::same_file(a, b)
+        || resolved(a).is_some_and(|a| resolved(b) == Some(a))
+}
+
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Some(parent.canonicalize().ok()?.join(path.file_name()?))
+}
+
 /// The file name of a path for messages, or the whole path when it has none.
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     )
+}
+
+/// A project write started by [`Editor::begin_save`].
+pub(super) struct SaveRequest {
+    pub(super) path: PathBuf,
+    autosave: bool,
+    session: u64,
+    generation: u64,
+    original_path: Option<PathBuf>,
+    project: Project,
+    assets: Arc<AssetMap>,
+}
+
+/// A project read started by [`Editor::begin_open`].
+pub(super) struct OpenRequest {
+    pub(super) id: u64,
+    pub(super) session: u64,
+    /// The project when the open began: an edit made while loading cancels the open.
+    pub(super) project: Project,
+    pub(super) path: PathBuf,
+    pub(super) cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// What [`Editor::finish_open`] did with a read.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OpenOutcome {
+    /// The project was replaced.
+    Opened,
+    /// A later open, or a new project, replaced this one; nothing changed.
+    Superseded,
+    /// The project was edited while loading; nothing changed.
+    Changed,
+    /// The file could not be read; nothing changed.
+    Failed,
 }
 
 #[cfg(test)]

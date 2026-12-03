@@ -1,5 +1,6 @@
 //! Plain project data, exact timeline arithmetic, reversible edits and pure evaluation.
 //! No decoder, filesystem, GPU or UI resources belong in this crate.
+mod asset_bytes;
 mod command;
 mod effects;
 mod keyframes;
@@ -12,6 +13,7 @@ mod time;
 mod transition;
 mod vector;
 
+pub use asset_bytes::*;
 pub use command::*;
 pub use effects::*;
 pub use keyframes::*;

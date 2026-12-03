@@ -11,7 +11,7 @@ use std::{
 };
 
 use animathio_core::{AssetId, History, Project, Scene, Time, evaluate};
-use animathio_format::{Bundle, Limits, read_amio, read_json, save_amio, save_json};
+use animathio_format::{AssetCache, Bundle, Limits, read_amio, read_json, save_amio, save_json};
 use animathio_plugin_host::PluginHost;
 use animathio_render::{RenderCtx, render};
 use base64::Engine as _;
@@ -24,7 +24,7 @@ use crate::{
         timeline_of,
     },
     path::{
-        ensure_distinct_from_project, read_bounded, read_bounded_canonical, validate_existing_file,
+        ensure_distinct_from_project, read_bounded_canonical, validate_existing_file,
         validate_output_file,
     },
 };
@@ -43,6 +43,8 @@ pub struct HeadlessHandler {
     playing: bool,
     plugins: Option<PluginHost>,
     limits: crate::SourceLimits,
+    /// Where PNG sequences live on disk; without one they are held in memory.
+    asset_cache: Option<AssetCache>,
 }
 
 impl HeadlessHandler {
@@ -64,7 +66,16 @@ impl HeadlessHandler {
             playing: false,
             plugins: None,
             limits: crate::SourceLimits::new(),
+            asset_cache: None,
         }
+    }
+
+    /// Stream PNG sequences to `cache` when loading projects and importing sequences, and
+    /// read their frames from there on demand, instead of holding them in memory.
+    #[must_use]
+    pub fn with_asset_cache(mut self, cache: AssetCache) -> Self {
+        self.asset_cache = Some(cache);
+        self
     }
 
     /// Use `host` for plugin clips, effects, presets and importers instead of
@@ -78,11 +89,17 @@ impl HeadlessHandler {
     /// Load a `.amio` archive or a `project.json` with adjacent assets, plus
     /// plugins from the shared trusted discovery locations.
     pub fn load(path: &Path) -> Result<Self, ControlError> {
-        let (project, assets) = load_project(path)?;
+        Self::load_cached(path, None)
+    }
+
+    /// [`Self::load`], streaming PNG sequences to `cache` (see [`Self::with_asset_cache`]).
+    pub fn load_cached(path: &Path, cache: Option<AssetCache>) -> Result<Self, ControlError> {
+        let (project, assets) = load_project(path, cache.as_ref())?;
         Ok(Self {
             project,
             assets,
             path: Some(path.to_owned()),
+            asset_cache: cache,
             ..Self::default()
         })
     }
@@ -285,11 +302,7 @@ impl HeadlessHandler {
         {
             // Validate the entire asset set before publishing any file.
             for id in self.project.assets().keys() {
-                if self
-                    .assets
-                    .get(id)
-                    .is_none_or(|bytes| AssetId::of(bytes) != *id)
-                {
+                if self.assets.get(id).is_none_or(|bytes| !bytes.has_id(id)) {
                     return Err(ControlError::Unsupported(format!(
                         "missing or mismatched asset bytes: {}",
                         id.as_str()
@@ -320,7 +333,7 @@ impl HeadlessHandler {
     }
 
     fn open(&mut self, path: &Path) -> Result<(), ControlError> {
-        let (project, assets) = load_project(path)?;
+        let (project, assets) = load_project(path, self.asset_cache.as_ref())?;
         self.project = project;
         self.history = History::default();
         self.assets = assets;
@@ -474,8 +487,11 @@ impl ControlHandler for HeadlessHandler {
                 result
             }
             Call::MediaAddSequence { params } => {
-                let (id, bytes, command, result) =
-                    crate::prepare_sequence_import(&self.project, &params)?;
+                let (id, bytes, command, result) = crate::prepare_sequence_import_cached(
+                    &self.project,
+                    &params,
+                    self.asset_cache.as_ref(),
+                )?;
                 self.history.execute(&mut self.project, &command)?;
                 animathio_core::insert_asset(&mut self.assets, id, bytes);
                 result
@@ -630,46 +646,94 @@ impl ControlHandler for HeadlessHandler {
     }
 }
 
-/// Load a `.amio` archive or a `project.json` with `assets/<hash>` beside it.
-fn load_project(path: &Path) -> Result<(Project, AssetMap), ControlError> {
+/// Load a `.amio` archive or a `project.json` with `assets/<hash>` beside it. With a
+/// cache, PNG sequences are streamed there and read on demand instead of held in memory.
+fn load_project(
+    path: &Path,
+    cache: Option<&AssetCache>,
+) -> Result<(Project, AssetMap), ControlError> {
     let canonical = validate_existing_file(path)?;
     let reader = BufReader::new(fs::File::open(&canonical)?);
     if canonical
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("amio"))
     {
-        let bundle = read_amio(reader, Limits::default())?;
+        let bundle = match cache {
+            Some(cache) => animathio_format::read_amio_cached(reader, Limits::default(), cache)?,
+            None => read_amio(reader, Limits::default())?,
+        };
         return Ok((bundle.project, bundle.assets));
     }
     let project: Project = read_json(reader)?;
+    let mut created = Vec::new();
+    let result = load_folder_assets(&canonical, &project, cache, &mut created);
+    if result.is_err()
+        && let Some(cache) = cache
+    {
+        // Like a failed archive load, a failed folder load leaves no new cache entries.
+        cache.discard(&created);
+    }
+    Ok((project, result?))
+}
+
+fn load_folder_assets(
+    project_path: &Path,
+    project: &Project,
+    cache: Option<&AssetCache>,
+    created: &mut Vec<AssetId>,
+) -> Result<AssetMap, ControlError> {
     let limits = Limits::default();
     let mut total = 0_u64;
     let mut assets = BTreeMap::new();
     for id in project.assets().keys() {
-        let asset_path = canonical
+        let asset_path = project_path
             .parent()
             .unwrap_or(Path::new("."))
             .join("assets")
             .join(id.as_str());
-        let bytes = read_bounded(
-            &asset_path,
-            limits.asset_bytes.min(limits.total_bytes - total),
-        )?;
-        total += u64::try_from(bytes.len())
-            .map_err(|_| ControlError::InvalidPath("asset size overflow".to_owned()))?;
-        if AssetId::of(&bytes) != *id {
-            return Err(ControlError::InvalidPath(format!(
-                "asset hash mismatch: {}",
-                asset_path.display()
-            )));
+        let file = crate::path::open_regular_file(&asset_path)?;
+        let len = file.metadata().ok().map(|metadata| metadata.len());
+        let remaining = Limits {
+            asset_bytes: limits.asset_bytes.min(limits.total_bytes - total),
+            ..limits
+        };
+        let bytes =
+            animathio_format::read_asset(BufReader::new(file), id, len, remaining, cache, created)
+                .map_err(|e| ControlError::InvalidPath(format!("{e}: {}", asset_path.display())))?;
+        // Disk-backed sequences do not count against the in-memory budget.
+        if bytes.in_memory().is_some() {
+            total += bytes.len();
         }
-        assets.insert(id.clone(), bytes.into());
+        assets.insert(id.clone(), bytes);
     }
-    Ok((project, assets))
+    Ok(assets)
 }
 
 fn animathio_import_v1_limits() -> u64 {
     animathio_import_v1::ImportLimits::default().inflated_bytes
+}
+
+/// Environment variable that overrides [`default_asset_cache_dir`].
+pub const ASSET_CACHE_ENV: &str = "ANIMATHIO_ASSET_CACHE";
+
+/// Where disk-backed PNG sequences live: `$ANIMATHIO_ASSET_CACHE` when set, else the
+/// per-user cache directory (`~/.cache/animathio/assets` on Linux). `None` when there is no
+/// per-user directory: a shared location such as the system temp directory is never used,
+/// and sequences then stay in memory.
+#[must_use]
+pub fn default_asset_cache_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os(ASSET_CACHE_ENV).filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    directories::BaseDirs::new().map(|base| base.cache_dir().join("animathio").join("assets"))
+}
+
+/// Open (creating and pruning) the asset cache at [`default_asset_cache_dir`].
+pub fn open_default_asset_cache() -> Result<AssetCache, animathio_format::Error> {
+    let dir = default_asset_cache_dir().ok_or_else(|| {
+        animathio_format::Error::Invalid("no per-user cache directory".to_owned())
+    })?;
+    AssetCache::open(dir)
 }
 
 fn plugin_cache_dir() -> PathBuf {
@@ -906,7 +970,7 @@ mod tests {
         assert!(handler.handle(Call::ProjectSave { path: None }).is_err());
         assert!(dir.path().join("assets").join(ids[0].as_str()).is_file());
         assert_eq!(fs::read(&json).unwrap(), previous);
-        let (project, _) = load_project(&json).unwrap();
+        let (project, _) = load_project(&json, None).unwrap();
         assert_eq!(project.assets().len(), 1);
     }
 

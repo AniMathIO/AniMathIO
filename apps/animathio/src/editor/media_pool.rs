@@ -56,7 +56,7 @@ fn thumbnail_image(image: image::DynamicImage) -> Arc<RenderImage> {
 fn load_thumbnail(
     name: &str,
     media_type: &str,
-    bytes: animathio_core::AssetBytes,
+    bytes: Option<&animathio_core::AssetBytes>,
 ) -> MediaThumbnail {
     use animathio_media::MediaBackend;
     let mut result = MediaThumbnail {
@@ -65,21 +65,28 @@ fn load_thumbnail(
         duration: Time(0),
         peaks: Arc::from([]),
     };
+    let Some(bytes) = bytes else {
+        return result;
+    };
     if media_type.starts_with("image/") {
-        if let Ok(image) = image::load_from_memory(&bytes) {
+        if let Some(memory) = bytes.in_memory()
+            && let Ok(image) = image::load_from_memory(memory)
+        {
             result.detail = format!("{} x {}", image.width(), image.height());
             result.frames.push(thumbnail_image(image));
         }
     } else if media_type.starts_with("audio/") {
         use animathio_audio::AudioSource;
         // Thumbnails stream the asset (bounded memory), so any length is fine.
-        if let Ok(source) = SymphoniaSource::from_bytes_with_limits(
-            bytes,
-            animathio_audio::DecodeLimits {
-                max_duration: Duration::from_hours(4),
-                max_samples: animathio_audio::MAX_INTERLEAVED_SAMPLES,
-            },
-        ) && let Ok(mut reader) = source.open_reader()
+        if let Some(memory) = bytes.in_memory().cloned()
+            && let Ok(source) = SymphoniaSource::from_bytes_with_limits(
+                memory,
+                animathio_audio::DecodeLimits {
+                    max_duration: Duration::from_hours(4),
+                    max_samples: animathio_audio::MAX_INTERLEAVED_SAMPLES,
+                },
+            )
+            && let Ok(mut reader) = source.open_reader()
             && let Ok(wave) = Waveform::from_reader(reader.as_mut(), 96)
         {
             let info = source.info();
@@ -89,12 +96,12 @@ fn load_thumbnail(
         }
     } else if media_type.starts_with("video/") {
         let backend = animathio_media::FilmCraftBackend::new();
-        if let Ok(info) = backend.probe_bytes(name, bytes.clone()) {
+        if let Ok(info) = backend.probe_asset(name, bytes) {
             result.duration = info.duration;
             if let Some(video) = info.video {
                 result.detail = format!("{} x {}", video.width, video.height);
             }
-            if let Ok(decoder) = backend.open_video_bytes(name, bytes) {
+            if let Ok(decoder) = backend.open_video_asset(name, bytes) {
                 for index in 0..8 {
                     let time = Time((i128::from(info.duration.0) * index / 8) as i64);
                     if let Ok(frame) = decoder.frame_at(time)
@@ -360,7 +367,7 @@ impl Editor {
         let info = match &clip.kind {
             ClipKind::Video(id) => self.assets.get(id).and_then(|bytes| {
                 animathio_media::FilmCraftBackend::new()
-                    .probe_bytes("media", bytes.clone())
+                    .probe_asset("media", bytes)
                     .ok()
             }),
             _ => None,
@@ -674,11 +681,7 @@ impl Editor {
                     let load_id = id.clone();
                     let thumbnail = cx
                         .background_spawn(async move {
-                            load_thumbnail(
-                                &asset.name,
-                                &asset.media_type,
-                                assets.get(&load_id).cloned().unwrap_or_default(),
-                            )
+                            load_thumbnail(&asset.name, &asset.media_type, assets.get(&load_id))
                         })
                         .await;
                     if this

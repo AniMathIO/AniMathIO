@@ -26,6 +26,10 @@ impl Env {
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
+            .env(
+                "ANIMATHIO_ASSET_CACHE",
+                concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+            )
             .arg("plugins")
             .args(args)
             .env(
@@ -132,6 +136,10 @@ fn install_refuses_bad_hashes_urls_and_packages() {
 
 fn render(env: &Env, project: &Path, out: &Path) -> Vec<u8> {
     let output = Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
         .args(["render", project.to_str().unwrap(), "--frame", "0"])
         .args([
             "--width",

@@ -57,6 +57,7 @@ mod media_import;
 mod method;
 pub use media_import::{
     prepare_media_import, prepare_media_import_with_source, prepare_sequence_import,
+    prepare_sequence_import_cached,
 };
 mod captions;
 mod path;
@@ -106,7 +107,9 @@ pub use effects::{
 pub use error::ControlError;
 pub use export_presets::ExportPreset;
 pub use handler::{ControlHandler, ControlReply, dispatch, from_value};
-pub use headless::HeadlessHandler;
+pub use headless::{
+    ASSET_CACHE_ENV, HeadlessHandler, default_asset_cache_dir, open_default_asset_cache,
+};
 pub use method::{
     AssetInfo, Call, ClipAdded, ClipInfo, ExportParams, GraphAddParams, ImportManimParams,
     ImportManimResult, MathAddParams, MediaAddSequenceParams, ProjectState, RenderFrameParams,

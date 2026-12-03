@@ -7,6 +7,7 @@ use animathio_core::{
     Asset, AssetBytes, AssetId, Clip, ClipId, ClipKind, Command, ParamValue, Project,
     TICKS_PER_SECOND, Time, TimeRange, Track, TrackId,
 };
+use animathio_format::AssetCache;
 use animathio_media::{MediaBackend, SequenceMetadata, SequencePacker};
 use std::{
     ffi::OsStr,
@@ -186,7 +187,7 @@ pub fn prepare_media_import_with_source(
     }
     Ok((
         asset_id,
-        bytes,
+        bytes.into(),
         Command::Batch { commands },
         serde_json::json!({"track_id": track_id.0, "clip_id": clip_id.0}),
     ))
@@ -489,12 +490,35 @@ fn pack_sequence_frames(
     start: u64,
     pattern: &str,
     frame_rate: animathio_core::FrameRate,
-) -> Result<(Vec<u8>, SequenceMetadata), ControlError> {
-    let staging = tempfile::tempfile()?;
-    let mut packer =
-        SequencePacker::new(frame_rate, staging).map_err(|e| ControlError::Other(e.to_string()))?;
+    cache: Option<&AssetCache>,
+) -> Result<(AssetBytes, SequenceMetadata), ControlError> {
+    // With a cache, frames stage beside it (the system temp dir may be RAM-backed) in a
+    // named file, so the space they take is seen by the cache's free-space check, and the
+    // container may use the disk-backed limit; without one it must fit in memory.
+    let named_staging = cache.map(AssetCache::temp_file).transpose()?;
+    let (staging, max_bytes) = match &named_staging {
+        Some(named) => (
+            named.as_file().try_clone()?,
+            animathio_media::limits::MAX_SEQUENCE_BYTES,
+        ),
+        None => (
+            tempfile::tempfile()?,
+            animathio_media::limits::MAX_IN_MEMORY_SEQUENCE_BYTES as u64,
+        ),
+    };
+    let mut packer = SequencePacker::with_max_bytes(frame_rate, staging, max_bytes)
+        .map_err(|e| ControlError::Other(e.to_string()))?;
     let mut frame_buf = Vec::new();
     let mut count = 0_usize;
+    // Covers what is about to be written (each frame, then the packed entry) until it is on
+    // disk, so concurrent imports and loads in this process cannot all pass the same
+    // free-space check. Staged frames are released once written: the free space then shows
+    // them, and holding them as well would count them twice.
+    let mut staged_on_disk = 0_u64;
+    let mut reservation = cache
+        .map(|cache| cache.reserve(0))
+        .transpose()
+        .map_err(|e| ControlError::Other(e.to_string()))?;
 
     for offset in 0_u64.. {
         let number = start
@@ -517,9 +541,31 @@ fn pack_sequence_frames(
         read_bounded_into(file, &filename, per_frame_limit, &mut frame_buf, |limit| {
             format!("sequence frame {filename} exceeds per-frame limit of {limit} bytes")
         })?;
-        packer
-            .push_frame(&frame_buf)
-            .map_err(|e| ControlError::Other(e.to_string()))?;
+        if let Some(reservation) = &mut reservation {
+            // The staged frames and then the packed entry each take the sequence's size.
+            reservation
+                .grow(frame_buf.len() as u64)
+                .map_err(|e| ControlError::Other(e.to_string()))?;
+        }
+        packer.push_frame(&frame_buf).map_err(|e| {
+            if cache.is_none() {
+                ControlError::Other(format!(
+                    "{e} (image sequences over {} MiB need the asset cache, which is \
+                     unavailable)",
+                    animathio_media::limits::MAX_IN_MEMORY_SEQUENCE_BYTES >> 20
+                ))
+            } else {
+                ControlError::Other(e.to_string())
+            }
+        })?;
+        if let (Some(reservation), Some(named)) = (&mut reservation, &named_staging) {
+            // Release only what has reached the staging file: the free space shows it from
+            // now on. Bytes still in the packer's write buffer stay reserved, so the check
+            // before the packed entry charges every staged byte exactly once.
+            let on_disk = named.as_file().metadata()?.len();
+            reservation.written(on_disk.saturating_sub(staged_on_disk));
+            staged_on_disk = staged_on_disk.max(on_disk);
+        }
         count += 1;
     }
 
@@ -531,9 +577,33 @@ fn pack_sequence_frames(
         )));
     }
     drop(frame_buf);
-    packer
-        .finish()
-        .map_err(|e| ControlError::Other(e.to_string()))
+    let other = |e: animathio_media::MediaError| ControlError::Other(e.to_string());
+    // Streamed into the cache while hashing: never held in memory.
+    if let Some(cache) = cache {
+        if let Some(reservation) = &mut reservation {
+            reservation
+                .grow(packer.container_len())
+                .map_err(|e| ControlError::Other(e.to_string()))?;
+        }
+        let mut metadata = None;
+        let bytes = cache.store_with(|out| {
+            metadata = Some(
+                packer
+                    .finish_to(out)
+                    .map_err(|e| std::io::Error::other(e.to_string()))?,
+            );
+            Ok::<_, std::io::Error>(())
+        });
+        let bytes = bytes?;
+        return Ok((
+            bytes,
+            metadata.ok_or_else(|| ControlError::Other("sequence not packed".into()))?,
+        ));
+    }
+    // The only in-memory conversion, done where the container is packed (off the UI thread
+    // in the editor); callers store the returned handle as is.
+    let (bytes, metadata) = packer.finish().map_err(other)?;
+    Ok((bytes.into(), metadata))
 }
 
 #[allow(clippy::type_complexity)]
@@ -543,16 +613,26 @@ pub fn prepare_sequence_import(
     project: &Project,
     params: &MediaAddSequenceParams,
 ) -> Result<(AssetId, AssetBytes, Command, serde_json::Value), ControlError> {
+    prepare_sequence_import_cached(project, params, None)
+}
+
+#[allow(clippy::type_complexity)]
+/// [`prepare_sequence_import`], streaming the packed container into `cache` (up to
+/// [`animathio_media::limits::MAX_SEQUENCE_BYTES`]) so it is never held in memory. Without
+/// a cache the container is packed in memory (up to
+/// [`animathio_media::limits::MAX_IN_MEMORY_SEQUENCE_BYTES`]).
+pub fn prepare_sequence_import_cached(
+    project: &Project,
+    params: &MediaAddSequenceParams,
+    cache: Option<&AssetCache>,
+) -> Result<(AssetId, AssetBytes, Command, serde_json::Value), ControlError> {
     let dir = SequenceDir::open(&params.directory)?;
     let parsed = SequencePattern::parse(&params.pattern)?;
     let start = resolve_start_number(&dir, &parsed, params.start_number)?;
     let frame_rate = params.frame_rate.unwrap_or_else(|| project.frame_rate());
     let (seq_bytes, summary) =
-        pack_sequence_frames(&dir, &parsed, start, &params.pattern, frame_rate)?;
-    // The only conversion, done where the container is packed (off the UI thread in the
-    // editor); callers store the returned handle as is.
-    let seq_bytes = AssetBytes::from(seq_bytes);
-    let asset_id = AssetId::of(&seq_bytes);
+        pack_sequence_frames(&dir, &parsed, start, &params.pattern, frame_rate, cache)?;
+    let asset_id = seq_bytes.id();
     let asset_name = params.pattern.clone();
     let has_alpha = summary.has_alpha;
     let length = summary.duration;
@@ -764,7 +844,7 @@ mod tests {
         };
         let bytes = handler.assets().get(asset_id).unwrap().clone();
         let info = animathio_media::FilmCraftBackend::new()
-            .probe_bytes("seq", bytes)
+            .probe_asset("seq", &bytes)
             .unwrap();
         assert_eq!(info.kind, MediaKind::Sequence);
         assert_eq!(info.video.unwrap().frame_rate, fps);

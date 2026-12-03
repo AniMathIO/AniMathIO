@@ -13,14 +13,17 @@ pub const MAX_FRAMES: u64 = 1_000_000;
 pub const MAX_SEQUENCE_FRAMES: usize = 10_000;
 /// Maximum encoded bytes accepted for a single PNG frame inside a sequence (64 MiB).
 pub const MAX_SEQUENCE_FRAME_BYTES: usize = 64 * 1024 * 1024;
-/// Maximum total encoded bytes accepted for a PNG image sequence asset (1 GiB).
+/// Maximum total encoded bytes of a PNG image sequence asset held in memory (1 GiB).
 ///
 /// Sequences get their own budget, above [`MAX_INPUT_BYTES`] (256 MiB for single
 /// video/audio inputs), because lossless Blender/Manim renders often exceed 1 MiB per
-/// frame: 300 frames of about 3 MiB fit. It equals the `.amio` per-asset limit. Encoded
-/// assets are fully in memory, so an export holds the project's copy plus one shared
-/// `Arc` copy (about 2 GiB at this cap); a disk-backed sequence source would lift it.
-pub const MAX_SEQUENCE_BYTES: usize = 1024 * 1024 * 1024;
+/// frame: 300 frames of about 3 MiB fit. It equals the `.amio` per-asset memory limit. A
+/// sequence in memory is one shared allocation used by the project, preview and export.
+pub const MAX_IN_MEMORY_SEQUENCE_BYTES: usize = 1024 * 1024 * 1024;
+/// Maximum total encoded bytes of a disk-backed PNG image sequence (64 GiB): the
+/// container lives in the asset cache and frames are read on demand, so memory holds only
+/// the frame index and the decoded frame caches. Room for thousands of lossless 4K frames.
+pub const MAX_SEQUENCE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 /// Maximum native audio sample rate.
 pub const MAX_SAMPLE_RATE: u32 = 192_000;
 /// Maximum interleaved PCM samples in a single request (64 MiB).
