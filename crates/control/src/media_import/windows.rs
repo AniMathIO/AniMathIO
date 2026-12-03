@@ -105,8 +105,29 @@ pub(super) fn open_frame(
 }
 
 #[cfg(test)]
+pub(super) fn try_create_test_symlink(target: &Path, link: &Path) -> bool {
+    use std::io::Write as _;
+
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    match std::os::windows::fs::symlink_file(target, link) {
+        Ok(()) => true,
+        Err(e)
+            if e.kind() == ErrorKind::PermissionDenied
+                || e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) =>
+        {
+            // Write directly to stderr so CI reports skipped coverage on a passing test.
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "skipping Windows file symlink test: {e}");
+            false
+        }
+        Err(e) => panic!("creating test symlink {}: {e}", link.display()),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     #[test]
     fn final_frame_handle_must_belong_to_the_held_directory() {
@@ -123,5 +144,30 @@ mod tests {
             let result = check_frame_path(&directory, &dir_id, &file);
             assert_eq!(result.is_ok(), allowed, "{result:?}");
         }
+    }
+
+    #[test]
+    fn final_frame_path_rejects_an_open_handle_reached_through_a_symlink() {
+        const CONTENT: &[u8] = b"outside frame";
+        let tmp = tempfile::tempdir().unwrap();
+        let inside = tmp.path().join("frames");
+        std::fs::create_dir(&inside).unwrap();
+        let target = tmp.path().join("outside.png");
+        std::fs::write(&target, CONTENT).unwrap();
+        let link = inside.join("frame_0001.png");
+        if !try_create_test_symlink(&target, &link) {
+            return;
+        }
+
+        let (directory, dir_id) = open_directory(&inside).unwrap();
+        let mut file = File::open(link).unwrap();
+        let mut contents = [0; CONTENT.len()];
+        file.read_exact(&mut contents).unwrap();
+        assert_eq!(contents.as_slice(), CONTENT);
+        let err = check_frame_path(&directory, &dir_id, &file).unwrap_err();
+        assert!(
+            matches!(&err, ControlError::InvalidPath(msg) if msg.contains("resolves outside chosen directory")),
+            "{err}"
+        );
     }
 }

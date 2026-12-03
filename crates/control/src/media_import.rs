@@ -905,6 +905,40 @@ mod tests {
         assert!(handler.assets().is_empty());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn sequence_import_rejects_a_frame_file_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        write_png(&dir.path().join("frame_0001.png"), [255, 0, 0, 255]);
+        // A normal open of an in-directory target would pass the final-path check.
+        let target = dir.path().join("target.png");
+        write_png(&target, [0, 255, 0, 255]);
+        let link = dir.path().join("frame_0002.png");
+        if !super::windows::try_create_test_symlink(&target, &link) {
+            return;
+        }
+
+        let mut handler = HeadlessHandler::new();
+        let err = handler
+            .handle(Call::MediaAddSequence {
+                params: MediaAddSequenceParams {
+                    directory: dir.path().to_path_buf(),
+                    pattern: "frame_%04d.png".into(),
+                    start_number: Some(1),
+                    frame_rate: None,
+                    source_script: None,
+                    source_hash: None,
+                },
+            })
+            .unwrap_err();
+        assert!(
+            matches!(&err, ControlError::InvalidPath(msg) if msg.contains("frame is a link") && msg.contains("frame_0002.png")),
+            "{err}"
+        );
+        assert_eq!(handler.project().tracks(), []);
+        assert!(handler.assets().is_empty());
+    }
+
     #[test]
     fn sequence_import_rejects_numbering_gaps() {
         let dir = tempfile::tempdir().unwrap();
