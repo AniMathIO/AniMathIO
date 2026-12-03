@@ -139,7 +139,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         match self.begin_save(path, autosave) {
-            Ok(request) => self.spawn_save(request, None, cx),
+            Ok(request) => Self::spawn_save(request, None, cx),
             // An autosave that cannot run now simply waits for the next tick.
             Err(error) if !autosave => {
                 self.error = Some(error);
@@ -213,7 +213,6 @@ impl Editor {
     /// answering `reply` (a control `project.save`) with the saved path, or else telling the
     /// user.
     pub(super) fn spawn_save(
-        &mut self,
         request: SaveRequest,
         reply: Option<std::sync::mpsc::SyncSender<Result<serde_json::Value, ControlError>>>,
         cx: &mut Context<Self>,

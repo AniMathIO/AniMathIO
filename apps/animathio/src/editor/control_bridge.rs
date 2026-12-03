@@ -268,7 +268,7 @@ impl Editor {
                     .control_save_target(path.clone())
                     .and_then(|target| self.begin_save(target, false).map_err(ControlError::Other));
                 match request {
-                    Ok(request) => self.spawn_save(request, Some(reply), cx),
+                    Ok(request) => Self::spawn_save(request, Some(reply), cx),
                     Err(error) => {
                         let _ = reply.send(Err(error));
                     }
