@@ -4,7 +4,9 @@ use super::*;
 use crate::style::{self, color, hex, tint, tokens::TextRole as _};
 use animathio_core::{AssetMap, SceneClip};
 use animathio_render::Frame;
+use std::collections::VecDeque;
 use std::hash::{Hash as _, Hasher as _};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -30,7 +32,12 @@ impl ViewerState {
     pub(super) fn clear_caches(&mut self) {
         self.source_sizes.clear();
         self.content = None;
-        self.ink_queries.failed.clear();
+        self.ink_queries.clear();
+    }
+
+    /// Accept a finished thumbnail and invalidate the view if it needs to redraw.
+    pub(super) fn poll_ink_queries(&mut self) -> bool {
+        self.ink_queries.poll()
     }
 
     /// Offset of the clip's ink from its own centre, in unit-box fractions (zero without bounds).
@@ -62,19 +69,28 @@ impl Default for ViewerState {
 
 #[derive(Default)]
 struct InkQueries {
-    /// A failed query stays failed across frames, clicks and selection changes. Store only
-    /// the latest parameter hash for each clip.
-    failed: BTreeMap<ClipId, u64>,
-    /// A native host call may outlive our wait. Allow at most one outstanding job and
-    /// never queue more work behind it.
-    pending: Option<Receiver<Option<Frame>>>,
+    /// Finished plugin thumbnails by query key; `None` records a trap or host error. A query
+    /// that outlives the UI budget is never stored here: its worker keeps running and only its
+    /// real result is cached.
+    done: VecDeque<(u64, Option<Arc<Frame>>)>,
+    /// The single outstanding worker. A new query never queues behind it or duplicates it.
+    pending: Option<PendingInk>,
+    /// A finished job left something to redraw; the editor pump reads and clears it.
+    redraw: bool,
+}
+
+struct PendingInk {
+    /// Cleared when the project changes, so an obsolete result cannot enter the cache.
+    key: Option<u64>,
+    receiver: Receiver<Option<Frame>>,
+    /// A query for other inputs is waiting for the worker slot.
+    deferred: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InkQueryError {
     Fallback,
-    /// Another query used up this action's budget. Try again on the next action.
-    Retry,
+    Pending,
 }
 
 fn ink_query_key(clip: &SceneClip, canvas: (u32, u32), host: Option<&PluginHost>) -> u64 {
@@ -94,7 +110,7 @@ fn hash_query_inputs(inputs: &impl serde::Serialize) -> u64 {
     hasher.finish()
 }
 
-pub(super) fn ink_thumbnail_size(canvas: (u32, u32)) -> (u32, u32) {
+fn ink_thumbnail_size(canvas: (u32, u32)) -> (u32, u32) {
     let scale = 480. / canvas.0.max(canvas.1).max(1) as f32;
     (
         ((canvas.0 as f32 * scale).round() as u32).max(1),
@@ -103,13 +119,75 @@ pub(super) fn ink_thumbnail_size(canvas: (u32, u32)) -> (u32, u32) {
 }
 
 impl InkQueries {
+    fn clear(&mut self) {
+        self.done.clear();
+        if let Some(pending) = &mut self.pending {
+            pending.key = None;
+        }
+    }
+
+    fn remember(&mut self, key: u64, frame: Option<Frame>) -> Option<Arc<Frame>> {
+        const MAX_DONE: usize = 4;
+        self.done.retain(|(cached, _)| *cached != key);
+        if self.done.len() >= MAX_DONE {
+            self.done.pop_front();
+        }
+        let frame = frame.map(Arc::new);
+        self.done.push_back((key, frame.clone()));
+        frame
+    }
+
+    /// Take the outstanding job's result and cache it under its key, unless the project
+    /// changed while it ran. Either way the view redraws if it now has a result to show or
+    /// a deferred query can start.
+    fn finish(&mut self, frame: Option<Frame>) -> Option<Arc<Frame>> {
+        let pending = self.pending.take()?;
+        self.redraw |= pending.deferred || pending.key.is_some();
+        self.remember(pending.key?, frame)
+    }
+
+    /// Collect a finished job without waiting.
+    fn collect(&mut self) {
+        let Some(pending) = &self.pending else {
+            return;
+        };
+        let frame = match pending.receiver.try_recv() {
+            Ok(frame) => frame,
+            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Empty) => return,
+        };
+        self.finish(frame);
+    }
+
+    /// Collect a finished job. Returns whether the view should redraw since the last poll.
+    fn poll(&mut self) -> bool {
+        self.collect();
+        std::mem::take(&mut self.redraw)
+    }
+
+    /// Wait up to `budget` for the outstanding job.
+    fn wait(&mut self, budget: Duration) -> Result<Arc<Frame>, InkQueryError> {
+        let Some(pending) = &self.pending else {
+            return Err(InkQueryError::Fallback);
+        };
+        if budget.is_zero() {
+            return Err(InkQueryError::Pending);
+        }
+        let frame = match pending.receiver.recv_timeout(budget) {
+            Ok(frame) => frame,
+            Err(RecvTimeoutError::Disconnected) => None,
+            Err(RecvTimeoutError::Timeout) => return Err(InkQueryError::Pending),
+        };
+        self.finish(frame).ok_or(InkQueryError::Fallback)
+    }
+
     fn render(
         &mut self,
         host: Option<&PluginHost>,
         clip: SceneClip,
         canvas: (u32, u32),
         deadline: Instant,
-    ) -> Result<Frame, InkQueryError> {
+    ) -> Result<Arc<Frame>, InkQueryError> {
         let size = ink_thumbnail_size(canvas);
         let render = move |clip| {
             let scene = Scene {
@@ -120,48 +198,49 @@ impl InkQueries {
             animathio_render::render(&scene, &mut animathio_render::RenderCtx::default(), size).ok()
         };
         if !matches!(clip.kind, ClipKind::Plugin { .. }) {
-            return render(clip).ok_or(InkQueryError::Fallback);
+            return render(clip).map(Arc::new).ok_or(InkQueryError::Fallback);
         }
 
-        let id = clip.id;
-        let key = ink_query_key(&clip, canvas, host);
-        if self.failed.get(&id) == Some(&key) {
-            return Err(InkQueryError::Fallback);
+        // Hash the actual thumbnail inputs, including source time and transform.
+        let key = hash_query_inputs(&(&clip, canvas, host.map_or(0, PluginHost::generation)));
+        // Results can arrive between pump ticks; take them before looking up the cache.
+        self.collect();
+        if let Some((_, frame)) = self.done.iter().rev().find(|(cached, _)| *cached == key) {
+            return frame.clone().ok_or(InkQueryError::Fallback);
         }
-        self.failed.remove(&id);
-
-        if Instant::now() >= deadline
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|job| matches!(job.try_recv(), Err(TryRecvError::Empty)))
+        let budget = deadline.saturating_duration_since(Instant::now());
+        match self
+            .pending
+            .as_ref()
+            .map(|pending| pending.key == Some(key))
         {
-            return Err(InkQueryError::Retry);
-        }
-        self.pending = None;
-
-        if let Some(job) = host.and_then(|host| host.prepare_ui_clip_query(clip, size).ok()) {
-            let (send, receive) = mpsc::channel();
-            let _worker = std::thread::Builder::new()
-                .name("viewer-ink".into())
-                .spawn(move || {
-                    let result = if Instant::now() < deadline {
-                        job().ok().and_then(render)
-                    } else {
-                        None
-                    };
-                    let _ = send.send(result);
-                })
-                .map_err(|_| InkQueryError::Retry)?;
-            match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Some(frame)) => return Ok(frame),
-                Err(RecvTimeoutError::Timeout) => self.pending = Some(receive),
-                Ok(None) | Err(RecvTimeoutError::Disconnected) => {}
+            // A later action keeps waiting for the same job within its own budget.
+            Some(true) => return self.wait(budget),
+            Some(false) => {
+                if let Some(pending) = &mut self.pending {
+                    pending.deferred = true;
+                }
+                return Err(InkQueryError::Pending);
             }
+            None => {}
         }
 
-        self.failed.insert(id, key);
-        Err(InkQueryError::Fallback)
+        let job = host
+            .and_then(|host| host.prepare_ui_clip_query(clip, size).ok())
+            .ok_or(InkQueryError::Fallback)?;
+        let (send, receiver) = mpsc::channel();
+        let _worker = std::thread::Builder::new()
+            .name("viewer-ink".into())
+            .spawn(move || {
+                let _ = send.send(job().ok().and_then(render));
+            })
+            .map_err(|_| InkQueryError::Fallback)?;
+        self.pending = Some(PendingInk {
+            key: Some(key),
+            receiver,
+            deferred: false,
+        });
+        self.wait(budget)
     }
 }
 
@@ -570,7 +649,7 @@ impl Editor {
         self.selected_visual_until(Instant::now() + INK_QUERY_TIMEOUT)
     }
 
-    fn selected_visual_until(
+    pub(super) fn selected_visual_until(
         &mut self,
         deadline: Instant,
     ) -> Option<(ClipId, Transform, Transform)> {
@@ -598,6 +677,13 @@ impl Editor {
     #[cfg(test)]
     pub(super) fn drop_content_cache(&mut self) {
         self.viewer_state.content = None;
+        self.viewer_state.ink_queries.clear();
+    }
+
+    /// Whether a plugin ink query is still running on its worker.
+    #[cfg(test)]
+    pub(super) fn ink_query_running(&self) -> bool {
+        self.viewer_state.ink_queries.pending.is_some()
     }
 
     /// The ink bounds of a generated clip, recomputed only when what it draws changes (and not
@@ -616,12 +702,6 @@ impl Editor {
     ) -> Option<ContentRect> {
         let host = self.plugin_host.as_ref();
         let query_key = ink_query_key(clip, canvas, host);
-        let queries = &mut self.viewer_state.ink_queries;
-        if queries.failed.get(&clip.id) == Some(&query_key) {
-            self.viewer_state.content = None;
-            return None;
-        }
-        queries.failed.remove(&clip.id);
         let output_frame = self
             .project
             .frame_rate()
@@ -1206,9 +1286,8 @@ mod tests {
         let mut host = PluginHost::with_limits(
             cache.path(),
             SandboxLimits {
-                // A normal render of this plugin would keep running for seconds.
+                // Force the loop to outlive the UI budget and eventually hit the epoch limit.
                 fuel_per_call: u64::MAX / 2,
-                epoch_deadline_ticks: 1000,
                 ..SandboxLimits::default()
             },
         )
@@ -1230,7 +1309,7 @@ mod tests {
                 size,
                 start + INK_QUERY_TIMEOUT
             ),
-            Err(InkQueryError::Fallback)
+            Err(InkQueryError::Pending)
         );
         assert!(start.elapsed() < Duration::from_millis(500));
 
@@ -1246,17 +1325,6 @@ mod tests {
             start + INK_QUERY_TIMEOUT,
         ));
         assert!(start.elapsed() < Duration::from_millis(500));
-
-        let key = ink_query_key(&clip, size, Some(&host));
-        assert_eq!(gizmo.failed.get(&clip.id), Some(&key));
-        assert_eq!(picking.failed.get(&clip.id), Some(&key));
-        clip.source_time = Time(TICKS_PER_SECOND);
-        // Picking cached the fallback for the gizmo too, including after a frame
-        // change. An exhausted deadline would otherwise yield Retry.
-        assert_eq!(
-            content_rect_of(&mut picking, Some(&host), &clip, size, Instant::now()),
-            Err(InkQueryError::Fallback)
-        );
         assert!(!scene_clip_has_ink(
             &mut picking,
             Some(&host),
@@ -1266,17 +1334,22 @@ mod tests {
             outside,
             Instant::now(),
         ));
-        clip.params
-            .insert("radius".into(), animathio_core::ParamValue::Number(50.));
+
+        // The trap is a real result: once the worker reports it, the fallback is cached and
+        // no new worker starts for the same inputs.
+        let until = Instant::now() + Duration::from_secs(30);
+        while !gizmo.poll() {
+            assert!(Instant::now() < until, "the looping worker never trapped");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(
-            content_rect_of(&mut picking, Some(&host), &clip, size, Instant::now()),
-            Err(InkQueryError::Retry)
+            content_rect_of(&mut gizmo, Some(&host), &clip, size, Instant::now()),
+            Err(InkQueryError::Fallback)
         );
-        assert!(!picking.failed.contains_key(&clip.id));
+        assert!(gizmo.pending.is_none());
     }
 
-    #[core::prelude::v1::test]
-    fn normal_plugin_keeps_exact_bounds_and_ink_picking() {
+    fn hello_host() -> (tempfile::TempDir, PluginHost, SceneClip) {
         let cache = tempfile::tempdir().unwrap();
         let mut host = PluginHost::new(cache.path()).unwrap();
         let package = PluginPackage::from_bytes(include_bytes!(
@@ -1284,6 +1357,64 @@ mod tests {
         ))
         .unwrap();
         let clip = generated_clip(host.load_plugin_package(package).unwrap());
+        (cache, host, clip)
+    }
+
+    #[core::prelude::v1::test]
+    fn expired_ui_budget_still_converges_to_exact_ink() {
+        let (_cache, mut host, clip) = hello_host();
+        let size = (480, 480);
+        let mut queries = InkQueries::default();
+        // An expired action budget makes the initial fallback deterministic even
+        // with a quick plugin. The same worker must still populate the cache.
+        assert_eq!(
+            content_rect_of(&mut queries, Some(&host), &clip, size, Instant::now()),
+            Err(InkQueryError::Pending)
+        );
+        let until = Instant::now() + Duration::from_secs(3);
+        while !queries.poll() {
+            assert!(
+                Instant::now() < until,
+                "the ink worker did not publish a result"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let reference = host.resolve(
+            &Scene {
+                canvas: size,
+                clips: vec![clip.clone()],
+                background: [0; 4],
+            },
+            size,
+        );
+        let expected = content_rect_of(
+            &mut queries,
+            None,
+            &reference.clips[0],
+            size,
+            Instant::now(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            content_rect_of(&mut queries, Some(&host), &clip, size, Instant::now()),
+            Ok(Some(expected))
+        );
+        let stage = Bounds::new(Point::default(), gpui::size(px(480.), px(480.)));
+        assert!(!scene_clip_has_ink(
+            &mut queries,
+            Some(&host),
+            &clip,
+            size,
+            stage,
+            point(px(40.), px(40.)),
+            Instant::now(),
+        ));
+    }
+
+    #[core::prelude::v1::test]
+    fn normal_plugin_keeps_exact_bounds_and_ink_picking() {
+        let (_cache, mut host, clip) = hello_host();
         let size = (480, 480);
         let stage = Bounds::new(Point::default(), gpui::size(px(480.), px(480.)));
 
@@ -1305,9 +1436,8 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        // Leave headroom for scheduling on a loaded CI runner. The store still
-        // applies the short fuel and epoch budgets.
-        let deadline = || Instant::now() + Duration::from_millis(500);
+        // Leave headroom for scheduling on a loaded CI runner.
+        let deadline = || Instant::now() + Duration::from_secs(3);
         let actual = content_rect_of(&mut queries, Some(&host), &clip, size, deadline())
             .unwrap()
             .unwrap();
@@ -1330,7 +1460,6 @@ mod tests {
             point(px(40.), px(40.)),
             deadline(),
         ));
-        assert!(queries.failed.is_empty());
     }
 
     #[core::prelude::v1::test]

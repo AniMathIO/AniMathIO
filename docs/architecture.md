@@ -118,11 +118,15 @@ number scrubbing and the viewer's transform gizmo all preview through it, so one
 gesture is one history entry). The gizmo maths in `viewer` shares the renderer's
 canvas mapping and builds its edit with `inspector::transform_edit_commands`, which
 merges plain properties into one `SetTransform` and keyframes animated ones. The viewer
-runs plugin ink queries for gizmos and picking on a worker with reduced fuel and epoch
-limits. Each viewer action waits up to 50 ms for them in total. A trap or timeout falls
-back to the full clip rectangle, cached by clip and evaluated parameters across frames
-and shared by both queries. Changes to parameters, canvas size or the loaded plugin set
-allow a new query. Preview and export keep their render budgets. `editing.rs` holds pure
+runs plugin ink queries for gizmos and picking on one worker thread under the normal fuel
+and epoch limits. Each viewer action waits up to 50 ms for them in total and uses the
+full clip rectangle for that frame if the query is still running. A timeout is never
+cached: the worker keeps going, later actions wait on the same job instead of starting
+another, and the editor's 25 ms pump collects the result, caches it and redraws. The
+cache is keyed by the evaluated clip, canvas size and loaded plugin set, so a result for
+older parameters never applies to newer ones, and a project change discards in-flight
+results. A trap or host error is a real result and is cached as the full-rectangle
+fallback for those inputs. Preview and export keep their render budgets. `editing.rs` holds pure
 shuttle, in/out, blade and ripple command planning. In/out points and tool mode stay
 in view state. Ripple trim uses one `Command::Batch` on the source track;
 Shift+Delete uses `RippleDelete`. The ruler and export range share half-open bounds.

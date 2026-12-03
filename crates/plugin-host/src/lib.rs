@@ -189,16 +189,6 @@ pub(crate) const MAX_EFFECTS_PER_PLUGIN: usize = 64;
 /// How often the epoch ticker advances the engine epoch.
 const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
 
-/// The viewer only needs a small thumbnail for ink queries.
-const UI_QUERY_FUEL: u64 = 20_000_000;
-const UI_QUERY_DEADLINE_TICKS: u64 = 5;
-
-/// Clamp a fresh store's execution budget for an editor ink query.
-fn limit_ui_query(store: &mut Store<HostState>, fuel: u64, ticks: u64) {
-    let _ = store.set_fuel(fuel.min(UI_QUERY_FUEL));
-    store.set_epoch_deadline(ticks.min(UI_QUERY_DEADLINE_TICKS));
-}
-
 /// Resource limits applied to sandboxed plugin execution.
 #[derive(Clone, Copy, Debug)]
 pub struct SandboxLimits {
@@ -1404,7 +1394,6 @@ impl PluginHost {
             &wit_params,
             time_ticks,
             canvas_size,
-            false,
         )?;
         self.raster_cache.put(cache_key, frame.clone());
         Ok(frame)
@@ -1459,9 +1448,9 @@ impl PluginHost {
 
     /// Prepare a single viewer ink query against the currently loaded component.
     ///
-    /// Run the returned job off the UI thread: the shorter fuel and epoch budget bounds
-    /// guest execution, while a native host import can still take time to return. Queries
-    /// use fresh stores and leave the normal render caches and sandbox budgets alone.
+    /// Run the returned job off the UI thread. It can finish within the normal sandbox
+    /// budget after the viewer has stopped waiting. Queries use fresh stores and leave
+    /// the normal render caches alone.
     pub fn prepare_ui_clip_query(
         &self,
         mut clip: SceneClip,
@@ -1493,12 +1482,10 @@ impl PluginHost {
             let params = build_wit_params(&manifest, &clip.params, params);
             let time = clip.source_time.0;
             clip.kind = if let Some(raster) = raster {
-                ClipKind::Raster(
-                    raster.render(&engine, &typeset, limits, &params, time, size, true)?,
-                )
+                ClipKind::Raster(raster.render(&engine, &typeset, limits, &params, time, size)?)
             } else {
                 let pre = compat::Pre::new(linker.instantiate_pre(&component)?, legacy);
-                let mut store = build_store(
+                let store = build_store(
                     &engine,
                     WasiCtxBuilder::new().build(),
                     font_data,
@@ -1506,11 +1493,6 @@ impl PluginHost {
                     sandbox_store_limits(&limits),
                     (limits.fuel_per_call, limits.epoch_deadline_ticks),
                     limits,
-                );
-                limit_ui_query(
-                    &mut store,
-                    limits.fuel_per_call,
-                    limits.epoch_deadline_ticks,
                 );
                 ClipKind::Vector(render_vector_source(&pre, store, &params, time, size)?)
             };
