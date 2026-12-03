@@ -901,7 +901,7 @@ mod tests {
             matches!(&err, ControlError::InvalidPath(msg) if msg.contains("frame is a link") && msg.contains("frame_0002.png")),
             "{err}"
         );
-        assert!(handler.project().tracks().is_empty());
+        assert_eq!(handler.project().tracks(), []);
         assert!(handler.assets().is_empty());
     }
 
