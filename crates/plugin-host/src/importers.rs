@@ -544,28 +544,11 @@ fn open_confined(
     relative: &Path,
     before_open: &mut dyn FnMut(),
 ) -> Result<(std::fs::File, u64), Confined> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_READ, GetFinalPathNameByHandleW,
+        FILE_SHARE_READ,
     };
-    fn real_path(file: &std::fs::File) -> Result<PathBuf, Confined> {
-        use std::os::windows::ffi::OsStringExt;
-        let mut buf = vec![0u16; 32768];
-        // SAFETY: the file owns a live handle and buf is writable for its full length.
-        let n = unsafe {
-            GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0)
-        };
-        if n == 0 {
-            return Err(Confined::Io(std::io::Error::last_os_error()));
-        }
-        if n as usize >= buf.len() {
-            return Err(Confined::Escape);
-        }
-        Ok(PathBuf::from(std::ffi::OsString::from_wide(
-            &buf[..n as usize],
-        )))
-    }
     fn open(path: &Path) -> Result<std::fs::File, Confined> {
         use std::os::windows::fs::MetadataExt;
         let file = std::fs::OpenOptions::new()
@@ -582,7 +565,7 @@ fn open_confined(
         Ok(file)
     }
     let root = open(dir)?;
-    let base = real_path(&root)?;
+    let base = crate::windows_fs::final_path(&root).map_err(Confined::Io)?;
     let mut held = vec![root];
     let mut path = base.clone();
     let mut parts = relative.components().peekable();
@@ -590,7 +573,7 @@ fn open_confined(
         path.push(part.as_os_str());
         before_open();
         let file = open(&path)?;
-        let actual = real_path(&file)?;
+        let actual = crate::windows_fs::final_path(&file).map_err(Confined::Io)?;
         if !actual.starts_with(&base) || actual != path {
             return Err(Confined::Escape);
         }

@@ -118,6 +118,9 @@ mod importers;
 mod presets;
 mod raster;
 mod text_layout;
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod windows_fs;
 pub use audio::AudioEffectHandle;
 pub use community::{
     CommunityError, CommunitySettings, CommunityStore, InstallOutcome, InstalledPlugin,
