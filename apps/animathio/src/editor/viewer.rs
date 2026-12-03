@@ -18,6 +18,7 @@ pub(super) struct ViewerState {
     source_sizes: BTreeMap<AssetId, Option<(u32, u32)>>,
     /// Ink bounds of the selected generated clip, keyed by what determines them.
     content: Option<ContentCache>,
+    pending_content: Option<ContentQuery>,
     ink_queries: InkQueries,
     pub grid: bool,
     pub checker: bool,
@@ -32,6 +33,7 @@ impl ViewerState {
     pub(super) fn clear_caches(&mut self) {
         self.source_sizes.clear();
         self.content = None;
+        self.pending_content = None;
         self.ink_queries.clear();
     }
 
@@ -56,6 +58,7 @@ impl Default for ViewerState {
             bounds: Bounds::default(),
             source_sizes: BTreeMap::new(),
             content: None,
+            pending_content: None,
             ink_queries: InkQueries::default(),
             grid: false,
             checker: false,
@@ -77,6 +80,8 @@ struct InkQueries {
     pending: Option<PendingInk>,
     /// A finished job left something to redraw; the editor pump reads and clears it.
     redraw: bool,
+    #[cfg(test)]
+    blocking_waits: usize,
 }
 
 struct PendingInk {
@@ -93,13 +98,8 @@ enum InkQueryError {
     Pending,
 }
 
-fn ink_query_key(clip: &SceneClip, canvas: (u32, u32), host: Option<&PluginHost>) -> u64 {
-    hash_query_inputs(&(
-        &clip.kind,
-        &clip.params,
-        canvas,
-        host.map_or(0, PluginHost::generation),
-    ))
+fn ink_query_key(clip: &SceneClip, canvas: (u32, u32), plugin_generation: u64) -> u64 {
+    hash_query_inputs(&(&clip.kind, &clip.params, canvas, plugin_generation))
 }
 
 fn hash_query_inputs(inputs: &impl serde::Serialize) -> u64 {
@@ -172,6 +172,10 @@ impl InkQueries {
         };
         if budget.is_zero() {
             return Err(InkQueryError::Pending);
+        }
+        #[cfg(test)]
+        {
+            self.blocking_waits += 1;
         }
         let frame = match pending.receiver.recv_timeout(budget) {
             Ok(frame) => frame,
@@ -247,8 +251,17 @@ impl InkQueries {
 /// The ink bounds last computed for one clip and the key they were computed for.
 struct ContentCache {
     id: ClipId,
-    key: u64,
+    /// A fallback computed during playback must be reconsidered when playback stops.
+    key: Option<u64>,
     rect: Option<ContentRect>,
+}
+
+/// Inputs of an unfinished gizmo query that playback can keep through frame changes.
+struct ContentQuery {
+    clip: SceneClip,
+    canvas: (u32, u32),
+    plugin_generation: u64,
+    key: u64,
 }
 
 /// Where a generated clip actually draws, inside its own unit box (which spans -0.5..0.5 on both
@@ -677,6 +690,7 @@ impl Editor {
     #[cfg(test)]
     pub(super) fn drop_content_cache(&mut self) {
         self.viewer_state.content = None;
+        self.viewer_state.pending_content = None;
         self.viewer_state.ink_queries.clear();
     }
 
@@ -686,8 +700,14 @@ impl Editor {
         self.viewer_state.ink_queries.pending.is_some()
     }
 
-    /// The ink bounds of a generated clip, recomputed only when what it draws changes (and not
-    /// at all while playing, when the last bounds stay). The key quantises the playhead to
+    /// How many plugin ink queries entered a blocking wait.
+    #[cfg(test)]
+    pub(super) fn ink_query_wait_count(&self) -> usize {
+        self.viewer_state.ink_queries.blocking_waits
+    }
+
+    /// The ink bounds of a generated clip. Playback holds existing bounds and collects
+    /// unfinished bounds without waiting. When paused, the key quantises the playhead to
     /// the *output* frame index: plugin clips draw at the retimed `source_time`, which below
     /// 1x speed advances by less than one source frame per output frame, so a source-time
     /// key served stale bounds across several frames. Scrubbing inside one output frame
@@ -701,7 +721,8 @@ impl Editor {
         deadline: Instant,
     ) -> Option<ContentRect> {
         let host = self.plugin_host.as_ref();
-        let query_key = ink_query_key(clip, canvas, host);
+        let plugin_generation = host.map_or(0, PluginHost::generation);
+        let query_key = ink_query_key(clip, canvas, plugin_generation);
         let output_frame = self
             .project
             .frame_rate()
@@ -713,19 +734,48 @@ impl Editor {
         let key = hash_query_inputs(&(query_key, output_frame, retime));
         if let Some(cache) = &self.viewer_state.content
             && cache.id == clip.id
-            && (cache.key == key || self.playing)
+            && (cache.key == Some(key) || self.playing)
         {
             return cache.rect;
         }
-        let Ok(rect) = content_rect_of(
+        // Keep querying the same frame through playback, so its worker can tighten the
+        // box even after the playhead moves. Keep that frame's key for queries after pause.
+        let pending = self.viewer_state.pending_content.take().filter(|query| {
+            self.playing
+                && query.clip.id == clip.id
+                && query.canvas == canvas
+                && query.plugin_generation == plugin_generation
+        });
+        let (query_clip, content_key) = pending
+            .as_ref()
+            .map_or((clip, key), |query| (&query.clip, query.key));
+        let deadline = if self.playing {
+            Instant::now()
+        } else {
+            deadline
+        };
+        let (key, rect) = match content_rect_of(
             &mut self.viewer_state.ink_queries,
             host,
-            clip,
+            query_clip,
             canvas,
             deadline,
-        ) else {
-            self.viewer_state.content = None;
-            return None;
+        ) {
+            Ok(rect) => (Some(content_key), rect),
+            Err(InkQueryError::Fallback) if self.playing => (None, None),
+            Err(error) => {
+                self.viewer_state.content = None;
+                if error == InkQueryError::Pending {
+                    self.viewer_state.pending_content =
+                        Some(pending.unwrap_or_else(|| ContentQuery {
+                            clip: clip.clone(),
+                            canvas,
+                            plugin_generation,
+                            key,
+                        }));
+                }
+                return None;
+            }
         };
         self.viewer_state.content = Some(ContentCache {
             id: clip.id,
@@ -1358,6 +1408,28 @@ mod tests {
         .unwrap();
         let clip = generated_clip(host.load_plugin_package(package).unwrap());
         (cache, host, clip)
+    }
+
+    #[core::prelude::v1::test]
+    fn clearing_ink_queries_discards_an_in_flight_result() {
+        let (send, receiver) = mpsc::channel();
+        let mut queries = InkQueries {
+            pending: Some(PendingInk {
+                key: Some(1),
+                receiver,
+                deferred: false,
+            }),
+            ..InkQueries::default()
+        };
+        queries.clear();
+        send.send(Some(Frame {
+            size: (1, 1),
+            pixels: vec![255; 4],
+        }))
+        .unwrap();
+        assert!(!queries.poll());
+        assert!(queries.pending.is_none());
+        assert!(queries.done.is_empty());
     }
 
     #[core::prelude::v1::test]

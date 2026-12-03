@@ -143,6 +143,54 @@ fn timed_out_ink_queries_later_converge_to_the_real_box(cx: &mut gpui::TestAppCo
     assert_eq!(again, fitted);
 }
 
+#[gpui::test]
+fn selected_plugin_ink_queries_do_not_wait_during_playback(cx: &mut gpui::TestAppContext) {
+    if !require_plugins("selected_plugin_ink_queries_do_not_wait_during_playback") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| {
+        e.add_math_default(MathObjectKind::Latex, Time(0), cx);
+        e.playing = true;
+        let waits = e.ink_query_wait_count();
+        // A generous caller budget makes the wait-count assertion independent of plugin speed.
+        let deadline = || Instant::now() + Duration::from_secs(30);
+        let (_, raw, fallback) = e
+            .selected_visual_until(deadline())
+            .expect("selected formula");
+        assert_eq!(e.ink_query_wait_count(), waits);
+        assert_eq!(fallback, raw);
+        assert!(e.ink_query_running(), "the cold thumbnail started a worker");
+
+        e.position = e
+            .project
+            .frame_rate()
+            .frame_to_time(1, Rounding::Nearest)
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while e.ink_query_running() {
+            if !e.viewer_state.poll_ink_queries() {
+                assert!(Instant::now() < until, "the ink worker did not finish");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let (_, raw, fitted) = e
+            .selected_visual_until(deadline())
+            .expect("selected formula");
+        assert_eq!(e.ink_query_wait_count(), waits);
+        assert_ne!(
+            fitted, raw,
+            "reuse the finished thumbnail from the first frame"
+        );
+        assert!(
+            !e.ink_query_running(),
+            "do not start a thumbnail for the next frame"
+        );
+        e.playing = false;
+    });
+}
+
 /// Text, formulas and shapes select with a box around what they draw, not around the canvas.
 #[gpui::test]
 fn generated_clips_select_with_a_box_that_hugs_their_ink(cx: &mut gpui::TestAppContext) {
