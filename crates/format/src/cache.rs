@@ -93,7 +93,9 @@ impl AssetCache {
         }
     }
 
-    /// Test hook: treat the file system as having `available` of `total` bytes free.
+    /// Test hook: treat the file system as having `available` of `total` bytes free, less
+    /// whatever the cache directory holds at the time of each check (entries and staged or
+    /// temporary files), as a real file system would show.
     #[doc(hidden)]
     #[must_use]
     pub fn with_free_space(&self, available: u64, total: u64) -> Self {
@@ -191,7 +193,14 @@ impl AssetCache {
         let mut reserved = RESERVED.lock().unwrap_or_else(PoisonError::into_inner);
         let held = reserved.get(&self.dir).copied().unwrap_or(0);
         let wanted = held.saturating_add(bytes);
-        if let Some((available, total)) = self.free_space.or_else(|| free_space(&self.dir)) {
+        let space = match self.free_space {
+            // Simulated: the file system shrinks as files appear in the cache directory.
+            Some((available, total)) => {
+                Some((available.saturating_sub(dir_usage(&self.dir)), total))
+            }
+            None => free_space(&self.dir),
+        };
+        if let Some((available, total)) = space {
             let floor = MIN_FREE_BYTES.max(total / 20);
             if available.saturating_sub(wanted) < floor {
                 return Err(Error::Invalid(format!(
@@ -222,9 +231,27 @@ impl AssetCache {
         }
     }
 
+    /// A temporary file in the cache directory for data staged before a store: removed on
+    /// drop, pruned like any abandoned temporary file, and (unlike an unnamed one) visible
+    /// in the directory, so the space it takes shows up where the cache's space is checked.
+    pub fn temp_file(&self) -> io::Result<tempfile::NamedTempFile> {
+        tempfile::Builder::new()
+            .prefix(TEMP_PREFIX)
+            .tempfile_in(&self.dir)
+    }
+
     /// Remove entries a failed load created (see [`Stored::created`]). Best effort; open
-    /// readers keep working on Unix.
+    /// readers keep working on Unix. A cancelled load (see [`Self::with_cancel`]) keeps
+    /// them: they are complete and verified, and the load that superseded it may already be
+    /// reading them.
     pub fn discard(&self, ids: &[AssetId]) {
+        if self
+            .cancel
+            .as_deref()
+            .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+        {
+            return;
+        }
         for id in ids {
             self.remove(id);
         }
@@ -261,7 +288,12 @@ impl AssetCache {
         self.check_cancelled()?;
         let path = self.path(&id);
         match temporary.persist_noclobber(&path) {
-            Ok(_) => {}
+            // Read from the verified handle itself: reopening by path could find an entry
+            // that was removed or replaced in between.
+            Ok(file) => Ok(Stored {
+                bytes: AssetBytes::from_source(Arc::new(CachedFile { id, len, file })),
+                created: true,
+            }),
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                 // Another writer stored the same content first, or the entry changed on disk:
                 // keep it only if it still matches, else replace it with the verified copy.
@@ -274,18 +306,10 @@ impl AssetCache {
                     });
                 }
                 self.check_cancelled()?;
-                return Ok(replace_entry(error.file, &path, id, len));
+                Ok(replace_entry(error.file, &path, id, len))
             }
-            Err(error) => return Err(error.error.into()),
+            Err(error) => Err(error.error.into()),
         }
-        let bytes = self
-            .get(&id)?
-            .filter(|bytes| bytes.len() == len)
-            .ok_or_else(|| invalid("cached asset length mismatch"))?;
-        Ok(Stored {
-            bytes,
-            created: true,
-        })
     }
 
     /// Whether a cache entry still hashes to its name (it may have been changed on disk).
@@ -376,6 +400,14 @@ impl Reservation {
         self.cache.add_reserved(bytes)?;
         self.bytes = self.bytes.saturating_add(bytes);
         Ok(())
+    }
+
+    /// Record that `bytes` of the reservation are now on disk: the file system's free space
+    /// already shows them, so holding them too would count them twice.
+    pub fn written(&mut self, bytes: u64) {
+        let bytes = bytes.min(self.bytes);
+        self.cache.release(bytes);
+        self.bytes -= bytes;
     }
 }
 
@@ -476,6 +508,20 @@ fn free_space(dir: &Path) -> Option<(u64, u64)> {
 #[cfg(not(unix))]
 fn free_space(_dir: &Path) -> Option<(u64, u64)> {
     None
+}
+
+/// Bytes in the regular files directly in `dir`, for the simulated free space. Each file is
+/// queried by path: a directory listing can report a stale size for a file still being
+/// written (Windows).
+fn dir_usage(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| fs::metadata(entry.path()).ok())
+        .filter(fs::Metadata::is_file)
+        .map(|metadata| metadata.len())
+        .sum()
 }
 
 fn check_cancel(cancel: Option<&AtomicBool>) -> io::Result<()> {
@@ -772,6 +818,34 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         // The reservation was released with the failed store.
         assert!(!RESERVED.lock().unwrap().contains_key(dir.path()));
+    }
+
+    /// #418 review: entries a cancelled load published are complete and verified, and the
+    /// load that superseded it may be reading them, so its cleanup keeps them.
+    #[test]
+    fn cancelled_loads_keep_what_they_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cache = AssetCache::open(dir.path())
+            .unwrap()
+            .with_cancel(Arc::clone(&cancel));
+        let id = AssetId::of(b"kept");
+        let stored = cache
+            .store_tracked(&b"kept"[..], 100, Some(&id), Some(4))
+            .unwrap();
+        assert!(stored.created);
+        cancel.store(true, Ordering::Relaxed);
+        cache.discard(std::slice::from_ref(&id));
+        assert!(cache.path(&id).exists());
+        // Closed first: Windows keeps a deleted file that is still open visible.
+        drop(stored);
+        AssetCache::open(dir.path())
+            .unwrap()
+            .discard(std::slice::from_ref(&id));
+        assert!(
+            !cache.path(&id).exists(),
+            "a failed, uncancelled load cleans up"
+        );
     }
 
     #[cfg(unix)]

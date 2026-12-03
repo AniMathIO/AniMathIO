@@ -262,46 +262,17 @@ impl Editor {
                 continue;
             }
             if let Call::ProjectSave { path } = &call {
-                if self.save_pending {
-                    let _ =
-                        reply.send(Err(ControlError::Other("a save is already running".into())));
-                    continue;
+                // The same coordinator as a menu save: refused while another save runs or
+                // while the target is being opened, and finished by session.
+                let request = self
+                    .control_save_target(path.clone())
+                    .and_then(|target| self.begin_save(target, false).map_err(ControlError::Other));
+                match request {
+                    Ok(request) => self.spawn_save(request, Some(reply), cx),
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
                 }
-                self.save_pending = true;
-                let target = path.clone().or_else(|| self.path.clone());
-                let project = self.project.clone();
-                let assets = self.assets.clone();
-                let generation = self.audio_generation;
-                let original_path = self.path.clone();
-                cx.spawn(async move |this, cx| {
-                    let result = cx
-                        .background_spawn(async move {
-                            let target = target.ok_or_else(|| {
-                                ControlError::Unsupported("project has never been saved".into())
-                            })?;
-                            let target = validate_output_file(&target)?;
-                            write_project(&target, &project, &assets)
-                                .map_err(ControlError::Other)?;
-                            Ok::<_, ControlError>(target)
-                        })
-                        .await;
-                    let _ = this.update(cx, |editor, cx| {
-                        editor.save_pending = false;
-                        let result = result.and_then(|target| {
-                            if editor.path == original_path {
-                                editor.path = Some(target.clone());
-                            }
-                            if generation == editor.audio_generation {
-                                editor.dirty = false;
-                            }
-                            editor.recent.add(&target);
-                            Ok(serde_json::to_value(target.display().to_string())?)
-                        });
-                        let _ = reply.send(result);
-                        cx.notify();
-                    });
-                })
-                .detach();
                 continue;
             }
             if let Call::RenderFrame { .. } = &call {
@@ -382,6 +353,17 @@ impl Editor {
         }
     }
 
+    /// Where a control `project.save` writes: `path`, else the project's own file.
+    pub(super) fn control_save_target(
+        &self,
+        path: Option<PathBuf>,
+    ) -> Result<PathBuf, ControlError> {
+        let target = path
+            .or_else(|| self.path.clone())
+            .ok_or_else(|| ControlError::Unsupported("project has never been saved".to_owned()))?;
+        validate_output_file(&target)
+    }
+
     pub(super) fn handle_control_call(
         &mut self,
         call: Call,
@@ -410,16 +392,14 @@ impl Editor {
                 serde_json::to_value(())?
             }
             Call::ProjectSave { path } => {
-                let target = path.or_else(|| self.path.clone()).ok_or_else(|| {
-                    ControlError::Unsupported("project has never been saved".to_owned())
-                })?;
-                let target = validate_output_file(&target)?;
-                write_project(&target, &self.project, &self.assets).map_err(ControlError::Other)?;
-                self.path = Some(target.clone());
-                self.dirty = false;
-                self.last_autosave = Instant::now();
-                self.recent.add(&target);
-                serde_json::to_value(target.display().to_string())?
+                let target = self.control_save_target(path)?;
+                let request = self
+                    .begin_save(target, false)
+                    .map_err(ControlError::Other)?;
+                let written = write_project(&request.path, &self.project, &self.assets);
+                self.finish_save(&request, written)
+                    .map_err(ControlError::Other)?;
+                serde_json::to_value(request.path.display().to_string())?
             }
             Call::CommandApply { command } => {
                 if command.is_internal() {

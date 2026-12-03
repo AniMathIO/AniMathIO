@@ -138,62 +138,111 @@ impl Editor {
         autosave: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.save_pending {
-            if !autosave {
-                self.error =
-                    Some("A save is already running. Save again when it has finished.".into());
+        match self.begin_save(path, autosave) {
+            Ok(request) => self.spawn_save(request, None, cx),
+            // An autosave that cannot run now simply waits for the next tick.
+            Err(error) if !autosave => {
+                self.error = Some(error);
+                cx.notify();
             }
-            return;
+            Err(_) => {}
+        }
+    }
+
+    /// Start saving the current project to `path`, the one entry point for every save
+    /// (menu, autosave, control): refuses while another save runs or while `path` is being
+    /// opened, and marks `path` as being written so it is not opened meanwhile.
+    pub(super) fn begin_save(
+        &mut self,
+        path: PathBuf,
+        autosave: bool,
+    ) -> Result<SaveRequest, String> {
+        if self.save_pending {
+            return Err("A save is already running. Save again when it has finished.".into());
         }
         if self
             .opening
             .as_ref()
-            .is_some_and(|(opening, _)| *opening == path)
+            .is_some_and(|(opening, _)| same_path(opening, &path))
         {
-            if !autosave {
-                self.error = Some(format!(
-                    "{} is still being opened. Save again when it has opened.",
-                    file_name(&path)
-                ));
-            }
-            return;
+            return Err(format!(
+                "{} is still being opened. Save again when it has opened.",
+                file_name(&path)
+            ));
         }
         self.save_pending = true;
         self.save_target = Some(path.clone());
-        let session = self.project_session;
-        let project = self.project.clone();
-        let assets = self.assets.clone();
-        let generation = self.audio_generation;
-        let original_path = self.path.clone();
-        let name = file_name(&path);
         self.last_autosave = Instant::now();
+        Ok(SaveRequest {
+            path,
+            autosave,
+            session: self.project_session,
+            generation: self.audio_generation,
+            original_path: self.path.clone(),
+            project: self.project.clone(),
+            assets: self.assets.clone(),
+        })
+    }
+
+    /// Finish a save started by [`Editor::begin_save`]. A project opened or created meanwhile
+    /// (even from this same file) is not the one that was saved: its path and unsaved state
+    /// stay as they are.
+    pub(super) fn finish_save(
+        &mut self,
+        request: &SaveRequest,
+        result: Result<(), String>,
+    ) -> Result<(), String> {
+        self.save_pending = false;
+        self.save_target = None;
+        let name = file_name(&request.path);
+        result.map_err(|error| format!("Could not save {name}: {error}"))?;
+        if !request.autosave {
+            let same_project = self.project_session == request.session;
+            if same_project && self.path == request.original_path {
+                self.path = Some(request.path.clone());
+            }
+            if same_project && self.audio_generation == request.generation {
+                self.dirty = false;
+            }
+            self.recent.add(&request.path);
+        }
+        Ok(())
+    }
+
+    /// Write `request` in the background and finish it with [`Editor::finish_save`],
+    /// answering `reply` (a control `project.save`) with the saved path, or else telling the
+    /// user.
+    pub(super) fn spawn_save(
+        &mut self,
+        request: SaveRequest,
+        reply: Option<std::sync::mpsc::SyncSender<Result<serde_json::Value, ControlError>>>,
+        cx: &mut Context<Self>,
+    ) {
+        let destination = request.path.clone();
+        let project = request.project.clone();
+        let assets = request.assets.clone();
         cx.spawn(async move |this, cx| {
-            let destination = path.clone();
             let result = cx
                 .background_spawn(async move { write_project(&destination, &project, &assets) })
                 .await;
             let _ = this.update(cx, |editor, cx| {
-                editor.save_pending = false;
-                editor.save_target = None;
-                // A project opened or created meanwhile (even from this same file) is not the
-                // one that was saved: its path and unsaved state stay as they are.
-                let same_project = editor.project_session == session;
-                match result {
-                    Ok(()) if !autosave => {
-                        if same_project && editor.path == original_path {
-                            editor.path = Some(path.clone());
+                let result = editor.finish_save(&request, result);
+                if let Some(reply) = reply {
+                    let _ = reply.send(
+                        result
+                            .map(|()| serde_json::Value::String(request.path.display().to_string()))
+                            .map_err(ControlError::Other),
+                    );
+                } else {
+                    match result {
+                        Ok(()) if !request.autosave => {
+                            editor.notices.push(crate::style::Toast::success(format!(
+                                "Saved {}",
+                                file_name(&request.path)
+                            )));
                         }
-                        if same_project && editor.audio_generation == generation {
-                            editor.dirty = false;
-                        }
-                        editor.recent.add(&path);
-                        editor
-                            .notices
-                            .push(crate::style::Toast::success(format!("Saved {name}")));
-                    }
-                    Ok(()) => {}
-                    Err(error) => {
-                        editor.error = Some(format!("Could not save {name}: {error}"));
+                        Ok(()) => {}
+                        Err(error) => editor.error = Some(error),
                     }
                 }
                 cx.notify();
@@ -244,7 +293,11 @@ impl Editor {
     /// cancels any read still running, which then neither applies nor keeps copying into the
     /// asset cache, and refuses a file that a save is still writing.
     pub(super) fn begin_open(&mut self, path: &Path) -> Result<OpenRequest, String> {
-        if self.save_target.as_deref() == Some(path) {
+        if self
+            .save_target
+            .as_deref()
+            .is_some_and(|target| same_path(target, path))
+        {
             return Err(format!(
                 "{} is still being saved. Open it again when the save has finished.",
                 file_name(path)
@@ -663,12 +716,38 @@ impl Editor {
     }
 }
 
+/// Whether two paths name the same file: equal, or equal once their parent directories are
+/// resolved (a control call may pass a path spelled differently, and the file itself may not
+/// exist yet).
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || resolved(a).is_some_and(|a| resolved(b) == Some(a))
+}
+
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Some(parent.canonicalize().ok()?.join(path.file_name()?))
+}
+
 /// The file name of a path for messages, or the whole path when it has none.
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     )
+}
+
+/// A project write started by [`Editor::begin_save`].
+pub(super) struct SaveRequest {
+    pub(super) path: PathBuf,
+    autosave: bool,
+    session: u64,
+    generation: u64,
+    original_path: Option<PathBuf>,
+    project: Project,
+    assets: Arc<AssetMap>,
 }
 
 /// A project read started by [`Editor::begin_open`].

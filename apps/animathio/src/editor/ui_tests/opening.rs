@@ -102,6 +102,56 @@ fn a_save_finishing_after_a_new_project_leaves_it_alone(cx: &mut TestAppContext)
     std::fs::remove_file(path).ok();
 }
 
+/// #418 review round 3: a control `project.save` goes through the same coordinator. One
+/// that finishes after a new project leaves the new project unsaved and pathless, and one
+/// whose target is being opened (spelled differently) is refused.
+#[gpui::test]
+fn control_saves_share_the_save_coordinator(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    let path = config_dir().join("control-save.amio");
+    ui.update(|editor, _, cx| {
+        let target = editor.control_save_target(Some(path.clone())).unwrap();
+        let request = editor.begin_save(target, false).unwrap();
+        assert!(editor.save_pending);
+        assert!(editor.begin_open(&path).is_err(), "the file being saved");
+        editor.new_project(cx);
+        let written = write_project(&request.path, &editor.project, &BTreeMap::new());
+        editor.finish_save(&request, written).unwrap();
+        assert!(!editor.save_pending);
+        assert!(editor.path.is_none(), "the new project kept no path");
+        assert!(editor.save_target.is_none());
+
+        // The path as the open got it, and as the control save resolves it.
+        let _reading = editor.begin_open(&path).unwrap();
+        let error = editor
+            .handle_control_call(
+                animathio_control::Call::ProjectSave {
+                    path: Some(config_dir().join(".").join("control-save.amio")),
+                },
+                cx,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("still being opened"), "{error}");
+        assert!(!editor.save_pending);
+        editor.cancel_open();
+
+        // With nothing open or saving, the synchronous control save works and retargets.
+        let saved = editor
+            .handle_control_call(
+                animathio_control::Call::ProjectSave {
+                    path: Some(path.clone()),
+                },
+                cx,
+            )
+            .unwrap();
+        assert!(saved.as_str().unwrap().ends_with("control-save.amio"));
+        assert!(editor.path.is_some());
+        assert!(!editor.save_pending);
+    });
+    std::fs::remove_file(path).ok();
+}
+
 /// Autosave pauses (once telling the user) while the project holds a disk-backed sequence,
 /// and runs again once it does not.
 #[gpui::test]

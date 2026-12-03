@@ -417,3 +417,66 @@ fn failed_folder_loads_and_short_imports_leave_the_cache_clean() {
     assert!(HeadlessHandler::load_cached(&json, Some(fresh.clone())).is_err());
     assert_eq!(entries(&fresh), 0, "the stored sequence was removed");
 }
+
+/// #418 review: staged frames are on disk, so the free-space check sees them once (in the
+/// file system) and not again as reserved. An import needs exactly its staged frames plus
+/// the packed entry above the floor: that fits, one byte less is refused and leaves nothing.
+#[test]
+fn imports_need_staged_frames_plus_entry_above_the_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let seq_dir = dir.path().join("frames");
+    std::fs::create_dir(&seq_dir).unwrap();
+    // Noise, so each PNG is larger than the packer's 8 KiB write buffer and reaches the
+    // staging file as soon as it is pushed.
+    let mut state = 0x2545_f491_u32;
+    let mut staged = 0_u64;
+    for i in 0..3 {
+        let img = RgbaImage::from_fn(64, 64, |_, _| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            Rgba(state.to_le_bytes())
+        });
+        let mut bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        assert!(bytes.len() > 8 << 10);
+        staged += bytes.len() as u64;
+        std::fs::write(seq_dir.join(format!("f_{i:04}.png")), bytes).unwrap();
+    }
+    let import = |cache: animathio_format::AssetCache| {
+        let mut handler = HeadlessHandler::new().with_asset_cache(cache);
+        handler
+            .handle(Call::MediaAddSequence {
+                params: MediaAddSequenceParams {
+                    directory: seq_dir.clone(),
+                    pattern: "f_%04d.png".into(),
+                    start_number: Some(0),
+                    frame_rate: Some(FrameRate::new(12, 1).unwrap()),
+                    source_script: None,
+                    source_hash: None,
+                },
+            })
+            .map(|added| {
+                let id = animathio_core::AssetId::try_from(
+                    added["asset_id"].as_str().unwrap().to_owned(),
+                )
+                .unwrap();
+                handler.assets()[&id].len()
+            })
+    };
+    let total = 10 << 30;
+    let floor = animathio_format::ASSET_CACHE_MIN_FREE_BYTES;
+    let open = |name: &str| animathio_format::AssetCache::open(dir.path().join(name)).unwrap();
+    let packed = import(open("measure").with_free_space(floor + (1 << 30), total)).unwrap();
+
+    let short = open("short");
+    let error = import(short.with_free_space(floor + staged + packed - 1, total))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not enough disk space"), "{error}");
+    assert_eq!(std::fs::read_dir(short.dir()).unwrap().count(), 0);
+    let exact = open("exact");
+    assert_eq!(
+        import(exact.with_free_space(floor + staged + packed, total)).unwrap(),
+        packed
+    );
+}

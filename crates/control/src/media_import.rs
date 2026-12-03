@@ -492,11 +492,13 @@ fn pack_sequence_frames(
     frame_rate: animathio_core::FrameRate,
     cache: Option<&AssetCache>,
 ) -> Result<(AssetBytes, SequenceMetadata), ControlError> {
-    // With a cache, frames stage beside it (the system temp dir may be RAM-backed) and the
+    // With a cache, frames stage beside it (the system temp dir may be RAM-backed) in a
+    // named file, so the space they take is seen by the cache's free-space check, and the
     // container may use the disk-backed limit; without one it must fit in memory.
-    let (staging, max_bytes) = match cache {
-        Some(cache) => (
-            tempfile::tempfile_in(cache.dir())?,
+    let named_staging = cache.map(AssetCache::temp_file).transpose()?;
+    let (staging, max_bytes) = match &named_staging {
+        Some(named) => (
+            named.as_file().try_clone()?,
             animathio_media::limits::MAX_SEQUENCE_BYTES,
         ),
         None => (
@@ -508,8 +510,10 @@ fn pack_sequence_frames(
         .map_err(|e| ControlError::Other(e.to_string()))?;
     let mut frame_buf = Vec::new();
     let mut count = 0_usize;
-    // Held until the packed entry is published, so concurrent imports and loads in this
-    // process cannot all pass the same free-space check.
+    // Covers what is about to be written (each frame, then the packed entry) until it is on
+    // disk, so concurrent imports and loads in this process cannot all pass the same
+    // free-space check. Staged frames are released once written: the free space then shows
+    // them, and holding them as well would count them twice.
     let mut reservation = cache
         .map(|cache| cache.reserve(0))
         .transpose()
@@ -553,6 +557,10 @@ fn pack_sequence_frames(
                 ControlError::Other(e.to_string())
             }
         })?;
+        if let Some(reservation) = &mut reservation {
+            // On disk now (up to the packer's small write buffer).
+            reservation.written(frame_buf.len() as u64);
+        }
         count += 1;
     }
 
