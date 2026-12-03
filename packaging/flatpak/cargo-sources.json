@@ -15927,6 +15927,97 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/wasm-metadata/wasm-metadata-0.264.0.crate",
+        "sha256": "7835b37c16a0fb026135e368a75fd555c75329e38650fc2fb8f39bd34e2941f3",
+        "dest": "cargo/vendor/wasm-metadata-0.264.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"7835b37c16a0fb026135e368a75fd555c75329e38650fc2fb8f39bd34e2941f3\", \"files\": {}}",
+        "dest": "cargo/vendor/wasm-metadata-0.264.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/wit-bindgen/wit-bindgen-0.64.0.crate",
+        "sha256": "d21697886cf446ab875ae73f86177a988995a70b3b64f630564bcfb5a332f8e1",
+        "dest": "cargo/vendor/wit-bindgen-0.64.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"d21697886cf446ab875ae73f86177a988995a70b3b64f630564bcfb5a332f8e1\", \"files\": {}}",
+        "dest": "cargo/vendor/wit-bindgen-0.64.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/wit-bindgen-core/wit-bindgen-core-0.64.0.crate",
+        "sha256": "3c6867b6847414aa0a615dde361dacb9b575ea1feff3934e90a9c55b363a36d1",
+        "dest": "cargo/vendor/wit-bindgen-core-0.64.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"3c6867b6847414aa0a615dde361dacb9b575ea1feff3934e90a9c55b363a36d1\", \"files\": {}}",
+        "dest": "cargo/vendor/wit-bindgen-core-0.64.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/wit-bindgen-rust/wit-bindgen-rust-0.64.0.crate",
+        "sha256": "94333f13cee499930e21d577ba3c7b8b223358481c33f287ff28733c30ce8037",
+        "dest": "cargo/vendor/wit-bindgen-rust-0.64.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"94333f13cee499930e21d577ba3c7b8b223358481c33f287ff28733c30ce8037\", \"files\": {}}",
+        "dest": "cargo/vendor/wit-bindgen-rust-0.64.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/wit-bindgen-rust-macro/wit-bindgen-rust-macro-0.64.0.crate",
+        "sha256": "0abcc527a511256e40d3f998e3cebd0bf545f155851eb8a8e0ba63d8659573eb",
+        "dest": "cargo/vendor/wit-bindgen-rust-macro-0.64.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"0abcc527a511256e40d3f998e3cebd0bf545f155851eb8a8e0ba63d8659573eb\", \"files\": {}}",
+        "dest": "cargo/vendor/wit-bindgen-rust-macro-0.64.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/wit-component/wit-component-0.264.0.crate",
+        "sha256": "098639bb161401c9ad8b97ba20203cbb016a4b11af5fdaa10c30c6801baf16e7",
+        "dest": "cargo/vendor/wit-component-0.264.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"098639bb161401c9ad8b97ba20203cbb016a4b11af5fdaa10c30c6801baf16e7\", \"files\": {}}",
+        "dest": "cargo/vendor/wit-component-0.264.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/wit-parser/wit-parser-0.264.0.crate",
+        "sha256": "c62a5e118a3aa2d08948efed16b3ee18dfe5290bffdd8a6239f004e655c9e334",
+        "dest": "cargo/vendor/wit-parser-0.264.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"c62a5e118a3aa2d08948efed16b3ee18dfe5290bffdd8a6239f004e655c9e334\", \"files\": {}}",
+        "dest": "cargo/vendor/wit-parser-0.264.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/blake3/blake3-1.8.8.crate",
         "sha256": "64c0e36294adc8db531500e3f2b8ec75c4af9177271e9c6d33f93609d56e57cd",
         "dest": "cargo/vendor/blake3-1.8.8"
