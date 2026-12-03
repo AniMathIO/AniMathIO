@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Media an autosave may copy in total (1 GiB); larger projects are saved explicitly.
+const AUTOSAVE_MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
+
 impl Editor {
     pub(super) fn current_layout(&self) -> TimelineLayout {
         let width = f32::from(self.timeline_bounds.size.width).max(1.0);
@@ -165,9 +168,40 @@ impl Editor {
         {
             return;
         }
+        if self.autosave_too_large() {
+            // Copying gigabytes of media every few seconds would load the disk and block
+            // manual saves; such projects rely on explicit saves.
+            self.last_autosave = Instant::now();
+            if !self.autosave_skip_noticed {
+                self.autosave_skip_noticed = true;
+                self.notices.push(crate::style::Toast::info(
+                    "Autosave is paused: this project's media is too large to copy \
+                     automatically. Save with Ctrl+S."
+                        .to_owned(),
+                ));
+                cx.notify();
+            }
+            return;
+        }
         let path = autosave_path(self.path.as_ref().expect("checked above"));
         self.save_background(path, true, cx);
         cx.notify();
+    }
+
+    /// Whether an autosave would copy a disk-backed image sequence or more than
+    /// [`AUTOSAVE_MAX_ASSET_BYTES`] of media.
+    pub(super) fn autosave_too_large(&self) -> bool {
+        let mut total = 0_u64;
+        for id in self.project.assets().keys() {
+            let Some(bytes) = self.assets.get(id) else {
+                continue;
+            };
+            if bytes.in_memory().is_none() {
+                return true;
+            }
+            total = total.saturating_add(bytes.len());
+        }
+        total > AUTOSAVE_MAX_ASSET_BYTES
     }
 
     pub(super) fn commit_input_value(

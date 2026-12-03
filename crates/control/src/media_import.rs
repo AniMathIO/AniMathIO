@@ -530,9 +530,23 @@ fn pack_sequence_frames(
         read_bounded_into(file, &filename, per_frame_limit, &mut frame_buf, |limit| {
             format!("sequence frame {filename} exceeds per-frame limit of {limit} bytes")
         })?;
-        packer
-            .push_frame(&frame_buf)
-            .map_err(|e| ControlError::Other(e.to_string()))?;
+        if let Some(cache) = cache {
+            // The staged frames and then the packed entry each take the sequence's size.
+            cache
+                .ensure_space(frame_buf.len() as u64)
+                .map_err(|e| ControlError::Other(e.to_string()))?;
+        }
+        packer.push_frame(&frame_buf).map_err(|e| {
+            if cache.is_none() {
+                ControlError::Other(format!(
+                    "{e} (image sequences over {} MiB need the asset cache, which is \
+                     unavailable)",
+                    animathio_media::limits::MAX_IN_MEMORY_SEQUENCE_BYTES >> 20
+                ))
+            } else {
+                ControlError::Other(e.to_string())
+            }
+        })?;
         count += 1;
     }
 
@@ -547,6 +561,9 @@ fn pack_sequence_frames(
     let other = |e: animathio_media::MediaError| ControlError::Other(e.to_string());
     // Streamed into the cache while hashing: never held in memory.
     if let Some(cache) = cache {
+        cache
+            .ensure_space(packer.container_len())
+            .map_err(|e| ControlError::Other(e.to_string()))?;
         let mut metadata = None;
         let bytes = cache.store_with(|out| {
             metadata = Some(

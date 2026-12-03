@@ -665,29 +665,48 @@ fn load_project(
         return Ok((bundle.project, bundle.assets));
     }
     let project: Project = read_json(reader)?;
+    let mut created = Vec::new();
+    let result = load_folder_assets(&canonical, &project, cache, &mut created);
+    if result.is_err()
+        && let Some(cache) = cache
+    {
+        // Like a failed archive load, a failed folder load leaves no new cache entries.
+        cache.discard(&created);
+    }
+    Ok((project, result?))
+}
+
+fn load_folder_assets(
+    project_path: &Path,
+    project: &Project,
+    cache: Option<&AssetCache>,
+    created: &mut Vec<AssetId>,
+) -> Result<AssetMap, ControlError> {
     let limits = Limits::default();
     let mut total = 0_u64;
     let mut assets = BTreeMap::new();
     for id in project.assets().keys() {
-        let asset_path = canonical
+        let asset_path = project_path
             .parent()
             .unwrap_or(Path::new("."))
             .join("assets")
             .join(id.as_str());
-        let file = BufReader::new(crate::path::open_regular_file(&asset_path)?);
+        let file = crate::path::open_regular_file(&asset_path)?;
+        let len = file.metadata().ok().map(|metadata| metadata.len());
         let remaining = Limits {
             asset_bytes: limits.asset_bytes.min(limits.total_bytes - total),
             ..limits
         };
-        let bytes = animathio_format::read_asset(file, id, remaining, cache)
-            .map_err(|e| ControlError::InvalidPath(format!("{e}: {}", asset_path.display())))?;
+        let bytes =
+            animathio_format::read_asset(BufReader::new(file), id, len, remaining, cache, created)
+                .map_err(|e| ControlError::InvalidPath(format!("{e}: {}", asset_path.display())))?;
         // Disk-backed sequences do not count against the in-memory budget.
         if bytes.in_memory().is_some() {
             total += bytes.len();
         }
         assets.insert(id.clone(), bytes);
     }
-    Ok((project, assets))
+    Ok(assets)
 }
 
 fn animathio_import_v1_limits() -> u64 {
@@ -698,21 +717,23 @@ fn animathio_import_v1_limits() -> u64 {
 pub const ASSET_CACHE_ENV: &str = "ANIMATHIO_ASSET_CACHE";
 
 /// Where disk-backed PNG sequences live: `$ANIMATHIO_ASSET_CACHE` when set, else the
-/// per-user cache directory (`~/.cache/animathio/assets` on Linux).
+/// per-user cache directory (`~/.cache/animathio/assets` on Linux). `None` when there is no
+/// per-user directory: a shared location such as the system temp directory is never used,
+/// and sequences then stay in memory.
 #[must_use]
-pub fn default_asset_cache_dir() -> PathBuf {
+pub fn default_asset_cache_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(ASSET_CACHE_ENV).filter(|dir| !dir.is_empty()) {
-        return PathBuf::from(dir);
+        return Some(PathBuf::from(dir));
     }
-    directories::BaseDirs::new().map_or_else(
-        || std::env::temp_dir().join("animathio-assets"),
-        |base| base.cache_dir().join("animathio").join("assets"),
-    )
+    directories::BaseDirs::new().map(|base| base.cache_dir().join("animathio").join("assets"))
 }
 
 /// Open (creating and pruning) the asset cache at [`default_asset_cache_dir`].
 pub fn open_default_asset_cache() -> Result<AssetCache, animathio_format::Error> {
-    AssetCache::open(default_asset_cache_dir())
+    let dir = default_asset_cache_dir().ok_or_else(|| {
+        animathio_format::Error::Invalid("no per-user cache directory".to_owned())
+    })?;
+    AssetCache::open(dir)
 }
 
 fn plugin_cache_dir() -> PathBuf {

@@ -83,15 +83,39 @@ the cache holds its own verified copy, the source archive can be saved over, mov
 deleted while the project is open; a cache file that is truncated underneath makes the
 affected frames fail to decode instead of returning wrong pixels.
 
+Cache entries are trusted only while they still match their hash. Loading a project
+re-hashes an existing entry before reusing it and replaces it from the project when it no
+longer matches, so a cache file changed or cut short on disk is repaired by reopening the
+project. Saving re-hashes every disk-backed asset as it is copied out of the cache; if one
+changed, the save fails, the previous file is kept, and the message says to reopen the
+project.
+
 The cache lives in `$ANIMATHIO_ASSET_CACHE` when set, else in the per-user cache directory
 (`~/.cache/animathio/assets` on Linux, `~/Library/Caches/animathio/assets` on macOS,
-`%LOCALAPPDATA%\animathio\assets` on Windows). Entries not used for 30 days and abandoned
-temporary files older than a day are removed when the editor or the CLI opens the cache.
-When the directory cannot be created, sequences fall back to memory with a 1 GiB limit.
+`%LOCALAPPDATA%\animathio\assets` on Windows). Point `$ANIMATHIO_ASSET_CACHE` only at a
+directory of your own, never at one shared with other users: entries are verified, but
+another user could fill or delete them. A symlink, FIFO or file in place of the directory
+or of an entry is refused, never followed or opened. Without a per-user cache directory, or
+when the directory cannot be created, sequences fall back to memory with a 1 GiB limit, and
+the error for a larger sequence says that the asset cache is unavailable (the editor also
+shows why in a notice).
 
-Saving streams every asset into the archive (uncompressed ZIP64 entries) without building
-it in memory, so a large disk-backed sequence is copied from the cache into the new `.amio`
-chunk by chunk.
+Disk use: the cache holds one copy of each sequence besides the project that contains it,
+so an open `.amio` with a 10 GiB sequence uses about 20 GiB. Importing a sequence briefly
+takes twice its size in the cache directory, because the frames are staged before the
+container is packed. Before writing, a load or import checks the free space and refuses
+with a message when less than 1 GiB (or 5% of the file system) would remain; Windows has no
+such check yet, so a full disk fails the write instead. The total cache size has no cap.
+Entries are kept for 30 days after their last use; entries and abandoned temporary files
+(after a day) are removed when the editor or the CLI next opens the cache. To reclaim the
+space at once, quit the editor and delete the cache directory: projects keep their own copy
+and refill it the next time they open.
+
+Saving streams every asset into the archive (uncompressed entries, ZIP64 for entries of
+4 GiB or more) without building it in memory, so a large disk-backed sequence is copied
+from the cache into the new `.amio` chunk by chunk. The editor's autosave pauses for
+projects with a disk-backed sequence or more than 1 GiB of media, and says so: copying them
+every few seconds would load the disk and hold up manual saves.
 
 ## `render`
 

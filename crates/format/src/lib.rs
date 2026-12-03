@@ -5,7 +5,10 @@ mod legacy;
 use animathio_core::{AssetBytes, AssetId, AssetMap, Project};
 
 mod cache;
-pub use cache::{AssetCache, MAX_AGE as ASSET_CACHE_MAX_AGE};
+pub use cache::{
+    AssetCache, MAX_AGE as ASSET_CACHE_MAX_AGE, MIN_FREE_BYTES as ASSET_CACHE_MIN_FREE_BYTES,
+    Stored as StoredAsset,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -195,7 +198,9 @@ fn write_entries<'a, W: Write + Seek>(
         // Large entries need ZIP64 headers; a disk-backed sequence can exceed 4 GiB.
         let options = options.large_file(bytes.len() >= u64::from(u32::MAX));
         archive.start_file(format!("assets/{}", id.as_str()), options)?;
-        bytes.write_to(&mut archive)?;
+        // Disk-backed bytes are re-hashed on the way out: a cache file changed on disk fails
+        // the save (the atomic writer then keeps the previous file).
+        cache::write_verified(bytes, id, &mut archive)?;
     }
     Ok(archive.finish()?)
 }
@@ -263,7 +268,7 @@ pub fn save_json(path: impl AsRef<std::path::Path>, project: &Project) -> Result
 pub fn save_asset(path: impl AsRef<std::path::Path>, bytes: &AssetBytes) -> Result<(), Error> {
     atomic_write(path.as_ref(), |file| {
         let mut writer = std::io::BufWriter::new(file);
-        bytes.write_to(&mut writer)?;
+        cache::write_verified(bytes, &bytes.id(), &mut writer)?;
         writer.flush()?;
         Ok(())
     })
@@ -310,25 +315,53 @@ pub fn read_amio_cached<R: Read + Seek>(
     read_amio_inner(reader, limits, Some(cache))
 }
 
-/// Read one asset (a JSON project's `assets/<id>` file) and verify it hashes to `id`.
-/// With a cache, a PNG sequence is streamed there instead of into memory.
+/// Read one asset (a JSON project's `assets/<id>` file of `len` bytes, when known) and
+/// verify it hashes to `id`. With a cache, a PNG sequence is streamed there instead of into
+/// memory, after checking the disk has room for `len` bytes; ids of entries this call
+/// created are pushed to `created`, so a caller whose load fails can
+/// [`AssetCache::discard`] them.
 pub fn read_asset(
     reader: impl Read,
     id: &AssetId,
+    len: Option<u64>,
     limits: Limits,
     cache: Option<&AssetCache>,
+    created: &mut Vec<AssetId>,
 ) -> Result<AssetBytes, Error> {
     let (prefix, reader) = peek_magic(reader)?;
+    let sequence = prefix.as_slice() == SEQUENCE_MAGIC;
     if let Some(cache) = cache
-        && prefix.as_slice() == SEQUENCE_MAGIC
+        && sequence
     {
-        return cache.store(reader, limits.sequence_bytes, Some(id));
+        if let Some(len) = len {
+            if len > limits.sequence_bytes {
+                return Err(invalid("archive byte limit exceeded"));
+            }
+            cache.ensure_space(len)?;
+        }
+        let stored = cache.store_tracked(reader, limits.sequence_bytes, Some(id))?;
+        if stored.created {
+            created.push(id.clone());
+        }
+        return Ok(stored.bytes);
+    }
+    if sequence && len.is_some_and(|len| len > limits.asset_bytes) {
+        return Err(sequence_needs_cache(limits));
     }
     let bytes = read_limited(reader, limits.asset_bytes)?;
     if AssetId::of(&bytes) != *id {
         return Err(invalid("asset hash mismatch"));
     }
     Ok(bytes.into())
+}
+
+/// A PNG sequence larger than the in-memory limit, read without an asset cache.
+fn sequence_needs_cache(limits: Limits) -> Error {
+    Error::Invalid(format!(
+        "image sequence exceeds the {} MiB in-memory limit; larger sequences need the asset \
+         cache, which is unavailable",
+        limits.asset_bytes >> 20
+    ))
 }
 
 /// Read up to the first 8 bytes and return them with a reader that replays them.
@@ -351,9 +384,7 @@ fn read_amio_inner<R: Read + Seek>(
         && let Some(cache) = cache
     {
         // A failed load leaves no new cache entries behind.
-        for id in &created {
-            cache.remove(id);
-        }
+        cache.discard(&created);
     }
     result
 }
@@ -409,14 +440,21 @@ fn read_amio_entries<R: Read + Seek>(
                     .checked_add(declared)
                     .filter(|&n| declared <= limits.sequence_bytes && n <= archive_len)
                     .ok_or_else(|| invalid("archive byte limit exceeded"))?;
-                let new = cache.get(&id)?.is_none();
-                // Verified against `id` while streaming; never held in memory.
-                let bytes = cache.store(reader, declared, Some(&id))?;
-                if new {
+                cache.ensure_space(declared)?;
+                // Verified against `id` while streaming; never held in memory. Only entries
+                // this load published are removed again if it fails.
+                let stored = cache.store_tracked(reader, declared, Some(&id))?;
+                if stored.created {
                     created.push(id.clone());
                 }
-                bytes
+                stored.bytes
             } else {
+                if cache.is_none()
+                    && prefix.as_slice() == SEQUENCE_MAGIC
+                    && declared > limits.asset_bytes
+                {
+                    return Err(sequence_needs_cache(limits));
+                }
                 if declared > limits.asset_bytes || declared > limits.total_bytes - total {
                     return Err(invalid("archive byte limit exceeded"));
                 }

@@ -574,6 +574,12 @@ pub(crate) struct Editor {
     /// When a live parameter drag last handed the playback mixer a fresh project snapshot.
     last_live_audio_sync: Option<Instant>,
     save_pending: bool,
+    /// Bumped by each project open; a background read applies only if it is still the latest.
+    open_generation: u64,
+    /// The user was told the asset cache is unavailable (once per run).
+    cache_notice_shown: bool,
+    /// The user was told this project's media is too large to autosave (once per project).
+    autosave_skip_noticed: bool,
     pool: AudioPool,
     audio_ids: BTreeSet<AssetId>,
     path: Option<PathBuf>,
@@ -971,6 +977,9 @@ impl Editor {
             audio_generation: 0,
             last_live_audio_sync: None,
             save_pending: false,
+            open_generation: 0,
+            cache_notice_shown: false,
+            autosave_skip_noticed: false,
             pool,
             audio_ids,
             path,

@@ -383,7 +383,8 @@ flowchart LR
   from the cache file (positional reads, bounds-checked against the frame table) and
   decodes it with the import limits, so a sequence costs only its index plus decoded
   frame caches; the archive it came from may then be replaced or deleted. Saving streams
-  each asset with `AssetBytes::write_to`. See the [memory model](cli.md#memory-model).
+  each asset with `AssetBytes::write_to`, re-hashing disk-backed ones so a cache entry
+  changed on disk fails the save instead of being written into the project. See the [memory model](cli.md#memory-model).
   The editor additionally feeds `audio::AudioPool`.
 - **Edit.** Every mutation is a `Command::apply`. `Project` stays plain data;
   nothing evaluated is cached inside it.

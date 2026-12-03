@@ -1843,7 +1843,11 @@ pub(crate) fn read_project(path: &Path) -> Result<(Project, AssetMap), String> {
         Some(cache) => animathio_format::read_amio_cached(reader, limits, &cache),
         None => animathio_format::read_amio(reader, limits),
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| match crate::editor_env::asset_cache_error() {
+        // Name the cause when a sequence was too large for memory.
+        Some(reason) if error.to_string().contains("asset cache") => format!("{error} ({reason})"),
+        _ => error.to_string(),
+    })?;
     Ok((bundle.project, bundle.assets))
 }
 

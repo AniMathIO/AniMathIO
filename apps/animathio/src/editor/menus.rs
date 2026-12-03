@@ -584,6 +584,8 @@ impl Editor {
             "Autosave off".to_owned()
         } else if self.save_pending {
             "Saving…".to_owned()
+        } else if self.path.is_some() && self.autosave_too_large() {
+            "Autosave paused (large media)".to_owned()
         } else if self.path.is_some() {
             format!("Autosave every {}s", self.preferences.autosave_seconds)
         } else {

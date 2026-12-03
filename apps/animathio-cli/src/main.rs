@@ -780,6 +780,26 @@ fn load(path: &Path) -> Result<Bundle> {
         });
     }
     let project: Project = read_json(reader)?;
+    let mut created = Vec::new();
+    let result = load_folder_assets(path, &project, cache.as_ref(), &mut created);
+    if result.is_err()
+        && let Some(cache) = &cache
+    {
+        // A failed load leaves no new cache entries behind.
+        cache.discard(&created);
+    }
+    Ok(Bundle {
+        assets: result?,
+        project,
+    })
+}
+
+fn load_folder_assets(
+    path: &Path,
+    project: &Project,
+    cache: Option<&animathio_format::AssetCache>,
+    created: &mut Vec<animathio_core::AssetId>,
+) -> Result<AssetMap> {
     let limits = Limits::default();
     let mut total = 0_u64;
     let mut assets = BTreeMap::new();
@@ -793,20 +813,18 @@ fn load(path: &Path) -> Result<Bundle> {
             asset_bytes: limits.asset_bytes.min(limits.total_bytes - total),
             ..limits
         };
-        let bytes = animathio_format::read_asset(
-            BufReader::new(open_input(&path)?),
-            id,
-            remaining,
-            cache.as_ref(),
-        )
-        .map_err(|e| format!("{e}: {}", path.display()))?;
+        let file = open_input(&path)?;
+        let len = file.metadata().ok().map(|metadata| metadata.len());
+        let bytes =
+            animathio_format::read_asset(BufReader::new(file), id, len, remaining, cache, created)
+                .map_err(|e| format!("{e}: {}", path.display()))?;
         // Disk-backed sequences do not count against the in-memory budget.
         if bytes.in_memory().is_some() {
             total += bytes.len();
         }
         assets.insert(id.clone(), bytes);
     }
-    Ok(Bundle { project, assets })
+    Ok(assets)
 }
 
 fn parse_rate(value: &str) -> std::result::Result<animathio_core::FrameRate, String> {

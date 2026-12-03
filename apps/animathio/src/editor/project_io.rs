@@ -12,6 +12,7 @@ impl Editor {
     /// started on the old project are discarded.
     pub(super) fn reset_project_session(&mut self) {
         self.project_session = self.project_session.wrapping_add(1);
+        self.autosave_skip_noticed = false;
         self.color_edit = None;
         self.last_live_audio_sync = None;
         self.marks = InOut::default();
@@ -190,14 +191,50 @@ impl Editor {
         self.open_path(&path, cx);
     }
 
+    /// Open a project without blocking the interface: reading verifies every asset and may
+    /// copy gigabytes of image sequences into the asset cache, so it runs in the background.
+    /// A later open, or a new project, supersedes a read still in flight.
     pub(super) fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.try_open_path(path, cx);
+        self.open_generation = self.open_generation.wrapping_add(1);
+        let generation = self.open_generation;
+        let session = self.project_session;
+        let path = path.to_path_buf();
+        self.notices.push(crate::style::Toast::info(format!(
+            "Opening {}…",
+            file_name(&path)
+        )));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let source = path.clone();
+            let loaded = cx
+                .background_spawn(async move { read_project_with_recovery(&source) })
+                .await;
+            let _ = this.update(cx, |editor, cx| {
+                if editor.open_generation == generation && editor.project_session == session {
+                    editor.apply_opened(&path, loaded, cx);
+                }
+            });
+        })
+        .detach();
     }
 
-    /// [`Editor::open_path`], reporting whether the project was opened.
+    /// [`Editor::open_path`] on the calling thread, reporting whether the project was opened
+    /// (tests and callers that need the result at once).
     pub(super) fn try_open_path(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        let loaded = read_project_with_recovery(path);
+        self.apply_opened(path, loaded, cx)
+    }
+
+    /// Replace the open project with one read by [`read_project_with_recovery`].
+    pub(super) fn apply_opened(
+        &mut self,
+        path: &Path,
+        loaded: Result<LoadedProject, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.finish_color_edit(cx);
-        let opened = match read_project_with_recovery(path) {
+        self.open_generation = self.open_generation.wrapping_add(1);
+        let opened = match loaded {
             Ok((project, assets, recovered)) => {
                 let _ = self.clock.pause();
                 self.audio_generation = self.audio_generation.wrapping_add(1);
@@ -221,6 +258,14 @@ impl Editor {
                 self.worker.load(Arc::new(assets));
                 self.request_render(Time(0));
                 self.recent.add(path);
+                if !self.cache_notice_shown
+                    && let Some(reason) = crate::editor_env::asset_cache_error()
+                {
+                    self.cache_notice_shown = true;
+                    self.notices.push(crate::style::Toast::info(format!(
+                        "Image sequences stay in memory (up to 1 GiB each): {reason}"
+                    )));
+                }
                 if recovered {
                     self.notices.push(crate::style::Toast::info(format!(
                         "Recovered {} from its autosave",

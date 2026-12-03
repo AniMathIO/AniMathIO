@@ -62,6 +62,33 @@ impl Editor {
                 .detach();
                 continue;
             }
+            if let Call::ProjectOpen { path } = &call {
+                // Reading may verify and cache gigabytes of image sequences: off the interface
+                // thread, like an open from the menu.
+                let path = path.clone();
+                cx.spawn(async move |this, cx| {
+                    let source = path.clone();
+                    let loaded = cx
+                        .background_spawn(async move { read_project_with_recovery(&source) })
+                        .await;
+                    let _ = this.update(cx, |editor, cx| {
+                        editor.error = None;
+                        let result = if editor.apply_opened(&path, loaded, cx) {
+                            Ok(serde_json::Value::Null)
+                        } else {
+                            Err(ControlError::Other(
+                                editor
+                                    .error
+                                    .take()
+                                    .unwrap_or_else(|| "open failed".to_owned()),
+                            ))
+                        };
+                        let _ = reply.send(result);
+                    });
+                })
+                .detach();
+                continue;
+            }
             if let Call::ProposeDuck { params } = &call {
                 let project = self.project.clone();
                 let assets = self.assets.clone();

@@ -983,18 +983,119 @@ fn cached_load_spills_sequences_and_survives_saving_over_the_source() {
         &bundle.assets[&sequence_id],
     )
     .unwrap();
-    let file = std::fs::File::open(assets_dir.join(sequence_id.as_str())).unwrap();
-    let loaded = read_asset(file, &sequence_id, Limits::default(), Some(&cache)).unwrap();
+    let open = || std::fs::File::open(assets_dir.join(sequence_id.as_str())).unwrap();
+    let len = Some(sequence.len() as u64);
+    let mut created = Vec::new();
+    let loaded = read_asset(
+        open(),
+        &sequence_id,
+        len,
+        Limits::default(),
+        Some(&cache),
+        &mut created,
+    )
+    .unwrap();
     assert!(loaded.source().is_some() && loaded.has_id(&sequence_id));
-    let file = std::fs::File::open(assets_dir.join(sequence_id.as_str())).unwrap();
-    assert!(read_asset(file, &AssetId::of(b"x"), Limits::default(), Some(&cache)).is_err());
-    let file = std::fs::File::open(assets_dir.join(sequence_id.as_str())).unwrap();
+    // The entry already existed (the archive load created it).
+    assert!(created.is_empty());
     assert!(
-        read_asset(file, &sequence_id, Limits::default(), None)
-            .unwrap()
-            .in_memory()
-            .is_some()
+        read_asset(
+            open(),
+            &AssetId::of(b"x"),
+            len,
+            Limits::default(),
+            Some(&cache),
+            &mut created
+        )
+        .is_err()
     );
+    assert!(
+        read_asset(
+            open(),
+            &sequence_id,
+            len,
+            Limits::default(),
+            None,
+            &mut created
+        )
+        .unwrap()
+        .in_memory()
+        .is_some()
+    );
+    // Without a cache, a sequence over the in-memory limit names the cache in its error.
+    let small = Limits {
+        asset_bytes: 1024,
+        ..Limits::default()
+    };
+    let error = read_asset(open(), &sequence_id, len, small, None, &mut created).unwrap_err();
+    assert!(error.to_string().contains("asset cache"), "{error}");
+    let error = read_amio(
+        Cursor::new(archive_bytes(&bundle.project, &bundle.assets)),
+        small,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("asset cache"), "{error}");
+}
+
+fn archive_bytes(project: &Project, assets: &AssetMap) -> Vec<u8> {
+    write_amio(Cursor::new(Vec::new()), project, assets)
+        .unwrap()
+        .into_inner()
+}
+
+/// #413 review: a cache entry changed on disk at the same length must never be written into
+/// a save (the save fails and keeps the previous file), and the next load repairs it.
+#[test]
+fn changed_cache_entries_fail_saves_and_heal_on_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = AssetCache::open(dir.path().join("cache")).unwrap();
+    let sequence = fake_sequence(64 << 10);
+    let sequence_id = AssetId::of(&sequence);
+    let (project, assets) = two_asset_project(&sequence, b"small image");
+    let path = dir.path().join("project.amio");
+    save_amio(&path, &project, &assets).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let open = || {
+        read_amio_cached(
+            std::fs::File::open(&path).unwrap(),
+            Limits::default(),
+            &cache,
+        )
+    };
+    let bundle = open().unwrap();
+
+    // Flip one payload byte in place: same length, different content.
+    let entry = cache.dir().join(sequence_id.as_str());
+    let mut changed = std::fs::read(&entry).unwrap();
+    changed[100] ^= 0xff;
+    std::fs::write(&entry, &changed).unwrap();
+
+    let error = save_amio(&path, &bundle.project, &bundle.assets).unwrap_err();
+    assert!(
+        error.to_string().contains("changed in the asset cache"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        original,
+        "the old file is kept"
+    );
+    let folder = dir.path().join(sequence_id.as_str());
+    assert!(save_asset(&folder, &bundle.assets[&sequence_id]).is_err());
+    assert!(!folder.exists());
+
+    // Reloading re-verifies the entry and replaces it from the archive (with the old handle
+    // closed, as reopening a project does; Windows refuses to replace an open file).
+    drop(bundle);
+    let healed = open().unwrap();
+    assert_eq!(std::fs::read(&entry).unwrap(), sequence);
+    assert_eq!(healed.assets, assets);
+    save_amio(&path, &healed.project, &healed.assets).unwrap();
+    drop(healed);
+    // A changed length heals the same way instead of blocking the load.
+    std::fs::write(&entry, &sequence[..10]).unwrap();
+    assert_eq!(open().unwrap().assets, assets);
+    assert_eq!(std::fs::read(&entry).unwrap(), sequence);
 }
 
 /// A failed cached load (here a hash mismatch) leaves no new cache entry behind, and a
@@ -1004,10 +1105,18 @@ fn failed_cached_loads_leave_the_cache_clean() {
     let dir = tempfile::tempdir().unwrap();
     let cache = AssetCache::open(dir.path().join("cache")).unwrap();
     let sequence = fake_sequence(4096);
-    let (project, assets) = two_asset_project(&sequence, b"other");
-    let archive = write_amio(Cursor::new(Vec::new()), &project, &assets)
-        .unwrap()
-        .into_inner();
+    let (project, _) = two_asset_project(&sequence, b"other");
+    // Written by hand so the sequence entry comes first whatever the two hashes are.
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("project.json", stored).unwrap();
+    write_json(&mut zip, &project).unwrap();
+    for bytes in [&sequence[..], b"other"] {
+        zip.start_file(format!("assets/{}", AssetId::of(bytes).as_str()), stored)
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    let archive = zip.finish().unwrap().into_inner();
     let entries = || std::fs::read_dir(cache.dir()).unwrap().count();
     let limits = Limits {
         sequence_bytes: 100,
@@ -1017,6 +1126,10 @@ fn failed_cached_loads_leave_the_cache_clean() {
     assert_eq!(entries(), 0);
     // Corrupt the small asset (stored after the sequence): the sequence was cached, then
     // the load failed and removed it again.
+    assert!(
+        archive.windows(8).position(|w| w == b"AMSEQ001").unwrap()
+            < archive.windows(5).rposition(|w| w == b"other").unwrap()
+    );
     let mut corrupt = archive.clone();
     let at = corrupt
         .windows(5)
@@ -1026,5 +1139,8 @@ fn failed_cached_loads_leave_the_cache_clean() {
     assert!(read_amio_cached(Cursor::new(&corrupt), Limits::default(), &cache).is_err());
     assert_eq!(entries(), 0);
     read_amio_cached(Cursor::new(&archive), Limits::default(), &cache).unwrap();
+    assert_eq!(entries(), 1);
+    // An entry this load did not create (here: already present) survives a failed load.
+    assert!(read_amio_cached(Cursor::new(&corrupt), Limits::default(), &cache).is_err());
     assert_eq!(entries(), 1);
 }

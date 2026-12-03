@@ -375,6 +375,7 @@ dependencies = [
  "animathio-core",
  "animathio-plugin-api",
  "proptest",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",

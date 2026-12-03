@@ -201,6 +201,12 @@ impl<W: Write + Read + Seek> SequencePacker<W> {
         Ok(())
     }
 
+    /// Size in bytes of the container [`Self::finish_to`] would write now.
+    #[must_use]
+    pub fn container_len(&self) -> u64 {
+        container_len(self.lengths.len(), self.payload_bytes).unwrap_or(u64::MAX)
+    }
+
     /// Assemble the final `AMSEQ001` container in memory (at most
     /// [`limits::MAX_IN_MEMORY_SEQUENCE_BYTES`]) with validated sequence metadata.
     pub fn finish(self) -> Result<(Vec<u8>, SequenceMetadata)> {
