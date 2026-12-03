@@ -13,6 +13,7 @@ use super::{
 use crate::editor::actions::{Redo, Undo};
 use crate::editor::support::project_size;
 use crate::editor::timeline_view::track_has_audio;
+use crate::editor::viewer::ink_thumbnail_size;
 
 /// The top y of an inspector section, by its debug selector (`inspector-section-<name>`).
 fn section_top(ui: &mut Ui, selector: &'static str) -> Option<f32> {
@@ -97,7 +98,21 @@ fn generated_clips_select_with_a_box_that_hugs_their_ink(cx: &mut gpui::TestAppC
     let (project, assets) = sample();
     let mut ui = Ui::open(cx, project, assets);
     for kind in [MathObjectKind::Latex, MathObjectKind::Circle] {
-        ui.update(|e, _, cx| e.add_math_default(kind, Time(0), cx));
+        ui.update(|e, _, cx| {
+            e.add_math_default(kind, Time(0), cx);
+            if kind == MathObjectKind::Latex {
+                // Cold typesetting can use up the viewer's query budget. Warm the
+                // native cache at the query size to test the gizmo's exact geometry.
+                let mut scene = animathio_core::evaluate(&e.project, e.position);
+                scene.clips.retain(|clip| Some(clip.id) == e.selected);
+                let resolved = e
+                    .plugin_host
+                    .as_mut()
+                    .expect("plugin host")
+                    .resolve(&scene, ink_thumbnail_size(scene.canvas));
+                assert!(matches!(resolved.clips[0].kind, ClipKind::Vector(_)));
+            }
+        });
         let (id, raw, fitted) = ui
             .update(|e, _, _| e.selected_visual())
             .expect("a visual clip is selected");

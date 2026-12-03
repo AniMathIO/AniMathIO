@@ -94,6 +94,14 @@ fn hash_query_inputs(inputs: &impl serde::Serialize) -> u64 {
     hasher.finish()
 }
 
+pub(super) fn ink_thumbnail_size(canvas: (u32, u32)) -> (u32, u32) {
+    let scale = 480. / canvas.0.max(canvas.1).max(1) as f32;
+    (
+        ((canvas.0 as f32 * scale).round() as u32).max(1),
+        ((canvas.1 as f32 * scale).round() as u32).max(1),
+    )
+}
+
 impl InkQueries {
     fn render(
         &mut self,
@@ -102,11 +110,7 @@ impl InkQueries {
         canvas: (u32, u32),
         deadline: Instant,
     ) -> Result<Frame, InkQueryError> {
-        let scale = 480. / canvas.0.max(canvas.1).max(1) as f32;
-        let size = (
-            ((canvas.0 as f32 * scale).round() as u32).max(1),
-            ((canvas.1 as f32 * scale).round() as u32).max(1),
-        );
+        let size = ink_thumbnail_size(canvas);
         let render = move |clip| {
             let scene = Scene {
                 canvas,
