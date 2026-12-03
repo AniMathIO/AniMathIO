@@ -233,7 +233,14 @@ impl GpuBackend {
                 self.placeholder(t, size, &format!("PLUGIN\n{plugin_id}"))?;
             }
             ClipKind::Raster(raster) => {
-                let image = image_data(Arc::new(crate::raster_frame(raster)))?;
+                check_size(raster.size())?;
+                let image = ImageData {
+                    data: Blob::new(Arc::new(Arc::clone(raster.shared_pixels()))),
+                    format: ImageFormat::Rgba8,
+                    alpha_type: ImageAlphaType::Alpha,
+                    width: raster.width(),
+                    height: raster.height(),
+                };
                 self.draw_unit_image(t, image, clip, size);
             }
             ClipKind::Vector(scene) => self.vector_scene(t, size, scene)?,

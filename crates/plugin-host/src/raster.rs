@@ -27,10 +27,11 @@ const RASTER_BASE_MEMORY: usize = 64 * 1024 * 1024;
 const RASTER_MEMORY_PER_PIXEL: usize = 48;
 /// Most frames retained by the raster cache.
 pub(crate) const RASTER_CACHE_ENTRIES: usize = 64;
-/// Bytes of RGBA8 pixels retained by the raster cache (256 MiB, eight 4K frames).
-pub(crate) const RASTER_CACHE_BYTES: usize = 256 * 1024 * 1024;
+/// Bytes of RGBA8 pixels retained per host (64 MiB, two UHD 4K frames).
+pub(crate) const RASTER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 /// A loaded raster-source plugin: its pre-resolved imports.
+#[derive(Clone)]
 pub(crate) struct RasterPlugin {
     pre: Pre,
 }

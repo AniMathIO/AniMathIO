@@ -1182,6 +1182,9 @@ impl Editor {
                         if this.pump_results(window) {
                             cx.notify();
                         }
+                        if this.viewer_state.poll_ink_queries() {
+                            cx.notify();
+                        }
                         this.drain_control(cx);
                         this.pump_subtitle_job(cx);
                         if this.pump_recording(cx) {

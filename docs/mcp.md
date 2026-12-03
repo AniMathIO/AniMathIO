@@ -579,7 +579,8 @@ rejected. The editor panel shades the ducked spans on the music track rows befor
 or `none`/`original` (1:1 source pixels at project resolution). Placement, timing
 and fit in the same call form one undo step. Fit is only valid on image/video
 clips; new clips default to contain. Existing pre-schema-6 media stays stretched,
-except template contain/cover fitting, which migrates unchanged.
+except template contain/cover fitting, which migrates unchanged. New raster-source
+plugin clips use contain, preserving the aspect ratio of the plugin's frame.
 
 The equivalent control request is:
 
