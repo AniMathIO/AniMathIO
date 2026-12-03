@@ -281,7 +281,10 @@ fn atomic_write(
 /// Load an archive with conservative, configurable in-memory resource limits.
 /// Unknown entries, missing media and hash mismatches are rejected.
 /// Duplicate ZIP names follow the ZIP library's last-entry-wins semantics.
-pub fn read_amio<R: Read + Seek>(reader: R, limits: Limits) -> Result<Bundle, Error> {
+pub fn read_amio<R: Read + Seek>(mut reader: R, limits: Limits) -> Result<Bundle, Error> {
+    // No entry can hold more than the archive itself; bounds preallocation for forged sizes.
+    let archive_len = reader.seek(std::io::SeekFrom::End(0))?;
+    reader.seek(std::io::SeekFrom::Start(0))?;
     let mut archive = ZipArchive::new(reader)?;
     if archive.len() > limits.entries {
         return Err(invalid("archive entry limit exceeded"));
@@ -310,8 +313,19 @@ pub fn read_amio<R: Read + Seek>(reader: R, limits: Limits) -> Result<Bundle, Er
         } else if let Some(hash) = name.strip_prefix("assets/") {
             let id = AssetId::try_from(hash.to_owned())?;
             let declared = entry.size();
-            let bytes = read_shared(&mut entry, declared)?;
-            total += declared;
+            let bytes = if entry.compression() == zip::CompressionMethod::Stored {
+                // A stored entry's size is its payload's: preallocate it exactly, but only
+                // when the headers agree and the archive is large enough to contain it, so
+                // a tiny forged archive cannot commit memory it does not hold.
+                if declared != entry.compressed_size() || declared > archive_len {
+                    return Err(invalid("asset entry size does not match the archive"));
+                }
+                read_shared(&mut entry, declared)?
+            } else {
+                // Compressed entries (never written by AniMathIO) grow with the data read.
+                read_limited(&mut entry, limit.min(remaining))?.into()
+            };
+            total += u64::try_from(bytes.len()).map_err(|_| invalid("archive size overflow"))?;
             if AssetId::of(&bytes) != id {
                 return Err(invalid("asset hash mismatch"));
             }

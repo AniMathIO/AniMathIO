@@ -156,6 +156,126 @@ fn preview_and_export_share_the_project_asset_allocation() {
     ));
 }
 
+/// A mono 16-bit PCM WAV of `frames` quiet samples at 8 kHz.
+fn wav(frames: u32) -> Vec<u8> {
+    let data = frames * 2;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16_u32.to_le_bytes());
+    for field in [1_u16, 1] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    for field in [8000_u32, 16000] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    for field in [2_u16, 16] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for i in 0..frames {
+        out.extend_from_slice(&(i16::try_from(i % 64).unwrap() * 8).to_le_bytes());
+    }
+    out
+}
+
+/// #413 acceptance: a PNG sequence and a WAV are shared, not copied, by the preview
+/// context, the export's render context and its audio decoders, and every handle is
+/// released once those are dropped.
+#[test]
+fn sequence_and_audio_assets_are_shared_then_released() {
+    let png = |rgba: [u8; 4]| {
+        let mut out = Vec::new();
+        image::RgbaImage::from_pixel(32, 16, image::Rgba(rgba))
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    };
+    let rate = FrameRate::new(30, 1).unwrap();
+    let frames = [png([255, 0, 0, 255]), png([0, 255, 0, 255])];
+    let sequence: Arc<[u8]> = animathio_media::encode_png_sequence(
+        &frames.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+        rate,
+    )
+    .unwrap()
+    .into();
+    let audio: Arc<[u8]> = wav(4000).into();
+    let (sequence_id, audio_id) = (AssetId::of(&sequence), AssetId::of(&audio));
+    let mut project = Project::default();
+    let range = TimeRange::new(Time(0), Time(TICKS_PER_SECOND / 15)).unwrap();
+    let mut commands = vec![Command::SetSettings {
+        width: 32,
+        height: 16,
+        frame_rate: rate,
+        background: [0, 0, 0, 255],
+        duration: range.end,
+    }];
+    for (index, (id, kind, media_type)) in [
+        (
+            &sequence_id,
+            ClipKind::Video(sequence_id.clone()),
+            "video/x-animathio-sequence",
+        ),
+        (&audio_id, ClipKind::Audio(audio_id.clone()), "audio/wav"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let index = u64::try_from(index).unwrap();
+        commands.extend([
+            Command::AddAsset {
+                id: id.clone(),
+                asset: Asset {
+                    name: media_type.into(),
+                    media_type: media_type.into(),
+                },
+            },
+            Command::AddTrack {
+                track: Track::new(TrackId(index), "Layer"),
+                index: usize::try_from(index).unwrap(),
+            },
+            Command::AddClip {
+                track: TrackId(index),
+                clip: Clip::new(ClipId(index), kind, range),
+            },
+        ]);
+    }
+    Command::Batch { commands }.apply(&mut project).unwrap();
+    let assets = AssetMap::from([
+        (sequence_id.clone(), sequence.clone()),
+        (audio_id.clone(), audio.clone()),
+    ]);
+    // Handles a render context alone holds; the export adds its audio decoder's on top.
+    let context_only = {
+        let _ctx = RenderCtx::from_assets(assets.clone()).unwrap();
+        Arc::strong_count(&audio)
+    };
+    {
+        let mut preview = RenderCtx::from_assets(assets.clone()).unwrap();
+        let mut exporter = Exporter::new(&project, &assets).unwrap();
+        // The audio decoder shares the WAV instead of copying it.
+        assert!(Arc::strong_count(&audio) > 2 * context_only - 2);
+        let frame = render(&evaluate(&project, Time(0)), &mut preview, (32, 16)).unwrap();
+        assert_eq!(&frame.pixels[..4], &[255, 0, 0, 255]);
+        let exported = exporter
+            .render_frame(&project, Time(0), &mut |scene| scene)
+            .unwrap();
+        assert_eq!(exported, frame);
+        for (id, bytes) in [(&sequence_id, &sequence), (&audio_id, &audio)] {
+            assert!(Arc::ptr_eq(bytes, preview.resources.encoded(id).unwrap()));
+            assert!(Arc::ptr_eq(
+                bytes,
+                exporter.ctx.resources.encoded(id).unwrap()
+            ));
+        }
+    }
+    drop(assets);
+    assert_eq!(Arc::strong_count(&sequence), 1);
+    assert_eq!(Arc::strong_count(&audio), 1);
+}
+
 #[test]
 fn encoder_input_frame_n_is_exactly_preview_frame_n() {
     let (project, assets) = project();

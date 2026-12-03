@@ -1,6 +1,6 @@
 //! Portable project templates, separate from the versioned project schema.
 use crate::{ControlError, TitleAddParams, title_preset_command};
-use animathio_core::AssetMap;
+use animathio_core::{AssetBytes, AssetMap};
 use animathio_core::{
     AssetId, ClipId, ClipKind, Command, FrameRate, Project, TICKS_PER_SECOND, Time, TimeRange,
 };
@@ -334,7 +334,7 @@ impl ProjectTemplate {
         id: ClipId,
         path: &Path,
         cover: bool,
-    ) -> Result<(AssetId, Vec<u8>, Command), ControlError> {
+    ) -> Result<(AssetId, AssetBytes, Command), ControlError> {
         self.manifest.validate(&self.project)?;
         if !self.manifest.placeholders.iter().any(|p| p.clip == id) {
             return Err(ControlError::InvalidParams("unknown placeholder".into()));
@@ -445,7 +445,7 @@ impl ProjectTemplate {
             let (asset, bytes, command) = draft.fill_media(*id, &item.path, item.cover)?;
             command.apply(&mut draft.project)?;
             commands.push(command);
-            assets.insert(asset, bytes.into());
+            animathio_core::insert_asset(&mut assets, asset, bytes);
         }
         if !text.is_empty() {
             commands.push(self.fill_text(text)?);

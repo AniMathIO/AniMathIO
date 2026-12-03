@@ -151,7 +151,11 @@ impl Editor {
                                 ));
                             }
                             editor.history.execute(&mut editor.project, &command)?;
-                            Arc::make_mut(&mut editor.assets).insert(id, bytes.into());
+                            animathio_core::insert_asset(
+                                Arc::make_mut(&mut editor.assets),
+                                id,
+                                bytes,
+                            );
                             editor.worker.load(editor.assets.clone());
                             editor.after_edit(cx);
                             Ok(result)
@@ -180,7 +184,11 @@ impl Editor {
                                 ));
                             }
                             editor.history.execute(&mut editor.project, &command)?;
-                            Arc::make_mut(&mut editor.assets).insert(id, bytes.into());
+                            animathio_core::insert_asset(
+                                Arc::make_mut(&mut editor.assets),
+                                id,
+                                bytes,
+                            );
                             editor.worker.load(editor.assets.clone());
                             editor.after_edit(cx);
                             Ok(result)
@@ -211,8 +219,11 @@ impl Editor {
                                 ),
                                 media_type: media_type_of(&canonical.to_string_lossy()).to_owned(),
                             };
-                            Arc::make_mut(&mut imported_assets)
-                                .insert(info.id.clone(), bytes.into());
+                            animathio_core::insert_asset(
+                                Arc::make_mut(&mut imported_assets),
+                                info.id.clone(),
+                                bytes,
+                            );
                             Ok::<_, ControlError>((info, imported_assets))
                         })
                         .await;
@@ -535,7 +546,7 @@ impl Editor {
                         source_hash.as_deref(),
                     )?;
                 self.history.execute(&mut self.project, &command)?;
-                Arc::make_mut(&mut self.assets).insert(id, bytes.into());
+                animathio_core::insert_asset(Arc::make_mut(&mut self.assets), id, bytes);
                 self.worker.load(self.assets.clone());
                 self.after_edit(cx);
                 result
@@ -544,7 +555,7 @@ impl Editor {
                 let (id, bytes, command, result) =
                     animathio_control::prepare_sequence_import(&self.project, &params)?;
                 self.history.execute(&mut self.project, &command)?;
-                Arc::make_mut(&mut self.assets).insert(id, bytes.into());
+                animathio_core::insert_asset(Arc::make_mut(&mut self.assets), id, bytes);
                 self.worker.load(self.assets.clone());
                 self.after_edit(cx);
                 result
@@ -742,7 +753,7 @@ impl Editor {
         let name = canonical
             .file_name()
             .map_or_else(|| "asset".to_owned(), |n| n.to_string_lossy().into_owned());
-        Arc::make_mut(&mut self.assets).insert(id.clone(), bytes.into());
+        animathio_core::insert_asset(Arc::make_mut(&mut self.assets), id.clone(), bytes);
         self.worker.load(self.assets.clone());
         Ok(AssetInfo {
             id,

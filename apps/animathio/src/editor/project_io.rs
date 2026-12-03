@@ -282,7 +282,7 @@ impl Editor {
             };
             match result {
                 Ok(()) => {
-                    Arc::make_mut(&mut self.assets).extend(imported);
+                    animathio_core::extend_assets(Arc::make_mut(&mut self.assets), imported);
                     self.worker.load(self.assets.clone());
                     self.after_edit(cx);
                     if placement.is_none() {
@@ -339,7 +339,7 @@ impl Editor {
                         commands.push(command);
                     }
                     *next = (*next).max(next_id(&draft));
-                    imported.insert(id, bytes.into());
+                    animathio_core::insert_asset(&mut imported, id, bytes);
                     if let Some((track, _)) = placement {
                         placement = Some((track, end));
                     }
@@ -363,12 +363,16 @@ impl Editor {
         next: &mut u64,
         path: &Path,
         placement: Option<(TrackId, Time)>,
-    ) -> Result<(Time, Command, AssetId, Vec<u8>), String> {
+    ) -> Result<(Time, Command, AssetId, animathio_core::AssetBytes), String> {
         if media_type_for(path) == "application/octet-stream" {
             return Err(unsupported_media_message(path));
         }
-        let bytes = read_bounded(path, animathio_format::Limits::default().asset_bytes)
-            .map_err(|e| e.to_string())?;
+        // Shared once, right after the read: the audio pool's source and the project's
+        // asset map hold this one allocation.
+        let bytes: animathio_core::AssetBytes =
+            read_bounded(path, animathio_format::Limits::default().asset_bytes)
+                .map_err(|e| e.to_string())?
+                .into();
         let id = AssetId::of(&bytes);
         let media_type = media_type_for(path);
         let name = path

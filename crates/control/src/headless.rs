@@ -120,7 +120,7 @@ impl HeadlessHandler {
             .file_name()
             .map_or_else(|| "asset".to_owned(), |n| n.to_string_lossy().into_owned());
         let media_type = media_type_of(&name).to_owned();
-        self.assets.insert(id.clone(), bytes.into());
+        animathio_core::insert_asset(&mut self.assets, id.clone(), bytes);
         Ok(AssetInfo {
             id,
             name,
@@ -470,14 +470,14 @@ impl ControlHandler for HeadlessHandler {
                     source_hash.as_deref(),
                 )?;
                 self.history.execute(&mut self.project, &command)?;
-                self.assets.insert(id, bytes.into());
+                animathio_core::insert_asset(&mut self.assets, id, bytes);
                 result
             }
             Call::MediaAddSequence { params } => {
                 let (id, bytes, command, result) =
                     crate::prepare_sequence_import(&self.project, &params)?;
                 self.history.execute(&mut self.project, &command)?;
-                self.assets.insert(id, bytes.into());
+                animathio_core::insert_asset(&mut self.assets, id, bytes);
                 result
             }
             Call::AssetsImport { path } => serde_json::to_value(self.import_asset(&path)?)?,

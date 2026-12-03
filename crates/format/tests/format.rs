@@ -850,3 +850,56 @@ fn read_amio_returns_owned_shared_assets() {
         assert_eq!(std::sync::Arc::strong_count(bytes), 1);
     }
 }
+
+/// Patch the sizes the central directory and local header record for the asset entry.
+fn forge_asset_sizes(archive: &mut [u8], compressed: u32, uncompressed: u32) {
+    let name = b"assets/";
+    for (signature, compressed_at, uncompressed_at, name_at) in
+        [(*b"PK\x01\x02", 20, 24, 46), (*b"PK\x03\x04", 18, 22, 30)]
+    {
+        let mut start = 0;
+        while let Some(found) = archive[start..]
+            .windows(4)
+            .position(|window| window == signature)
+        {
+            let at = start + found;
+            if archive[at + name_at..].starts_with(name) {
+                archive[at + compressed_at..at + compressed_at + 4]
+                    .copy_from_slice(&compressed.to_le_bytes());
+                archive[at + uncompressed_at..at + uncompressed_at + 4]
+                    .copy_from_slice(&uncompressed.to_le_bytes());
+            }
+            start = at + 4;
+        }
+    }
+}
+
+/// #413: asset entries whose recorded sizes disagree with their data are rejected; a
+/// forged size cannot make the reader preallocate more than the archive holds.
+#[test]
+fn asset_entries_shorter_or_longer_than_declared_are_rejected() {
+    let payload = b"forty bytes of asset payload, roughly!!!";
+    let (project, assets) = fixture(payload);
+    let original = write_amio(Cursor::new(Vec::new()), &project, &assets)
+        .unwrap()
+        .into_inner();
+    assert!(read_amio(Cursor::new(&original), Limits::default()).is_ok());
+    let len = u32::try_from(payload.len()).unwrap();
+    for (compressed, uncompressed) in [
+        // Headers disagree with each other.
+        (len, len + 1),
+        (len, len - 1),
+        // Both claim a longer entry, or a shorter one.
+        (len + 4, len + 4),
+        (len - 4, len - 4),
+        // A huge entry in a tiny archive.
+        (1 << 30, 1 << 30),
+    ] {
+        let mut forged = original.clone();
+        forge_asset_sizes(&mut forged, compressed, uncompressed);
+        assert!(
+            read_amio(Cursor::new(&forged), Limits::default()).is_err(),
+            "{compressed}/{uncompressed}"
+        );
+    }
+}

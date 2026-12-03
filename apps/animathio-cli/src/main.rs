@@ -867,7 +867,9 @@ fn import_media(input: &Path, output: &Path) -> Result<()> {
         .ok_or("missing filename")?
         .to_string_lossy()
         .into_owned();
-    let info = animathio_media::FilmCraftBackend::new().probe_bytes(&name, bytes.clone().into())?;
+    // One shared allocation for the probe and the saved asset.
+    let bytes: animathio_core::AssetBytes = bytes.into();
+    let info = animathio_media::FilmCraftBackend::new().probe_bytes(&name, bytes.clone())?;
     let id = AssetId::of(&bytes);
     let mut project = Project::default();
     let range = TimeRange::new(Time(0), info.duration)?;
@@ -920,7 +922,7 @@ fn import_media(input: &Path, output: &Path) -> Result<()> {
         });
     }
     Command::Batch { commands }.apply(&mut project)?;
-    save_amio(output, &project, &AssetMap::from([(id, bytes.into())]))?;
+    save_amio(output, &project, &AssetMap::from([(id, bytes)]))?;
     Ok(())
 }
 

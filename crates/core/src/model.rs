@@ -54,6 +54,24 @@ pub type AssetBytes = std::sync::Arc<[u8]>;
 /// Encoded assets keyed by content hash. Cloning the map clones `Arc`s, never bytes.
 pub type AssetMap = BTreeMap<AssetId, AssetBytes>;
 
+/// Add `bytes` under `id` unless the map already holds that content. The first
+/// allocation is kept, so decoders, thumbnails, audio pools and running exports that
+/// share it are never split from the project's copy by a re-import.
+pub fn insert_asset(
+    assets: &mut AssetMap,
+    id: AssetId,
+    bytes: impl Into<AssetBytes>,
+) -> &AssetBytes {
+    assets.entry(id).or_insert_with(|| bytes.into())
+}
+
+/// [`insert_asset`] for every entry of `new`.
+pub fn extend_assets(assets: &mut AssetMap, new: impl IntoIterator<Item = (AssetId, AssetBytes)>) {
+    for (id, bytes) in new {
+        insert_asset(assets, id, bytes);
+    }
+}
+
 /// Resource-free asset metadata. Bytes live in the format/engine layers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asset {

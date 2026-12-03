@@ -2687,7 +2687,7 @@ impl McpServer {
             .apply(&mut project)
             .map_err(|e| invalid(&e.to_string()))?;
         let mut assets = template.assets.clone();
-        assets.extend(fill.assets);
+        animathio_core::extend_assets(&mut assets, fill.assets);
         let requested = PathBuf::from(p.output);
         if !requested
             .extension()

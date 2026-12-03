@@ -4,8 +4,8 @@ use crate::{
     read_bounded_canonical, validate_existing_file,
 };
 use animathio_core::{
-    Asset, AssetId, Clip, ClipId, ClipKind, Command, ParamValue, Project, TICKS_PER_SECOND, Time,
-    TimeRange, Track, TrackId,
+    Asset, AssetBytes, AssetId, Clip, ClipId, ClipKind, Command, ParamValue, Project,
+    TICKS_PER_SECOND, Time, TimeRange, Track, TrackId,
 };
 use animathio_media::{MediaBackend, SequenceMetadata, SequencePacker};
 use std::{
@@ -23,11 +23,11 @@ const SEQUENCE_MEDIA_TYPE: &str = "video/x-animathio-sequence";
 fn probe(
     kind: &ClipKind,
     name: &str,
-    bytes: &[u8],
+    bytes: &Arc<[u8]>,
 ) -> Result<Option<animathio_media::MediaInfo>, ControlError> {
     let probe = || {
         animathio_media::FilmCraftBackend::new()
-            .probe_bytes(name, Arc::from(bytes))
+            .probe_bytes(name, Arc::clone(bytes))
             .map_err(|e| ControlError::Other(e.to_string()))
     };
     Ok(match kind {
@@ -83,7 +83,7 @@ fn next_id_base(project: &Project) -> Result<u64, ControlError> {
 pub fn prepare_media_import(
     project: &Project,
     path: &Path,
-) -> Result<(AssetId, Vec<u8>, Command, serde_json::Value), ControlError> {
+) -> Result<(AssetId, AssetBytes, Command, serde_json::Value), ControlError> {
     prepare_media_import_with_source(project, path, None, None)
 }
 
@@ -94,10 +94,12 @@ pub fn prepare_media_import_with_source(
     path: &Path,
     source_script: Option<&str>,
     source_hash: Option<&str>,
-) -> Result<(AssetId, Vec<u8>, Command, serde_json::Value), ControlError> {
+) -> Result<(AssetId, AssetBytes, Command, serde_json::Value), ControlError> {
     let canonical = validate_existing_file(path)?;
-    let bytes =
-        read_bounded_canonical(&canonical, animathio_format::Limits::default().asset_bytes)?;
+    // Shared once, right after the read: the probe, the caller's asset map and any
+    // decoders all hold this one allocation.
+    let bytes: Arc<[u8]> =
+        read_bounded_canonical(&canonical, animathio_format::Limits::default().asset_bytes)?.into();
     let name = canonical
         .file_name()
         .ok_or_else(|| ControlError::Other("media path has no filename".into()))?
@@ -598,13 +600,16 @@ fn pack_sequence_frames(
 pub fn prepare_sequence_import(
     project: &Project,
     params: &MediaAddSequenceParams,
-) -> Result<(AssetId, Vec<u8>, Command, serde_json::Value), ControlError> {
+) -> Result<(AssetId, AssetBytes, Command, serde_json::Value), ControlError> {
     let dir = SequenceDir::open(&params.directory)?;
     let parsed = SequencePattern::parse(&params.pattern)?;
     let start = resolve_start_number(&dir, &parsed, params.start_number)?;
     let frame_rate = params.frame_rate.unwrap_or_else(|| project.frame_rate());
     let (seq_bytes, summary) =
         pack_sequence_frames(&dir, &parsed, start, &params.pattern, frame_rate)?;
+    // The only conversion, done where the container is packed (off the UI thread in the
+    // editor); callers store the returned handle as is.
+    let seq_bytes = AssetBytes::from(seq_bytes);
     let asset_id = AssetId::of(&seq_bytes);
     let asset_name = params.pattern.clone();
     let has_alpha = summary.has_alpha;
