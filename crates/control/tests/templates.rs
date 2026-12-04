@@ -78,7 +78,7 @@ fn media_replacement_retains_edits_and_undoes_exactly() {
         .unwrap();
     for cover in [false, true] {
         let (asset, bytes, command) = template.fill_media(id, &path, cover).unwrap();
-        assert_eq!(asset, animathio_core::AssetId::of(&bytes));
+        assert_eq!(asset, bytes.id());
         let mut project = template.project.clone();
         let undo = command.apply(&mut project).unwrap();
         let before = template

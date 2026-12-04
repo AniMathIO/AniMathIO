@@ -574,6 +574,16 @@ pub(crate) struct Editor {
     /// When a live parameter drag last handed the playback mixer a fresh project snapshot.
     last_live_audio_sync: Option<Instant>,
     save_pending: bool,
+    /// Bumped by each project open; a background read applies only if it is still the latest.
+    open_generation: u64,
+    /// The file being read by the latest open and its cancel flag (see `begin_open`).
+    opening: Option<(PathBuf, Arc<std::sync::atomic::AtomicBool>)>,
+    /// The file a background save is writing.
+    save_target: Option<PathBuf>,
+    /// The user was told the asset cache is unavailable (once per run).
+    cache_notice_shown: bool,
+    /// The user was told this project's media is too large to autosave (once per project).
+    autosave_skip_noticed: bool,
     pool: AudioPool,
     audio_ids: BTreeSet<AssetId>,
     path: Option<PathBuf>,
@@ -971,6 +981,11 @@ impl Editor {
             audio_generation: 0,
             last_live_audio_sync: None,
             save_pending: false,
+            open_generation: 0,
+            opening: None,
+            save_target: None,
+            cache_notice_shown: false,
+            autosave_skip_noticed: false,
             pool,
             audio_ids,
             path,
@@ -1102,6 +1117,15 @@ impl Editor {
             this.notices
                 .push(crate::style::Toast::info("Recovered from autosave"));
         }
+        // A project opened at startup already tried the asset cache; say why it is missing.
+        if this.path.is_some()
+            && let Some(reason) = crate::editor_env::asset_cache_error()
+        {
+            this.cache_notice_shown = true;
+            this.notices.push(crate::style::Toast::info(format!(
+                "Image sequences stay in memory (up to 1 GiB each): {reason}"
+            )));
+        }
         cx.on_focus_out(&this.focus_handle, window, |this, _, _, _| {
             // Root-hosted dialogs/popovers can sit outside the editor's key path.
             this.k_held = false;
@@ -1180,6 +1204,9 @@ impl Editor {
                             cx.notify();
                         }
                         if this.pump_results(window) {
+                            cx.notify();
+                        }
+                        if this.viewer_state.poll_ink_queries() {
                             cx.notify();
                         }
                         this.drain_control(cx);

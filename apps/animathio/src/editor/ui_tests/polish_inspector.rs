@@ -2,8 +2,9 @@
 //! short-window density: scenarios for the UI polish pass.
 
 use animathio_control::MathObjectKind;
-use animathio_core::{ClipKind, ClipSpeed, Rounding};
+use animathio_core::{ClipKind, ClipSpeed, Rounding, Transform};
 use gpui::{Focusable as _, px, size};
+use std::time::{Duration, Instant};
 
 use super::fixtures::*;
 use super::{
@@ -88,6 +89,108 @@ fn image_fit_uses_a_select_at_the_minimum_inspector_width(cx: &mut gpui::TestApp
     assert!(ui.cx.debug_bounds("fit-2-cover").is_none());
 }
 
+/// Query the selection box until no plugin ink query is left running, then return it. A
+/// cold plugin can outlive the viewer's 50 ms budget; its worker finishes and the next query
+/// picks up the real bounds.
+fn wait_for_ink_bounds(ui: &mut Ui) -> (ClipId, Transform, Transform) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let bounds = ui
+            .update(|e, _, _| e.selected_visual())
+            .expect("a visual clip is selected");
+        if !ui.read(crate::editor::Editor::ink_query_running) {
+            return bounds;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the ink query did not finish: {bounds:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        ui.advance_clock(Duration::from_millis(25));
+    }
+}
+
+/// A query that runs out of the UI budget shows the full clip box for that frame only: the
+/// worker finishes, the real bounds are cached, and the box tightens without a param edit.
+#[gpui::test]
+fn timed_out_ink_queries_later_converge_to_the_real_box(cx: &mut gpui::TestAppContext) {
+    if !require_plugins("timed_out_ink_queries_later_converge_to_the_real_box") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| e.add_math_default(MathObjectKind::Latex, Time(0), cx));
+    // Forget anything the first render computed, then query with no budget left. Both happen
+    // in one update so no redraw can refill the caches in between.
+    let (_, raw, fallback) = ui
+        .update(|e, _, _| {
+            e.drop_content_cache();
+            e.selected_visual_until(Instant::now())
+        })
+        .expect("the formula is selected");
+    assert_eq!(fallback, raw, "a timed-out query shows the full clip box");
+    let (_, raw, fitted) = wait_for_ink_bounds(&mut ui);
+    assert!(
+        fitted.scale_x < raw.scale_x * 0.6 && fitted.scale_y < raw.scale_y * 0.6,
+        "the fallback must not stick: box {:?}, canvas-sized {:?}",
+        (fitted.scale_x, fitted.scale_y),
+        (raw.scale_x, raw.scale_y)
+    );
+    // The real bounds are cached: an expired budget now returns them at once.
+    let (_, _, again) = ui
+        .update(|e, _, _| e.selected_visual_until(Instant::now()))
+        .expect("the formula is selected");
+    assert_eq!(again, fitted);
+}
+
+#[gpui::test]
+fn selected_plugin_ink_queries_do_not_wait_during_playback(cx: &mut gpui::TestAppContext) {
+    if !require_plugins("selected_plugin_ink_queries_do_not_wait_during_playback") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| {
+        e.add_math_default(MathObjectKind::Latex, Time(0), cx);
+        e.playing = true;
+        let waits = e.ink_query_wait_count();
+        // A generous caller budget makes the wait-count assertion independent of plugin speed.
+        let deadline = || Instant::now() + Duration::from_secs(30);
+        let (_, raw, fallback) = e
+            .selected_visual_until(deadline())
+            .expect("selected formula");
+        assert_eq!(e.ink_query_wait_count(), waits);
+        assert_eq!(fallback, raw);
+        assert!(e.ink_query_running(), "the cold thumbnail started a worker");
+
+        e.position = e
+            .project
+            .frame_rate()
+            .frame_to_time(1, Rounding::Nearest)
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while e.ink_query_running() {
+            if !e.viewer_state.poll_ink_queries() {
+                assert!(Instant::now() < until, "the ink worker did not finish");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let (_, raw, fitted) = e
+            .selected_visual_until(deadline())
+            .expect("selected formula");
+        assert_eq!(e.ink_query_wait_count(), waits);
+        assert_ne!(
+            fitted, raw,
+            "reuse the finished thumbnail from the first frame"
+        );
+        assert!(
+            !e.ink_query_running(),
+            "do not start a thumbnail for the next frame"
+        );
+        e.playing = false;
+    });
+}
+
 /// Text, formulas and shapes select with a box around what they draw, not around the canvas.
 #[gpui::test]
 fn generated_clips_select_with_a_box_that_hugs_their_ink(cx: &mut gpui::TestAppContext) {
@@ -98,9 +201,7 @@ fn generated_clips_select_with_a_box_that_hugs_their_ink(cx: &mut gpui::TestAppC
     let mut ui = Ui::open(cx, project, assets);
     for kind in [MathObjectKind::Latex, MathObjectKind::Circle] {
         ui.update(|e, _, cx| e.add_math_default(kind, Time(0), cx));
-        let (id, raw, fitted) = ui
-            .update(|e, _, _| e.selected_visual())
-            .expect("a visual clip is selected");
+        let (id, raw, fitted) = wait_for_ink_bounds(&mut ui);
         assert!(
             fitted.scale_x < raw.scale_x * 0.6 && fitted.scale_y < raw.scale_y * 0.6,
             "{kind:?} {id:?}: box {:?} should be well inside the canvas-sized {:?}",
@@ -122,16 +223,10 @@ fn content_bounds_are_deterministic(cx: &mut gpui::TestAppContext) {
     let (project, assets) = sample();
     let mut ui = Ui::open(cx, project, assets);
     ui.update(|e, _, cx| e.add_math_default(MathObjectKind::Latex, Time(0), cx));
-    let first = ui
-        .update(|e, _, _| e.selected_visual())
-        .expect("selected")
-        .2;
+    let first = wait_for_ink_bounds(&mut ui).2;
     // Forget the cache so the second box is computed from scratch.
     ui.update(|e, _, _| e.drop_content_cache());
-    let second = ui
-        .update(|e, _, _| e.selected_visual())
-        .expect("selected")
-        .2;
+    let second = wait_for_ink_bounds(&mut ui).2;
     assert_eq!(first, second);
 }
 
@@ -198,9 +293,7 @@ fn slowed_generated_clips_recompute_their_bounds_every_output_frame(cx: &mut gpu
     let mut boxes = Vec::new();
     for n in 0..6_i64 {
         ui.update(|e, _, cx| e.seek_to(Time(n * frame.0), cx));
-        let (_, _, fitted) = ui
-            .update(|e, _, _| e.selected_visual())
-            .expect("the caption is selected and visible");
+        let (_, _, fitted) = wait_for_ink_bounds(&mut ui);
         boxes.push((fitted.scale_x, fitted.scale_y));
     }
     for pair in boxes.windows(2) {

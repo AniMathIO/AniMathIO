@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
-use animathio_core::{FrameRate, TICKS_PER_SECOND, Time};
+use animathio_core::{AssetBytes, FrameRate, TICKS_PER_SECOND, Time};
 use filmcraft_media::{FrameRequest, SharedSource};
 
 use crate::color::{self, ColorInfo};
@@ -46,6 +46,29 @@ pub trait MediaBackend: Send + Sync {
     /// Open audio from verified in-memory asset bytes.
     fn open_audio_bytes(&self, _name: &str, _bytes: Arc<[u8]>) -> Result<Box<dyn AudioDecoder>> {
         Err(MediaError::Format("byte loading unavailable".into()))
+    }
+    /// Read metadata from an asset in memory or on disk. In-memory bytes go through
+    /// [`Self::probe_bytes`]; a backend that can read disk-backed assets overrides this.
+    fn probe_asset(&self, name: &str, bytes: &AssetBytes) -> Result<MediaInfo> {
+        match bytes.in_memory() {
+            Some(memory) => self.probe_bytes(name, Arc::clone(memory)),
+            None => Err(MediaError::Format("disk-backed assets unsupported".into())),
+        }
+    }
+    /// Open video from an asset in memory or on disk (see [`Self::probe_asset`]).
+    fn open_video_asset(&self, name: &str, bytes: &AssetBytes) -> Result<Box<dyn VideoDecoder>> {
+        match bytes.in_memory() {
+            Some(memory) => self.open_video_bytes(name, Arc::clone(memory)),
+            None => Err(MediaError::Format("disk-backed assets unsupported".into())),
+        }
+    }
+    /// Open audio from an asset in memory. Disk-backed assets are PNG sequences, which
+    /// have no audio.
+    fn open_audio_asset(&self, name: &str, bytes: &AssetBytes) -> Result<Box<dyn AudioDecoder>> {
+        match bytes.in_memory() {
+            Some(memory) => self.open_audio_bytes(name, Arc::clone(memory)),
+            None => Err(MediaError::NoStream("audio")),
+        }
     }
     /// Read static metadata from a file.
     fn probe(&self, path: &Path) -> Result<MediaInfo>;
@@ -409,12 +432,25 @@ fn sample_index(time: Time, sample_rate: u32) -> i64 {
 }
 
 impl MediaBackend for FilmCraftBackend {
+    fn probe_asset(&self, name: &str, bytes: &AssetBytes) -> Result<MediaInfo> {
+        match bytes.in_memory() {
+            Some(memory) => self.probe_bytes(name, Arc::clone(memory)),
+            // Disk-backed assets are PNG sequences; the index check rejects anything else.
+            None => crate::sequence::probe_sequence(bytes),
+        }
+    }
+    fn open_video_asset(&self, name: &str, bytes: &AssetBytes) -> Result<Box<dyn VideoDecoder>> {
+        match bytes.in_memory() {
+            Some(memory) => self.open_video_bytes(name, Arc::clone(memory)),
+            None => crate::sequence::open_sequence(bytes.clone()),
+        }
+    }
     fn probe(&self, path: &Path) -> Result<MediaInfo> {
         self.probe_bytes("media", Self::load(path)?)
     }
     fn probe_bytes(&self, name: &str, bytes: Arc<[u8]>) -> Result<MediaInfo> {
         if crate::sequence::is_sequence(&bytes) {
-            return crate::sequence::probe_sequence(&bytes);
+            return crate::sequence::probe_sequence(&bytes.into());
         }
         if !indexed_container(&bytes) {
             let source = bounded_audio(bytes)?;
@@ -446,7 +482,7 @@ impl MediaBackend for FilmCraftBackend {
     }
     fn open_video_bytes(&self, name: &str, bytes: Arc<[u8]>) -> Result<Box<dyn VideoDecoder>> {
         if crate::sequence::is_sequence(&bytes) {
-            return crate::sequence::open_sequence(bytes);
+            return crate::sequence::open_sequence(bytes.into());
         }
         if !indexed_container(&bytes) {
             return Err(MediaError::NoStream("video"));

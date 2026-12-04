@@ -81,7 +81,11 @@ fn remove_clip_and_asset_then_save_reopens_and_undo_restores_bytes() {
     handler.project_save(Some(restored.clone())).unwrap();
     let bundle = load(&restored);
     assert_eq!(
-        bundle.assets.get(&id).map(AsRef::as_ref),
+        bundle
+            .assets
+            .get(&id)
+            .and_then(|b| b.in_memory())
+            .map(AsRef::as_ref),
         Some(b"video bytes".as_slice())
     );
     assert_eq!(
@@ -104,7 +108,11 @@ fn unused_but_listed_asset_is_kept_on_headless_save() {
     let bundle = load(&saved);
     assert!(bundle.project.assets().contains_key(&id));
     assert_eq!(
-        bundle.assets.get(&id).map(AsRef::as_ref),
+        bundle
+            .assets
+            .get(&id)
+            .and_then(|b| b.in_memory())
+            .map(AsRef::as_ref),
         Some(b"video bytes".as_slice())
     );
 }
@@ -198,7 +206,10 @@ fn plugin_asset_references_survive_archive_and_json_save_remove_undo_redo() {
             let bytes = if extension == "json" {
                 std::fs::read(removed_dir.join("assets").join(id.as_str())).unwrap()
             } else {
-                load(&removed_path).assets[&id].to_vec()
+                load(&removed_path).assets[&id]
+                    .in_memory()
+                    .unwrap()
+                    .to_vec()
             };
             assert_eq!(bytes, b"video bytes");
             assert!(handler.history_redo().unwrap());

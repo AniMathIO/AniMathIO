@@ -1665,7 +1665,9 @@ pub(super) fn load_audio(
         let bytes = assets
             .get(&id)
             .ok_or_else(|| format!("audio asset missing: {}", id.as_str()))?;
-        if let Ok(source) = SymphoniaSource::from_bytes(bytes.clone()) {
+        if let Some(memory) = bytes.in_memory().cloned()
+            && let Ok(source) = SymphoniaSource::from_bytes(memory)
+        {
             pool.insert(id, &source).map_err(|e| e.to_string())?;
         } else {
             // An undecodable asset plays silence instead of aborting the mix.
@@ -1833,19 +1835,42 @@ pub(super) fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-pub(crate) fn read_project(path: &Path) -> Result<(Project, AssetMap), String> {
+/// Read a project, streaming image sequences into the asset cache. Setting `cancel` stops a
+/// read that is still copying into the cache (a later open superseded it).
+pub(crate) fn read_project(
+    path: &Path,
+    cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<(Project, AssetMap), String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let bundle = animathio_format::read_amio(
-        std::io::BufReader::new(file),
-        animathio_format::Limits::default(),
-    )
-    .map_err(|e| e.to_string())?;
+    let reader = std::io::BufReader::new(file);
+    let limits = animathio_format::Limits::default();
+    let cache = crate::editor_env::asset_cache().map(|cache| match cancel {
+        Some(cancel) => cache.with_cancel(Arc::clone(cancel)),
+        None => cache,
+    });
+    let bundle = match cache {
+        Some(cache) => animathio_format::read_amio_cached(reader, limits, &cache),
+        None => animathio_format::read_amio(reader, limits),
+    }
+    .map_err(|error| match crate::editor_env::asset_cache_error() {
+        // Name the cause when a sequence was too large for memory.
+        Some(reason) if error.to_string().contains("asset cache") => format!("{error} ({reason})"),
+        _ => error.to_string(),
+    })?;
     Ok((bundle.project, bundle.assets))
 }
 
 /// Read a project, preferring a newer `<file>.amio.autosave` when it exists so a
 /// crash mid-edit can be recovered. Returns the recovered flag alongside the data.
 pub(crate) fn read_project_with_recovery(path: &Path) -> Result<LoadedProject, String> {
+    read_project_with_recovery_cancellable(path, None)
+}
+
+/// [`read_project_with_recovery`] that stops early once `cancel` is set.
+pub(crate) fn read_project_with_recovery_cancellable(
+    path: &Path,
+    cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<LoadedProject, String> {
     let autosave = autosave_path(path);
     let use_autosave = match (modified(path), modified(&autosave)) {
         (Some(main), Some(auto)) => auto > main,
@@ -1853,7 +1878,7 @@ pub(crate) fn read_project_with_recovery(path: &Path) -> Result<LoadedProject, S
         _ => false,
     };
     let source = if use_autosave { &autosave } else { path };
-    let (project, assets) = read_project(source)?;
+    let (project, assets) = read_project(source, cancel)?;
     Ok((project, assets, use_autosave))
 }
 

@@ -4,10 +4,11 @@
 //! schema resource-free and self-contained (`.amio` archives, undo/redo, preview, export
 //! and retiming all work through [`crate::MediaBackend`] without filesystem coupling).
 
+use std::borrow::Cow;
 use std::io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
-use animathio_core::{FrameRate, Rounding, Time};
+use animathio_core::{AssetBytes, FrameRate, Rounding, Time};
 use image::codecs::png::PngDecoder;
 use image::{ImageDecoder, Limits};
 
@@ -109,21 +110,35 @@ pub(crate) fn is_sequence(bytes: &[u8]) -> bool {
     bytes.starts_with(SEQUENCE_MAGIC)
 }
 
-/// Streaming packer that validates PNG headers frame by frame into a seekable staging buffer
-/// (typically an anonymous temp file) and emits the final `AMSEQ001` buffer with one exact
-/// allocation.
+/// Streaming packer that validates PNG frames one by one into a seekable staging buffer
+/// (typically an anonymous temp file), then emits the final `AMSEQ001` container either as
+/// one exact in-memory allocation ([`Self::finish`]) or streamed to a writer such as the
+/// asset cache ([`Self::finish_to`]).
 pub struct SequencePacker<W: Write + Read + Seek> {
     frame_rate: FrameRate,
     dims: Option<(u32, u32)>,
     has_alpha: bool,
     lengths: Vec<u32>,
-    payload_bytes: usize,
+    payload_bytes: u64,
+    max_bytes: u64,
     staging: BufWriter<W>,
 }
 
 impl<W: Write + Read + Seek> SequencePacker<W> {
-    /// Start packing a sequence at `frame_rate`, buffering frame payloads into `staging`.
+    /// Start packing a sequence at `frame_rate`, buffering frame payloads into `staging`,
+    /// for an in-memory container (at most [`limits::MAX_IN_MEMORY_SEQUENCE_BYTES`]).
     pub fn new(frame_rate: FrameRate, staging: W) -> Result<Self> {
+        Self::with_max_bytes(
+            frame_rate,
+            staging,
+            limits::MAX_IN_MEMORY_SEQUENCE_BYTES as u64,
+        )
+    }
+
+    /// Like [`Self::new`] with a container size limit, at most
+    /// [`limits::MAX_SEQUENCE_BYTES`]; a container above the in-memory limit must be
+    /// emitted with [`Self::finish_to`].
+    pub fn with_max_bytes(frame_rate: FrameRate, staging: W, max_bytes: u64) -> Result<Self> {
         if frame_rate.numerator() == 0 || frame_rate.denominator() == 0 {
             return Err(MediaError::Invalid("frame rate must be positive".into()));
         }
@@ -133,6 +148,7 @@ impl<W: Write + Read + Seek> SequencePacker<W> {
             has_alpha: false,
             lengths: Vec::new(),
             payload_bytes: 0,
+            max_bytes: max_bytes.min(limits::MAX_SEQUENCE_BYTES),
             staging: BufWriter::new(staging),
         })
     }
@@ -153,17 +169,13 @@ impl<W: Write + Read + Seek> SequencePacker<W> {
         }
         let next_payload = self
             .payload_bytes
-            .checked_add(png_bytes.len())
+            .checked_add(png_bytes.len() as u64)
             .ok_or_else(limits::invalid)?;
-        let next_total = (self.lengths.len() + 1)
-            .checked_mul(4)
-            .and_then(|n| n.checked_add(HEADER_LEN))
-            .and_then(|n| n.checked_add(next_payload))
-            .ok_or_else(limits::invalid)?;
-        if next_total > limits::MAX_SEQUENCE_BYTES {
+        let next_total = container_len(self.lengths.len() + 1, next_payload)?;
+        if next_total > self.max_bytes {
             return Err(MediaError::Invalid(format!(
                 "PNG sequence exceeds aggregate limit of {} bytes",
-                limits::MAX_SEQUENCE_BYTES
+                self.max_bytes
             )));
         }
 
@@ -189,8 +201,33 @@ impl<W: Write + Read + Seek> SequencePacker<W> {
         Ok(())
     }
 
-    /// Assemble the final `AMSEQ001` container bytes and validated sequence metadata.
+    /// Size in bytes of the container [`Self::finish_to`] would write now.
+    #[must_use]
+    pub fn container_len(&self) -> u64 {
+        container_len(self.lengths.len(), self.payload_bytes).unwrap_or(u64::MAX)
+    }
+
+    /// Assemble the final `AMSEQ001` container in memory (at most
+    /// [`limits::MAX_IN_MEMORY_SEQUENCE_BYTES`]) with validated sequence metadata.
     pub fn finish(self) -> Result<(Vec<u8>, SequenceMetadata)> {
+        let total_len = container_len(self.lengths.len(), self.payload_bytes)
+            .ok()
+            .filter(|&n| n <= limits::MAX_IN_MEMORY_SEQUENCE_BYTES as u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| {
+                MediaError::Invalid(format!(
+                    "PNG sequence exceeds in-memory limit of {} bytes",
+                    limits::MAX_IN_MEMORY_SEQUENCE_BYTES
+                ))
+            })?;
+        let mut out = Vec::with_capacity(total_len);
+        let metadata = self.finish_to(&mut out)?;
+        Ok((out, metadata))
+    }
+
+    /// Stream the final `AMSEQ001` container (header, length table, then the staged
+    /// frames) into `out` without holding it in memory, and return its metadata.
+    pub fn finish_to(self, out: &mut dyn Write) -> Result<SequenceMetadata> {
         if self.lengths.is_empty() {
             return Err(MediaError::Invalid("sequence contains no frames".into()));
         }
@@ -201,53 +238,57 @@ impl<W: Write + Read + Seek> SequencePacker<W> {
             .frame_rate
             .frame_to_time(frame_count_i64, Rounding::Ceil)
             .map_err(|_| limits::invalid())?;
-        let total_len = frames
-            .checked_mul(4)
-            .and_then(|n| n.checked_add(HEADER_LEN))
-            .and_then(|n| n.checked_add(self.payload_bytes))
-            .filter(|&n| n <= limits::MAX_SEQUENCE_BYTES)
-            .ok_or_else(limits::invalid)?;
-
+        let total_len = container_len(frames, self.payload_bytes)?;
+        if total_len > self.max_bytes {
+            return Err(limits::invalid());
+        }
+        let io = |e: std::io::Error| MediaError::Io(e.to_string());
         let mut staging = self
             .staging
             .into_inner()
             .map_err(|e| MediaError::Io(e.error().to_string()))?;
-        staging
-            .seek(SeekFrom::Start(0))
-            .map_err(|e| MediaError::Io(e.to_string()))?;
+        staging.seek(SeekFrom::Start(0)).map_err(io)?;
 
-        let mut out = Vec::with_capacity(total_len);
-        out.extend_from_slice(SEQUENCE_MAGIC);
-        out.extend_from_slice(&self.frame_rate.numerator().to_le_bytes());
-        out.extend_from_slice(&self.frame_rate.denominator().to_le_bytes());
-        out.extend_from_slice(&width.to_le_bytes());
-        out.extend_from_slice(&height.to_le_bytes());
-        out.push(u8::from(self.has_alpha));
-        out.extend_from_slice(&[0_u8; 3]);
-        out.extend_from_slice(
+        let mut header = Vec::with_capacity(HEADER_LEN + frames * 4);
+        header.extend_from_slice(SEQUENCE_MAGIC);
+        header.extend_from_slice(&self.frame_rate.numerator().to_le_bytes());
+        header.extend_from_slice(&self.frame_rate.denominator().to_le_bytes());
+        header.extend_from_slice(&width.to_le_bytes());
+        header.extend_from_slice(&height.to_le_bytes());
+        header.push(u8::from(self.has_alpha));
+        header.extend_from_slice(&[0_u8; 3]);
+        header.extend_from_slice(
             &u32::try_from(frames)
                 .map_err(|_| limits::invalid())?
                 .to_le_bytes(),
         );
-        for len in self.lengths {
-            out.extend_from_slice(&len.to_le_bytes());
+        for len in &self.lengths {
+            header.extend_from_slice(&len.to_le_bytes());
         }
-        std::io::copy(&mut staging, &mut out).map_err(|e| MediaError::Io(e.to_string()))?;
-        if out.len() != total_len {
+        out.write_all(&header).map_err(io)?;
+        let copied =
+            std::io::copy(&mut (&mut staging).take(self.payload_bytes), out).map_err(io)?;
+        if copied != self.payload_bytes {
             return Err(MediaError::Io("sequence staging read truncated".into()));
         }
-        Ok((
-            out,
-            SequenceMetadata {
-                width,
-                height,
-                frame_rate: self.frame_rate,
-                frames,
-                has_alpha: self.has_alpha,
-                duration,
-            },
-        ))
+        Ok(SequenceMetadata {
+            width,
+            height,
+            frame_rate: self.frame_rate,
+            frames,
+            has_alpha: self.has_alpha,
+            duration,
+        })
     }
+}
+
+/// Bytes of a container with `frames` frames and `payload` frame bytes.
+fn container_len(frames: usize, payload: u64) -> Result<u64> {
+    (frames as u64)
+        .checked_mul(4)
+        .and_then(|n| n.checked_add(HEADER_LEN as u64))
+        .and_then(|n| n.checked_add(payload))
+        .ok_or_else(limits::invalid)
 }
 
 /// Pack validated PNG frame blobs into a deterministic `AMSEQ001` sequence asset.
@@ -279,11 +320,11 @@ pub fn encode_png_sequence(frames: &[&[u8]], frame_rate: FrameRate) -> Result<Ve
         }
         total_len = total_len
             .checked_add(frame.len())
-            .filter(|&n| n <= limits::MAX_SEQUENCE_BYTES)
+            .filter(|&n| n <= limits::MAX_IN_MEMORY_SEQUENCE_BYTES)
             .ok_or_else(|| {
                 MediaError::Invalid(format!(
                     "PNG sequence exceeds aggregate limit of {} bytes",
-                    limits::MAX_SEQUENCE_BYTES
+                    limits::MAX_IN_MEMORY_SEQUENCE_BYTES
                 ))
             })?;
     }
@@ -330,7 +371,8 @@ struct SequenceIndex {
     height: u32,
     frame_rate: FrameRate,
     has_alpha: bool,
-    ranges: Vec<(usize, usize)>,
+    /// Byte range of each frame inside the container, checked against its length.
+    ranges: Vec<(u64, u64)>,
 }
 
 fn u32_le(bytes: &[u8], offset: usize) -> Result<u32> {
@@ -343,45 +385,66 @@ fn u32_le(bytes: &[u8], offset: usize) -> Result<u32> {
     ))
 }
 
-fn parse_sequence(bytes: &[u8]) -> Result<SequenceIndex> {
-    if bytes.len() > limits::MAX_SEQUENCE_BYTES || bytes.len() < HEADER_LEN {
+/// Read `len` bytes at `offset`, bounds-checked against the container. A disk-backed
+/// container that was truncated or cannot be read fails here instead of returning short
+/// data.
+fn read_range(bytes: &AssetBytes, offset: u64, len: u64) -> Result<Cow<'_, [u8]>> {
+    let end = offset
+        .checked_add(len)
+        .filter(|&end| end <= bytes.len())
+        .ok_or_else(limits::invalid)?;
+    if let Some(memory) = bytes.in_memory() {
+        // In range: `end <= len`, and an in-memory length fits in usize.
+        return Ok(Cow::Borrowed(&memory[offset as usize..end as usize]));
+    }
+    let mut buffer = vec![0_u8; usize::try_from(len).map_err(|_| limits::invalid())?];
+    bytes
+        .read_exact_at(offset, &mut buffer)
+        .map_err(|e| MediaError::Io(format!("PNG sequence read failed: {e}")))?;
+    Ok(Cow::Owned(buffer))
+}
+
+/// Validate an `AMSEQ001` container's header and frame table and return its frame index.
+/// Only the header, the table, each frame's PNG signature and frame 0's PNG header are
+/// read, so a disk-backed container is indexed without loading its frames.
+fn parse_sequence(bytes: &AssetBytes) -> Result<SequenceIndex> {
+    let total = bytes.len();
+    if total > limits::MAX_SEQUENCE_BYTES || total < HEADER_LEN as u64 {
         return Err(limits::invalid());
     }
-    if !is_sequence(bytes) {
+    let header = read_range(bytes, 0, HEADER_LEN as u64)?;
+    if !is_sequence(&header) {
         return Err(MediaError::Format("invalid PNG sequence header".into()));
     }
-    let fps_num = u32_le(bytes, 8)?;
-    let fps_den = u32_le(bytes, 12)?;
+    let fps_num = u32_le(&header, 8)?;
+    let fps_den = u32_le(&header, 12)?;
     let frame_rate =
         FrameRate::new(fps_num, fps_den).map_err(|e| MediaError::Format(e.to_string()))?;
-    let width = u32_le(bytes, 16)?;
-    let height = u32_le(bytes, 20)?;
+    let width = u32_le(&header, 16)?;
+    let height = u32_le(&header, 20)?;
     limits::frame_bytes(width, height)?;
-    let flags = bytes[24];
-    if flags > FLAG_HAS_ALPHA || bytes[25..28] != [0, 0, 0] {
+    let flags = header[24];
+    if flags > FLAG_HAS_ALPHA || header[25..28] != [0, 0, 0] {
         return Err(MediaError::Format("invalid PNG sequence flags".into()));
     }
     let has_alpha = (flags & FLAG_HAS_ALPHA) != 0;
-    let frame_count = u32_le(bytes, 28)? as usize;
+    let frame_count = u32_le(&header, 28)? as usize;
     if frame_count == 0 || frame_count > limits::MAX_SEQUENCE_FRAMES {
         return Err(limits::invalid());
     }
-    let mut cursor = frame_count
-        .checked_mul(4)
-        .and_then(|n| n.checked_add(HEADER_LEN))
-        .filter(|&n| n <= bytes.len())
-        .ok_or_else(limits::invalid)?;
+    let table = read_range(bytes, HEADER_LEN as u64, frame_count as u64 * 4)?;
+    let mut cursor = HEADER_LEN as u64 + frame_count as u64 * 4;
     let mut ranges = Vec::with_capacity(frame_count);
     for i in 0..frame_count {
-        let len = u32_le(bytes, HEADER_LEN + i * 4)? as usize;
-        if len < PNG_SIGNATURE.len() || len > limits::MAX_SEQUENCE_FRAME_BYTES {
+        let len = u64::from(u32_le(&table, i * 4)?);
+        if len < PNG_SIGNATURE.len() as u64 || len > limits::MAX_SEQUENCE_FRAME_BYTES as u64 {
             return Err(limits::invalid());
         }
         let end = cursor
             .checked_add(len)
-            .filter(|&e| e <= bytes.len())
+            .filter(|&e| e <= total)
             .ok_or_else(limits::invalid)?;
-        if !bytes[cursor..end].starts_with(PNG_SIGNATURE) {
+        if read_range(bytes, cursor, PNG_SIGNATURE.len() as u64)?.as_ref() != PNG_SIGNATURE {
             return Err(MediaError::Format(format!(
                 "sequence frame {i} is not a PNG"
             )));
@@ -389,12 +452,13 @@ fn parse_sequence(bytes: &[u8]) -> Result<SequenceIndex> {
         ranges.push((cursor, end));
         cursor = end;
     }
-    if cursor != bytes.len() {
+    if cursor != total {
         return Err(MediaError::Format("trailing PNG sequence bytes".into()));
     }
     // Validate frame 0's PNG header and dimensions without decoding full pixel data.
     let (first, last) = ranges[0];
-    let (_, w0, h0, _) = inspect_png_header(&bytes[first..last])?;
+    let first_frame = read_range(bytes, first, last - first)?;
+    let (_, w0, h0, _) = inspect_png_header(&first_frame)?;
     if (w0, h0) != (width, height) {
         return Err(MediaError::Format(
             "PNG sequence dimensions do not match frame 0".into(),
@@ -426,8 +490,9 @@ fn stream_info(index: &SequenceIndex) -> VideoStreamInfo {
     }
 }
 
-/// Probe an `AMSEQ001` PNG sequence blob and return [`MediaInfo`] with [`MediaKind::Sequence`].
-pub(crate) fn probe_sequence(bytes: &[u8]) -> Result<MediaInfo> {
+/// Probe an `AMSEQ001` PNG sequence (in memory or disk-backed) and return [`MediaInfo`]
+/// with [`MediaKind::Sequence`].
+pub(crate) fn probe_sequence(bytes: &AssetBytes) -> Result<MediaInfo> {
     let index = parse_sequence(bytes)?;
     let frame_count = i64::try_from(index.ranges.len()).map_err(|_| limits::invalid())?;
     let duration = index
@@ -443,8 +508,9 @@ pub(crate) fn probe_sequence(bytes: &[u8]) -> Result<MediaInfo> {
     })
 }
 
-/// Open a [`VideoDecoder`] over an `AMSEQ001` PNG sequence blob.
-pub(crate) fn open_sequence(bytes: Arc<[u8]>) -> Result<Box<dyn VideoDecoder>> {
+/// Open a [`VideoDecoder`] over an `AMSEQ001` PNG sequence. A disk-backed sequence is read
+/// one frame at a time.
+pub(crate) fn open_sequence(bytes: AssetBytes) -> Result<Box<dyn VideoDecoder>> {
     let index = parse_sequence(&bytes)?;
     let info = stream_info(&index);
     Ok(Box::new(PngSequenceDecoder {
@@ -454,10 +520,12 @@ pub(crate) fn open_sequence(bytes: Arc<[u8]>) -> Result<Box<dyn VideoDecoder>> {
     }))
 }
 
-/// Frame-exact decoder over a validated `AMSEQ001` PNG sequence blob.
+/// Frame-exact decoder over a validated `AMSEQ001` PNG sequence. Each frame is read (from
+/// memory or the asset cache), bounds-checked and decoded with the same PNG limits and
+/// dimension check as at import.
 pub struct PngSequenceDecoder {
-    bytes: Arc<[u8]>,
-    ranges: Vec<(usize, usize)>,
+    bytes: AssetBytes,
+    ranges: Vec<(u64, u64)>,
     info: VideoStreamInfo,
 }
 
@@ -478,7 +546,8 @@ impl VideoDecoder for PngSequenceDecoder {
             .map_err(|_| limits::invalid())?
             .clamp(0, max_index) as usize;
         let (start, end) = self.ranges[idx];
-        let (width, height, pixels, _) = decode_png(&self.bytes[start..end])?;
+        let png = read_range(&self.bytes, start, end - start)?;
+        let (width, height, pixels, _) = decode_png(&png)?;
         if (width, height) != (self.info.width, self.info.height) {
             return Err(MediaError::Format(format!(
                 "sequence frame {idx} has mismatched dimensions {width}x{height}"
@@ -545,8 +614,92 @@ mod tests {
 
         let mut seq = encode_png_sequence(&[&f0], fps).unwrap();
         seq[24] = 99; // invalid flag
-        assert!(probe_sequence(&seq).is_err());
-        assert!(probe_sequence(b"AMSEQ001short").is_err());
+        assert!(probe_sequence(&seq.into()).is_err());
+        assert!(probe_sequence(&AssetBytes::from(b"AMSEQ001short")).is_err());
+    }
+
+    /// A disk-like source over a buffer whose readable length can shrink, standing in
+    /// for a cache file truncated underneath an open decoder.
+    #[derive(Debug)]
+    struct Shrinking {
+        id: animathio_core::AssetId,
+        bytes: Vec<u8>,
+        readable: std::sync::atomic::AtomicU64,
+    }
+    impl animathio_core::AssetSource for Shrinking {
+        fn id(&self) -> &animathio_core::AssetId {
+            &self.id
+        }
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+        fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            let readable = self.readable.load(std::sync::atomic::Ordering::SeqCst);
+            if offset + buf.len() as u64 > readable {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            let start = usize::try_from(offset).unwrap();
+            buf.copy_from_slice(&self.bytes[start..start + buf.len()]);
+            Ok(())
+        }
+    }
+
+    /// #413 part 2: a disk-backed container decodes the same frames as in memory, frame
+    /// by frame, and a source that goes short fails that frame instead of returning junk.
+    #[test]
+    fn disk_backed_sequences_decode_like_memory_and_fail_cleanly_when_truncated() {
+        let frames = [
+            png_bytes(8, 4, [255, 0, 0, 255]),
+            png_bytes(8, 4, [0, 255, 0, 128]),
+            png_bytes(8, 4, [0, 0, 255, 0]),
+        ];
+        let fps = FrameRate::new(24, 1).unwrap();
+        let mut packer = SequencePacker::new(fps, Cursor::new(Vec::new())).unwrap();
+        for frame in &frames {
+            packer.push_frame(frame).unwrap();
+        }
+        let mut streamed = Vec::new();
+        let metadata = packer.finish_to(&mut streamed).unwrap();
+        assert_eq!(metadata.frames, 3);
+        let refs: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+        assert_eq!(streamed, encode_png_sequence(&refs, fps).unwrap());
+
+        let source = Arc::new(Shrinking {
+            id: animathio_core::AssetId::of(&streamed),
+            bytes: streamed.clone(),
+            readable: std::sync::atomic::AtomicU64::new(streamed.len() as u64),
+        });
+        let disk = AssetBytes::from_source(source.clone());
+        let memory = open_sequence(streamed.into()).unwrap();
+        let backend = FilmCraftBackend::new();
+        assert_eq!(
+            backend.probe_asset("seq", &disk).unwrap().kind,
+            MediaKind::Sequence
+        );
+        let decoder = backend.open_video_asset("seq", &disk).unwrap();
+        for index in 0..3_i64 {
+            let time = fps.frame_to_time(index, Rounding::Floor).unwrap();
+            assert_eq!(
+                decoder.frame_at(time).unwrap().pixels,
+                memory.frame_at(time).unwrap().pixels
+            );
+        }
+        // Truncate below the last frame: earlier frames still decode, the last one fails.
+        let (last_start, _) = parse_sequence(&disk).unwrap().ranges[2];
+        source
+            .readable
+            .store(last_start + 4, std::sync::atomic::Ordering::SeqCst);
+        assert!(decoder.frame_at(Time(0)).is_ok());
+        let last = fps.frame_to_time(2, Rounding::Floor).unwrap();
+        assert!(decoder.frame_at(last).is_err());
+        // A disk-backed asset that is not a sequence is rejected, not misread.
+        let other = AssetBytes::from_source(Arc::new(Shrinking {
+            id: animathio_core::AssetId::of(b"not a sequence"),
+            bytes: b"not a sequence".to_vec(),
+            readable: std::sync::atomic::AtomicU64::new(14),
+        }));
+        assert!(backend.probe_asset("x", &other).is_err());
+        assert!(backend.open_audio_asset("x", &disk).is_err());
     }
 
     fn crc32(data: &[u8]) -> u32 {

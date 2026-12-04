@@ -12,7 +12,7 @@ mod scenes;
 mod transcribe;
 
 use animathio_core::AssetMap;
-use animathio_core::{AssetId, Project, Rounding, TICKS_PER_SECOND, Time, evaluate};
+use animathio_core::{Project, Rounding, TICKS_PER_SECOND, Time, evaluate};
 use animathio_format::{Bundle, Limits, read_amio, read_json, save_amio};
 use animathio_render::{RenderCtx, render, sample};
 use clap::{Args, Parser, Subcommand};
@@ -755,15 +755,51 @@ fn read_import_input(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The shared on-disk asset cache for PNG sequences. Without one (the directory cannot be
+/// created), sequences are held in memory up to the in-memory limit.
+pub(crate) fn asset_cache() -> Option<animathio_format::AssetCache> {
+    match animathio_control::open_default_asset_cache() {
+        Ok(cache) => Some(cache),
+        Err(error) => {
+            eprintln!("warning: asset cache unavailable ({error}); image sequences stay in memory");
+            None
+        }
+    }
+}
+
 fn load(path: &Path) -> Result<Bundle> {
     let reader = BufReader::new(open_input(path)?);
+    let cache = asset_cache();
     if path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("amio"))
     {
-        return Ok(read_amio(reader, Limits::default())?);
+        return Ok(match &cache {
+            Some(cache) => animathio_format::read_amio_cached(reader, Limits::default(), cache)?,
+            None => read_amio(reader, Limits::default())?,
+        });
     }
     let project: Project = read_json(reader)?;
+    let mut created = Vec::new();
+    let result = load_folder_assets(path, &project, cache.as_ref(), &mut created);
+    if result.is_err()
+        && let Some(cache) = &cache
+    {
+        // A failed load leaves no new cache entries behind.
+        cache.discard(&created);
+    }
+    Ok(Bundle {
+        assets: result?,
+        project,
+    })
+}
+
+fn load_folder_assets(
+    path: &Path,
+    project: &Project,
+    cache: Option<&animathio_format::AssetCache>,
+    created: &mut Vec<animathio_core::AssetId>,
+) -> Result<AssetMap> {
     let limits = Limits::default();
     let mut total = 0_u64;
     let mut assets = BTreeMap::new();
@@ -773,21 +809,22 @@ fn load(path: &Path) -> Result<Bundle> {
             .unwrap_or(Path::new("."))
             .join("assets")
             .join(id.as_str());
-        let mut bytes = Vec::new();
-        File::open(&path)?
-            .take(limits.asset_bytes.min(limits.total_bytes - total) + 1)
-            .read_to_end(&mut bytes)?;
-        let len = u64::try_from(bytes.len())?;
-        if len > limits.asset_bytes || len > limits.total_bytes - total {
-            return Err("asset byte limit exceeded".into());
+        let remaining = Limits {
+            asset_bytes: limits.asset_bytes.min(limits.total_bytes - total),
+            ..limits
+        };
+        let file = open_input(&path)?;
+        let len = file.metadata().ok().map(|metadata| metadata.len());
+        let bytes =
+            animathio_format::read_asset(BufReader::new(file), id, len, remaining, cache, created)
+                .map_err(|e| format!("{e}: {}", path.display()))?;
+        // Disk-backed sequences do not count against the in-memory budget.
+        if bytes.in_memory().is_some() {
+            total += bytes.len();
         }
-        total += len;
-        if AssetId::of(&bytes) != *id {
-            return Err(format!("asset hash mismatch: {}", path.display()).into());
-        }
-        assets.insert(id.clone(), bytes.into());
+        assets.insert(id.clone(), bytes);
     }
-    Ok(Bundle { project, assets })
+    Ok(assets)
 }
 
 fn parse_rate(value: &str) -> std::result::Result<animathio_core::FrameRate, String> {
@@ -869,8 +906,8 @@ fn import_media(input: &Path, output: &Path) -> Result<()> {
         .into_owned();
     // One shared allocation for the probe and the saved asset.
     let bytes: animathio_core::AssetBytes = bytes.into();
-    let info = animathio_media::FilmCraftBackend::new().probe_bytes(&name, bytes.clone())?;
-    let id = AssetId::of(&bytes);
+    let info = animathio_media::FilmCraftBackend::new().probe_asset(&name, &bytes)?;
+    let id = bytes.id();
     let mut project = Project::default();
     let range = TimeRange::new(Time(0), info.duration)?;
     let has_video = info.video.is_some();

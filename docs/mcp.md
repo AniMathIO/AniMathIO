@@ -157,7 +157,9 @@ animathio-cli mcp --project sample.amio   # headless against a project file
 Without `--project`, the server connects to the editor via
 `ControlClient::connect`; if no editor is running it exits with an error telling
 you to pass `--project`. With `--project`, it drives the file through the same
-`ControlHandler` trait, so tools behave identically either way.
+`ControlHandler` trait, so tools behave identically either way. Both the editor and a
+headless `--project` server keep PNG sequences in the shared on-disk asset cache and other
+assets in memory once; see the [CLI memory model](cli.md#memory-model).
 
 Times are milliseconds unless a tool explicitly specifies integer ticks (speed ramps, frame holds and core command batches); coordinates are canvas pixels with the origin top-left.
 Clip and track ids may be passed as strings (`"3"`) or numbers (`3`), matching
@@ -175,7 +177,7 @@ clears its undo history.
 | `add_math_object` | Add any typed object from the Math panel, including shape objects and grids, as one free-layer batch | `kind`: `latex`, `text`, `point`, `line`, `vector`, `polygon`, `plot`, `circle`, `ellipse`, `cartesian`, `polar`; optional `fields` (string values in math units), `color`, `start_ms`, `duration_ms` (default 5000); uses panel defaults for omitted fields. LaTeX/Text: `source`, `size` (% short edge); Point/Circle: `x`, `y`, `radius`; Ellipse: `x`, `y`, `rx`, `ry`; Line/Vector: `x1`, `y1`, `x2`, `y2`; Polygon: `vertices` (`x,y; x,y; ...`); Plot: `expression`, `min`, `max`; grids: `extent`. Use `apply_animation_preset` for Write animation. |
 | `add_graph` | Add an `org.animathio.graph` plugin clip | bounds (always fully visible; the plane is scaled uniformly so circles stay round on any canvas aspect), newline-separated `items`, `show_grid`/`show_axes`/`show_labels`, `color`, `x`/`y`, `start_ms`, `duration_ms`, `draw_duration_ms` |
 | `add_media` | Import image/video/audio by absolute path, add a clip (one undo step); audio starts with animatable gain/mute defaults | optional `source_script` and `source_hash` strings (non-empty, no NUL, `<= 4096` bytes) recorded in `clip.params` for external render provenance |
-| `add_media_sequence` | Import a contiguous numbered PNG image sequence from a directory as one video clip (`MediaKind::Sequence`, one undo step) | `directory`, `pattern` (e.g. `frame_%04d.png`, `frame_####.png`, `frame_0001.png`), optional `start_number` (defaults to inferred pattern digits, otherwise `0` if frame 0 exists else `1`), optional `frame_rate` (`30`, `"30000/1001"`, or `{numerator, denominator}`; defaults to project `frame_rate`), optional `source_script` / `source_hash` (`<= 4096` bytes). Rejects numbering gaps (e.g. missing `0003` before `0004`) and symlinks/non-regular files via a held directory handle. Limits: max `10,000` frames, `64 MiB` per PNG frame, `1 GiB` aggregate encoded sequence asset (encoded assets are held in memory once and shared: the project, preview, `render_frame` and an export all use the same allocation, so a preview plus an export of a 1 GiB sequence needs about 1 GiB plus the decoded frame caches; the import itself briefly holds a second copy while the packed container becomes the shared asset), `8192x8192` max dimensions, `32 MP` max pixels per frame |
+| `add_media_sequence` | Import a contiguous numbered PNG image sequence from a directory as one video clip (`MediaKind::Sequence`, one undo step) | `directory`, `pattern` (e.g. `frame_%04d.png`, `frame_####.png`, `frame_0001.png`), optional `start_number` (defaults to inferred pattern digits, otherwise `0` if frame 0 exists else `1`), optional `frame_rate` (`30`, `"30000/1001"`, or `{numerator, denominator}`; defaults to project `frame_rate`), optional `source_script` / `source_hash` (`<= 4096` bytes). Rejects numbering gaps (e.g. missing `0003` before `0004`) and symlinks/non-regular files via a held directory handle. Limits: max `10,000` frames, `64 MiB` per PNG frame, `64 GiB` aggregate encoded sequence asset (the frames are packed straight into the content-addressed asset cache and read back one frame at a time, so preview, `render_frame` and an export hold only the frame index and the decoded frame caches; without a usable cache directory the sequence is held in memory, shared once, with a `1 GiB` limit; see the [CLI memory model](cli.md#memory-model)), `8192x8192` max dimensions, `32 MP` max pixels per frame |
 | `add_animation` | Attach an animation | `fadeIn`, `fadeOut`, `slideIn`, `slideOut`; optional `direction`; in animations occupy the start of the clip, out animations its end; durations longer than the clip are clamped (`clamped_to_clip` in the result) |
 | `set_clip_speed` | Set exact rational speed, reverse and linear ramps in one undo step | `clip_id`, `numerator`, `denominator`, `reverse?`, `ramps?: [{time, numerator, denominator}]`, `ripple?`; ramp times are local ticks; linked audio follows with pitch shift |
 | `freeze_frame` | Insert a frame hold segment and ripple unlocked trailing clips | `clip_id`, `at` (absolute ticks), `frames` (positive project frames); linked audio holds are silent; one undo step |
@@ -579,7 +581,8 @@ rejected. The editor panel shades the ducked spans on the music track rows befor
 or `none`/`original` (1:1 source pixels at project resolution). Placement, timing
 and fit in the same call form one undo step. Fit is only valid on image/video
 clips; new clips default to contain. Existing pre-schema-6 media stays stretched,
-except template contain/cover fitting, which migrates unchanged.
+except template contain/cover fitting, which migrates unchanged. New raster-source
+plugin clips use contain, preserving the aspect ratio of the plugin's frame.
 
 The equivalent control request is:
 

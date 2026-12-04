@@ -18,6 +18,10 @@ const MINIMAL_PNG: &[u8] = &[
 
 fn cli(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
         .args(args)
         .env(
             "ANIMATHIO_PLUGIN_DIR",
@@ -57,7 +61,8 @@ fn sample_archive_validates_and_json_and_frame_time_inputs_match() {
     write_json(File::create(&json).unwrap(), &bundle.project).unwrap();
     fs::create_dir(dir.path().join("assets")).unwrap();
     for (id, bytes) in &bundle.assets {
-        fs::write(dir.path().join("assets").join(id.as_str()), bytes).unwrap();
+        let mut file = File::create(dir.path().join("assets").join(id.as_str())).unwrap();
+        bytes.write_to(&mut file).unwrap();
     }
     ok(&["validate", path(&json)]);
     let a = dir.path().join("frame.png");
@@ -859,6 +864,10 @@ fn png_outputs_cannot_overwrite_the_project() {
 fn a_directory_as_project_path_is_a_clear_error() {
     let dir = tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_animathio-cli"))
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
         .args(["render"])
         .arg(dir.path())
         .args(["--frame", "0", "-o"])

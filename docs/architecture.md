@@ -117,7 +117,16 @@ Shared drawing/resource helpers live in
 number scrubbing and the viewer's transform gizmo all preview through it, so one
 gesture is one history entry). The gizmo maths in `viewer` shares the renderer's
 canvas mapping and builds its edit with `inspector::transform_edit_commands`, which
-merges plain properties into one `SetTransform` and keyframes animated ones. `editing.rs` holds pure
+merges plain properties into one `SetTransform` and keyframes animated ones. The viewer
+runs plugin ink queries for gizmos and picking on one worker thread under the normal fuel
+and epoch limits. While paused, each viewer action waits up to 50 ms for them in total
+and uses the full clip rectangle if the query is still running. During playback the
+viewer polls a selected clip's thumbnail without waiting and holds the resulting bounds
+for that clip as the playhead advances. After a timeout, the worker continues and the
+editor's 25 ms pump collects the result, caches it and redraws. Paused queries look up
+thumbnails by evaluated clip, canvas size and loaded plugin set. A project change
+discards in-flight results. A trap or host error is cached as the full-rectangle
+fallback for those inputs. Preview and export keep their render budgets. `editing.rs` holds pure
 shuttle, in/out, blade and ripple command planning. In/out points and tool mode stay
 in view state. Ripple trim uses one `Command::Batch` on the source track;
 Shift+Delete uses `RippleDelete`. The ruler and export range share half-open bounds.
@@ -372,10 +381,20 @@ flowchart LR
 
 - **Load.** `format::read_amio`/`read_json` produce a `Bundle` (validated `Project`
   plus content-addressed asset bytes keyed by BLAKE3). Encoded bytes are a
-  `core::AssetMap` of shared `core::AssetBytes` (`Arc<[u8]>`): `read_amio` reads each
-  entry straight into its `Arc`, and the project, the editor, `RenderCtx::from_assets`
-  (preview and render), `export::Exporter::new` and the control server clone the `Arc`s,
-  never the bytes. The editor additionally feeds `audio::AudioPool`.
+  `core::AssetMap` of `core::AssetBytes`: either one shared `Arc<[u8]>` in memory or a
+  `core::AssetSource` read on demand. `read_amio` reads each entry straight into its
+  `Arc`, and the project, the editor, `RenderCtx::from_assets` (preview and render),
+  `export::Exporter::new` and the control server clone the handle, never the bytes.
+  `format::read_amio_cached` and `read_asset` stream PNG sequences (`AMSEQ001`) into a
+  `format::AssetCache` instead: a directory of verified files named by their BLAKE3 hash,
+  written through a temporary file and an atomic no-clobber rename, pruned after
+  `ASSET_CACHE_MAX_AGE` (30 days) unused. `media::sequence` reads each frame's byte range
+  from the cache file (positional reads, bounds-checked against the frame table) and
+  decodes it with the import limits, so a sequence costs only its index plus decoded
+  frame caches; the archive it came from may then be replaced or deleted. Saving streams
+  each asset with `AssetBytes::write_to`, re-hashing disk-backed ones so a cache entry
+  changed on disk fails the save instead of being written into the project. See the [memory model](cli.md#memory-model).
+  The editor additionally feeds `audio::AudioPool`.
 - **Edit.** Every mutation is a `Command::apply`. `Project` stays plain data;
   nothing evaluated is cached inside it.
 - **Evaluate.** `core::evaluate(&Project, Time)` selects the active clips

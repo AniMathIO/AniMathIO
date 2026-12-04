@@ -224,6 +224,35 @@ pub(crate) fn community_plugins_enabled() -> bool {
     community_store().is_some_and(|store| store.settings().enabled)
 }
 
+/// The shared on-disk cache for PNG sequences (see `animathio_control::default_asset_cache_dir`),
+/// opened and pruned once per process (call it off the interface thread). `None` when it cannot
+/// be created: sequences then stay in memory, up to the in-memory limit, and
+/// [`asset_cache_error`] says why.
+pub(crate) fn asset_cache() -> Option<animathio_format::AssetCache> {
+    opened_asset_cache().as_ref().ok().cloned()
+}
+
+/// Why the asset cache is unavailable, for messages about sequences that need it.
+pub(crate) fn asset_cache_error() -> Option<String> {
+    opened_asset_cache().as_ref().err().cloned()
+}
+
+fn opened_asset_cache() -> &'static Result<animathio_format::AssetCache, String> {
+    static CACHE: OnceLock<Result<animathio_format::AssetCache, String>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let dir = match private_config_dir() {
+            Some(dir) => Some(dir.join("asset-cache")),
+            None => animathio_control::default_asset_cache_dir(),
+        }
+        .ok_or_else(|| "no per-user cache directory".to_owned())?;
+        animathio_format::AssetCache::open(&dir).map_err(|error| {
+            let message = format!("asset cache {} unavailable: {error}", dir.display());
+            eprintln!("warning: {message}; image sequences stay in memory");
+            message
+        })
+    })
+}
+
 /// The compiled-plugin cache directory.
 pub(crate) fn plugin_cache_dir() -> PathBuf {
     match private_config_dir() {

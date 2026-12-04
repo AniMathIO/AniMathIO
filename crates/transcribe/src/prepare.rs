@@ -106,8 +106,10 @@ pub fn mix_selection(
         if pool.contains(id) {
             continue;
         }
+        // Audio is always held in memory; only image sequences are disk-backed.
         let bytes = assets
             .get(id)
+            .and_then(animathio_core::AssetBytes::in_memory)
             .ok_or_else(|| Error::Audio(format!("audio asset {} not loaded", id.as_str())))?;
         let source = SymphoniaSource::from_bytes(bytes.clone()).map_err(|e| audio_error(&e))?;
         pool.insert(id.clone(), &source)

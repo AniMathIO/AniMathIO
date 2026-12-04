@@ -4,9 +4,7 @@ use crate::{
     scene_detector::{Detector, thumbnail},
 };
 use animathio_core::AssetMap;
-use animathio_core::{
-    AssetId, ClipId, ClipKind, Command, Marker, Project, TICKS_PER_SECOND, Time, TrackId,
-};
+use animathio_core::{ClipId, ClipKind, Command, Marker, Project, TICKS_PER_SECOND, Time, TrackId};
 use animathio_media::{FilmCraftBackend, MediaBackend};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -118,11 +116,11 @@ pub fn detect_scenes(
         let bytes = assets
             .get(asset)
             .ok_or_else(|| invalid("missing video asset"))?;
-        if AssetId::of(bytes) != *asset {
+        if !bytes.has_id(asset) {
             return Err(invalid("video asset hash mismatch"));
         }
         let decoder = FilmCraftBackend::new()
-            .open_video_bytes("media", bytes.clone())
+            .open_video_asset("media", bytes)
             .map_err(|e| ControlError::Other(e.to_string()))?;
         let mut detector = Detector::default();
         for local in (0..clip.range.end.0 - clip.range.start.0)
