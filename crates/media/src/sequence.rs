@@ -137,7 +137,7 @@ fn rgba_row(input: &[u8], output: &mut [u8], color: ColorType, depth: BitDepth) 
     let samples = color.samples();
     for (source, rgba) in input
         .chunks_exact(pixel_size(color, depth))
-        .zip(output.chunks_exact_mut(4))
+        .zip(output.as_chunks_mut::<4>().0)
     {
         let mut channels = [0, 0, 0, 255];
         if depth == BitDepth::Sixteen {
@@ -154,7 +154,7 @@ fn rgba_row(input: &[u8], output: &mut [u8], color: ColorType, depth: BitDepth) 
             ColorType::Rgb | ColorType::Rgba => [r, g, b, a],
             ColorType::Indexed => unreachable!("PNG decoder expands palette entries"),
         };
-        rgba.copy_from_slice(&pixel);
+        *rgba = pixel;
     }
 }
 
