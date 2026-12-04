@@ -126,7 +126,7 @@ dependencies = [
  "filmcraft-matroska",
  "filmcraft-media",
  "filmcraft-time",
- "image",
+ "png",
  "thiserror 2.0.21",
 ]
 

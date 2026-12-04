@@ -9,8 +9,7 @@ use std::io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
 use animathio_core::{AssetBytes, FrameRate, Rounding, Time};
-use image::codecs::png::PngDecoder;
-use image::{ImageDecoder, Limits};
+use png::{BitDepth, ColorType, InterlaceInfo};
 
 use crate::backend::VideoDecoder;
 use crate::color::{ColorInfo, ColorRange, Matrix, Primaries, Transfer};
@@ -51,19 +50,8 @@ fn srgb_color_info() -> ColorInfo {
     }
 }
 
-fn png_limits() -> Limits {
-    let mut img_limits = Limits::default();
-    img_limits.max_image_width = Some(limits::MAX_DIMENSION);
-    img_limits.max_image_height = Some(limits::MAX_DIMENSION);
-    img_limits.max_alloc = Some(128 * 1024 * 1024);
-    img_limits
-}
-
-/// A PNG decoder positioned after a validated header, with its width, height and alpha flag.
-type InspectedPng<'a> = (PngDecoder<Cursor<&'a [u8]>>, u32, u32, bool);
-
 /// Inspect a PNG header and enforce dimension and pixel caps before decoding or RGBA conversion.
-fn inspect_png_header(bytes: &[u8]) -> Result<InspectedPng<'_>> {
+fn inspect_png_header(bytes: &[u8]) -> Result<png::Reader<Cursor<&[u8]>>> {
     if !bytes.starts_with(PNG_SIGNATURE) {
         return Err(MediaError::Format("sequence frame is not a PNG".into()));
     }
@@ -73,35 +61,101 @@ fn inspect_png_header(bytes: &[u8]) -> Result<InspectedPng<'_>> {
             limits::MAX_SEQUENCE_FRAME_BYTES
         )));
     }
-    let decoder = PngDecoder::with_limits(Cursor::new(bytes), png_limits())
+    let mut decoder = png::Decoder::new_with_limits(
+        Cursor::new(bytes),
+        png::Limits {
+            bytes: 128 * 1024 * 1024,
+        },
+    );
+    let info = decoder
+        .read_header_info()
         .map_err(|e| MediaError::Decode(format!("PNG sequence frame header invalid: {e}")))?;
-    let (width, height) = decoder.dimensions();
-    limits::frame_bytes(width, height)?;
-    let has_alpha = decoder.color_type().has_alpha();
-    Ok((decoder, width, height, has_alpha))
+    limits::frame_bytes(info.width, info.height)?;
+    // Expand palettes, sub-byte grayscale and tRNS. Keep 16-bit samples in each row
+    // so the conversion rounds exactly as image::DynamicImage::to_rgba8 did.
+    decoder.set_transformations(png::Transformations::EXPAND);
+    decoder
+        .read_info()
+        .map_err(|e| MediaError::Decode(format!("PNG sequence frame header invalid: {e}")))
 }
 
-/// Fully decode one PNG frame after the header, dimension and pixel checks, and return
-/// its width, height and alpha flag. The decoded pixels (native colour type, no RGBA
-/// conversion) are dropped before returning, so packing holds at most one decoded frame.
-/// This catches a valid header over corrupt image data at import, not at playback.
+fn png_decode_error(error: png::DecodingError) -> MediaError {
+    MediaError::Decode(format!("PNG sequence frame decode failed: {error}"))
+}
+
+/// Decode all rows of the first image, including their IDAT checks, and discard them.
+/// Import validates corrupt image data without allocating a frame-sized pixel buffer.
 fn validate_png(bytes: &[u8]) -> Result<(u32, u32, bool)> {
-    let (decoder, width, height, has_alpha) = inspect_png_header(bytes)?;
-    let mut pixels =
-        vec![0_u8; usize::try_from(decoder.total_bytes()).map_err(|_| limits::invalid())?];
-    decoder
-        .read_image(&mut pixels)
-        .map_err(|e| MediaError::Decode(format!("PNG sequence frame decode failed: {e}")))?;
-    drop(pixels);
+    let mut reader = inspect_png_header(bytes)?;
+    let (width, height) = reader.info().size();
+    let has_alpha = matches!(
+        reader.output_color_type().0,
+        ColorType::GrayscaleAlpha | ColorType::Rgba
+    );
+    while reader.next_row().map_err(png_decode_error)?.is_some() {}
     Ok((width, height, has_alpha))
 }
 
-fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, bool)> {
-    let (decoder, width, height, has_alpha) = inspect_png_header(bytes)?;
-    let image = image::DynamicImage::from_decoder(decoder)
-        .map_err(|e| MediaError::Decode(format!("PNG sequence frame decode failed: {e}")))?;
-    let rgba = image.to_rgba8();
-    Ok((width, height, rgba.into_raw(), has_alpha))
+fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Arc<[u8]>)> {
+    let mut reader = inspect_png_header(bytes)?;
+    let (width, height) = reader.info().size();
+    let (color, depth) = reader.output_color_type();
+    let len = limits::frame_bytes(width, height)?;
+    // Allocate the final shared RGBA8 frame directly. The decoder only holds rows of
+    // native-depth samples, plus one converted scanline for each Adam7 pass.
+    let mut pixels: Arc<[u8]> = std::iter::repeat_n(0_u8, len).collect();
+    let rgba = Arc::get_mut(&mut pixels).expect("a new frame has one owner");
+    let stride = width as usize * 4;
+    let source_pixel_size = pixel_size(color, depth);
+    let mut scanline = Vec::new();
+    let mut offset = 0;
+    while let Some(row) = reader.next_interlaced_row().map_err(png_decode_error)? {
+        match row.interlace() {
+            InterlaceInfo::Null(_) => {
+                rgba_row(row.data(), &mut rgba[offset..offset + stride], color, depth);
+                offset += stride;
+            }
+            InterlaceInfo::Adam7(pass) => {
+                scanline.resize(row.data().len() / source_pixel_size * 4, 0);
+                rgba_row(row.data(), &mut scanline, color, depth);
+                png::expand_interlaced_row(rgba, stride, &scanline, pass, 32);
+            }
+        }
+    }
+    Ok((width, height, pixels))
+}
+
+fn pixel_size(color: ColorType, depth: BitDepth) -> usize {
+    color.samples() * if depth == BitDepth::Sixteen { 2 } else { 1 }
+}
+
+fn rgba_row(input: &[u8], output: &mut [u8], color: ColorType, depth: BitDepth) {
+    if color == ColorType::Rgba && depth == BitDepth::Eight {
+        output.copy_from_slice(input);
+        return;
+    }
+    let samples = color.samples();
+    for (source, rgba) in input
+        .chunks_exact(pixel_size(color, depth))
+        .zip(output.as_chunks_mut::<4>().0)
+    {
+        let mut channels = [0, 0, 0, 255];
+        if depth == BitDepth::Sixteen {
+            for (dst, sample) in channels.iter_mut().zip(source.as_chunks::<2>().0) {
+                *dst = ((u32::from(u16::from_be_bytes(*sample)) + 128) / 257) as u8;
+            }
+        } else {
+            channels[..samples].copy_from_slice(source);
+        }
+        let [r, g, b, a] = channels;
+        let pixel = match color {
+            ColorType::Grayscale => [r, r, r, 255],
+            ColorType::GrayscaleAlpha => [r, r, r, g],
+            ColorType::Rgb | ColorType::Rgba => [r, g, b, a],
+            ColorType::Indexed => unreachable!("PNG decoder expands palette entries"),
+        };
+        *rgba = pixel;
+    }
 }
 
 /// Whether `bytes` carries the `AMSEQ001` PNG sequence header.
@@ -458,7 +512,7 @@ fn parse_sequence(bytes: &AssetBytes) -> Result<SequenceIndex> {
     // Validate frame 0's PNG header and dimensions without decoding full pixel data.
     let (first, last) = ranges[0];
     let first_frame = read_range(bytes, first, last - first)?;
-    let (_, w0, h0, _) = inspect_png_header(&first_frame)?;
+    let (w0, h0) = inspect_png_header(&first_frame)?.info().size();
     if (w0, h0) != (width, height) {
         return Err(MediaError::Format(
             "PNG sequence dimensions do not match frame 0".into(),
@@ -547,7 +601,7 @@ impl VideoDecoder for PngSequenceDecoder {
             .clamp(0, max_index) as usize;
         let (start, end) = self.ranges[idx];
         let png = read_range(&self.bytes, start, end - start)?;
-        let (width, height, pixels, _) = decode_png(&png)?;
+        let (width, height, pixels) = decode_png(&png)?;
         if (width, height) != (self.info.width, self.info.height) {
             return Err(MediaError::Format(format!(
                 "sequence frame {idx} has mismatched dimensions {width}x{height}"
@@ -556,7 +610,7 @@ impl VideoDecoder for PngSequenceDecoder {
         Ok(Arc::new(Frame {
             width,
             height,
-            pixels: Arc::from(pixels.into_boxed_slice()),
+            pixels,
             pts: media_time,
             color: self.info.color,
         }))
@@ -575,6 +629,99 @@ mod tests {
         img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    // Isolate peak RSS from the other media tests. The 16-bit fixture itself is also
+    // generated a row at a time, so it only contributes a small compressed buffer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn large_16_bit_png_has_bounded_peak_rss() {
+        const CHILD: &str = "ANIMATHIO_TEST_SEQUENCE_RSS_CHILD";
+        fn peak_kib() -> u64 {
+            std::fs::read_to_string("/proc/self/status")
+                .unwrap()
+                .lines()
+                .find_map(|line| line.strip_prefix("VmHWM:"))
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        }
+
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "sequence::tests::large_16_bit_png_has_bounded_peak_rss",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        }
+
+        let (width, height) = (4096, 2048);
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        encoder.set_compression(png::Compression::Fastest);
+        let mut writer = encoder.write_header().unwrap();
+        let mut stream = writer.stream_writer().unwrap();
+        let row = [0x00, 0xff, 0x80, 0x00, 0xff, 0x00, 0xfe, 0xff].repeat(width as usize);
+        for _ in 0..height {
+            stream.write_all(&row).unwrap();
+        }
+        stream.finish().unwrap();
+        writer.finish().unwrap();
+
+        let fps = FrameRate::new(24, 1).unwrap();
+        let mut packer = SequencePacker::with_max_bytes(
+            fps,
+            Cursor::new(Vec::new()),
+            container_len(1, png.len() as u64).unwrap(),
+        )
+        .unwrap();
+        packer.push_frame(&png).unwrap();
+        let (packed, meta) = packer.finish().unwrap();
+        assert!(meta.has_alpha);
+        assert!(peak_kib() < 32 * 1024, "import peak: {} KiB", peak_kib());
+
+        let frame = open_sequence(packed.into())
+            .unwrap()
+            .frame_at(Time(0))
+            .unwrap();
+        assert_eq!((frame.width, frame.height), (width, height));
+        // Round to the nearest 8-bit value, as in the original image conversion.
+        assert_eq!(&frame.pixels[..4], &[1, 128, 254, 254]);
+        assert_eq!(&frame.pixels[frame.pixels.len() - 4..], &[1, 128, 254, 254]);
+        assert!(peak_kib() < 64 * 1024, "playback peak: {} KiB", peak_kib());
+    }
+
+    #[test]
+    fn interlaced_16_bit_png_preserves_pixels_and_transparency() {
+        let png = include_bytes!("../tests/fixtures/interlaced-gray16.png");
+        let expected = image::load_from_memory(png).unwrap().to_rgba8();
+        let fps = FrameRate::new(24, 1).unwrap();
+        let mut packer = SequencePacker::new(fps, Cursor::new(Vec::new())).unwrap();
+        packer.push_frame(png).unwrap();
+        let (packed, meta) = packer.finish().unwrap();
+        assert!(meta.has_alpha);
+        let frame = open_sequence(packed.into())
+            .unwrap()
+            .frame_at(Time(0))
+            .unwrap();
+        assert_eq!((frame.width, frame.height), (5, 5));
+        assert_eq!(&frame.pixels[..4], &[1, 1, 1, 0]);
+        assert_eq!(frame.pixels.as_ref(), expected.as_raw());
     }
 
     #[test]
