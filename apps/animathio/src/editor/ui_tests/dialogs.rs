@@ -3,8 +3,40 @@
 use super::fixtures::{sample, voice_and_music};
 use super::helpers::{dialog_ready, edit_dialog_field, last_error};
 use super::{ClipId, Command, Editor, TestAppContext, Ui};
-use crate::editor::actions::Undo;
+use crate::editor::actions::{NewProject, Undo};
+use crate::editor::dialogs::ReplaceProject;
 use crate::editor::support::project_size;
+use gpui_component::WindowExt;
+
+#[gpui::test]
+fn enter_on_cancel_preserves_unsaved_project_for_new_and_quit(cx: &mut TestAppContext) {
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|editor, _, _| editor.dirty = true);
+    let before = ui.read(|editor| editor.project.clone());
+
+    ui.dispatch(NewProject);
+    dialog_ready(&mut ui);
+    assert!(ui.cx.update(WindowExt::has_active_dialog));
+    ui.press("enter");
+    dialog_ready(&mut ui);
+    assert!(!ui.cx.update(WindowExt::has_active_dialog));
+    ui.read(|editor| {
+        assert!(editor.dirty);
+        assert_eq!(editor.project, before);
+    });
+
+    ui.update(|editor, window, cx| editor.replace_project(ReplaceProject::CloseWindow, window, cx));
+    dialog_ready(&mut ui);
+    assert!(ui.cx.update(WindowExt::has_active_dialog));
+    ui.press("enter");
+    dialog_ready(&mut ui);
+    assert!(!ui.cx.update(WindowExt::has_active_dialog));
+    ui.read(|editor| {
+        assert!(editor.dirty);
+        assert_eq!(editor.project, before);
+    });
+}
 
 #[gpui::test]
 fn preferences_enter_saves_and_invalid_input_keeps_the_dialog_open(cx: &mut TestAppContext) {
@@ -55,10 +87,7 @@ fn project_settings_dialog_enter_validates_applies_and_escape_cancels(cx: &mut T
     ui.press("enter");
     assert_eq!(ui.read(|e| e.project.clone()), before);
     assert!(
-        ui.cx.update(|w, cx| {
-            use gpui_component::WindowExt;
-            w.has_active_dialog(cx)
-        }),
+        ui.cx.update(WindowExt::has_active_dialog),
         "project settings unexpectedly closed"
     );
     dialog_ready(&mut ui);
@@ -85,6 +114,14 @@ fn project_settings_dialog_enter_validates_applies_and_escape_cancels(cx: &mut T
     let apply = ui.cx.debug_bounds("dialog-apply").unwrap();
     ui.click(apply.center(), gpui::Modifiers::default());
     assert_eq!(ui.read(|e| e.project.width()), 960);
+
+    let applied = ui.read(|e| e.project.clone());
+    ui.update(Editor::open_settings);
+    dialog_ready(&mut ui);
+    ui.press("enter");
+    dialog_ready(&mut ui);
+    assert!(!ui.cx.update(WindowExt::has_active_dialog));
+    assert_eq!(ui.read(|e| e.project.clone()), applied);
 }
 
 #[gpui::test]
@@ -137,10 +174,7 @@ fn invalid_export_and_named_preset_dialogs_stay_open_on_enter(cx: &mut TestAppCo
     edit_dialog_field(&mut ui, "export-output", "");
     ui.press("enter");
     assert!(
-        ui.cx.update(|w, cx| {
-            use gpui_component::WindowExt;
-            w.has_active_dialog(cx)
-        }),
+        ui.cx.update(WindowExt::has_active_dialog),
         "export unexpectedly closed"
     );
     dialog_ready(&mut ui);
@@ -195,7 +229,7 @@ fn fill_template_applies_with_enter_from_the_placeholder_field(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn unavailable_subtitle_engine_dialog_cannot_be_started_with_enter(cx: &mut TestAppContext) {
+fn enter_cancels_the_dialog_when_the_subtitle_engine_is_unavailable(cx: &mut TestAppContext) {
     if animathio_transcribe::engine_available() {
         return;
     }
@@ -203,16 +237,10 @@ fn unavailable_subtitle_engine_dialog_cannot_be_started_with_enter(cx: &mut Test
     let mut ui = Ui::open(cx, project, assets);
     ui.update(Editor::open_subtitles_dialog);
     dialog_ready(&mut ui);
-    ui.press("enter");
-    assert!(ui.read(|e| e.subtitle_job.is_none()));
     assert!(ui.cx.debug_bounds("dialog-0").is_some());
-    // GPUI Kit 0.12 focuses a new dialog's first control (the Model select), so Enter
-    // opens that list and the first Escape closes it; the second closes the dialog.
-    ui.press("escape");
+    ui.press("enter");
     dialog_ready(&mut ui);
     assert!(ui.read(|e| e.subtitle_job.is_none()));
-    ui.press("escape");
-    dialog_ready(&mut ui);
     assert!(ui.cx.debug_bounds("dialog-0").is_none());
 }
 

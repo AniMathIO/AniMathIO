@@ -353,8 +353,9 @@ fn a_take_in_progress_asks_before_replacing_the_project(cx: &mut TestAppContext)
         assert!(!e.dirty, "the project is still the clean one");
         assert!(!e.project.tracks().is_empty(), "the take did not reset yet");
     });
-    // Confirming discards the take and resets, like the unsaved-changes path.
-    ui.press("enter");
+    // Tab moves from Cancel to Discard. Confirming discards the take and resets.
+    super::helpers::dialog_ready(&mut ui);
+    ui.press("tab enter");
     assert_eq!(
         capture.live_streams(),
         0,

@@ -1,6 +1,7 @@
 //! Generate subtitles: dialog, job queue slot, progress popover and control calls.
 //! Mirrors the export queue: a status-bar button opens a popover with progress and cancel.
 
+use super::dialogs::open_dialog_focusing_button;
 use super::*;
 use crate::style::{self, Role, TextRole as _};
 use crate::subtitle_job::{Phase, State, SubtitleJob};
@@ -103,7 +104,7 @@ impl Editor {
         });
         let editor = cx.entity();
         let engine = animathio_transcribe::engine_available();
-        super::dialogs::open_dialog(window, cx, move |dialog, window, cx| {
+        open_dialog_focusing_button(window, cx, move |dialog, window, cx, focus| {
             let look = editor.read(cx).caption_look.clone();
             let (editor, model, language, range) = (
                 editor.clone(),
@@ -201,11 +202,13 @@ impl Editor {
                     .child(
                         style::secondary_button("subtitles-cancel", cx)
                             .label("Cancel")
+                            .when(!engine, |button| button.track_focus(focus))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         style::primary_button("subtitles-generate", cx)
                             .label("Generate")
+                            .when(engine, |button| button.track_focus(focus))
                             .disabled(!engine)
                             .on_click({
                                 let generate = generate.clone();
@@ -217,8 +220,10 @@ impl Editor {
                             }),
                     ),
             ));
-            // Enter generates, like the primary button.
-            super::dialogs::on_enter(dialog, move |_, cx| generate(cx))
+            let focus = focus.clone();
+            super::dialogs::on_enter(dialog, move |window, cx| {
+                (!engine && focus.is_focused(window)) || generate(cx)
+            })
         });
     }
 
