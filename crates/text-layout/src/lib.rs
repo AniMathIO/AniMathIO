@@ -70,7 +70,7 @@ impl TextLayouter {
         builder.push_default(StyleProperty::FontFamily(FAMILY.into()));
         builder.push_default(StyleProperty::FontSize(font_size));
         let mut layout: Layout<()> = builder.build(text);
-        // parley 0.13: alignment is set before line breaking instead of after it.
+        // Parley applies alignment as part of line breaking.
         layout.set_alignment(
             match align {
                 Align::Left => Alignment::Start,
