@@ -21,6 +21,9 @@ allow = [
     "CDLA-Permissive-2.0", # webpki-roots (model downloads through ureq)
     "Unlicense", # whisper-rs / whisper-rs-sys (public-domain dedication)
 ]
+exceptions = [
+    { crate = "xxhash-rust", allow = ["BSL-1.0"] }, # gpui-component's notify 9 dependency
+]
 
 [advisories]
 ignore = [

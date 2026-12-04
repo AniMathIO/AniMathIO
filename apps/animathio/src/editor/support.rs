@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 /// Paint-ready waveform paths, shared by snapshots; bounded independently of PCM.
 pub(super) type WavePathCache =
-    std::rc::Rc<std::cell::RefCell<BTreeMap<(AssetId, [u64; 12]), gpui::Path<Pixels>>>>;
+    std::rc::Rc<std::cell::RefCell<BTreeMap<(AssetId, [u64; 12]), gpui::Path>>>;
 
 /// An icon-only button with a tooltip, using a Lucide (or bundled) SVG.
 pub(super) fn icon_button(
@@ -208,17 +208,20 @@ pub(super) fn paint_timeline(
         ),
         playhead,
     ));
-    let mut head = gpui::Path::new(point(head_x - px(6.), bounds.top()));
-    for p in [
-        point(head_x + px(6.), bounds.top()),
-        point(head_x + px(6.), bounds.top() + px(8.)),
-        point(head_x, bounds.top() + px(14.)),
-        point(head_x - px(6.), bounds.top() + px(8.)),
-        point(head_x - px(6.), bounds.top()),
-    ] {
-        head.line_to(p);
+    let mut head = gpui::PathBuilder::fill();
+    head.add_polygon(
+        &[
+            point(head_x - px(6.), bounds.top()),
+            point(head_x + px(6.), bounds.top()),
+            point(head_x + px(6.), bounds.top() + px(8.)),
+            point(head_x, bounds.top() + px(14.)),
+            point(head_x - px(6.), bounds.top() + px(8.)),
+        ],
+        true,
+    );
+    if let Ok(path) = head.build() {
+        window.paint_path(path, playhead);
     }
-    window.paint_path(head, playhead);
     if snapshot.scrubbing {
         let x = (head_x + px(10.))
             .min(bounds.right() - px(106.))
@@ -401,29 +404,29 @@ pub(super) fn paint_clip(
         paint_icon(IconName::Lock, lock, cx.theme().foreground, window, cx);
     }
     // Keyframe diamonds: 8 px rotated squares with BG 1 px outline, resting TEXT and selected ACCENT.
-    let diamond = |kx: Pixels, cy: Pixels, half: Pixels| {
-        let mut path = gpui::Path::new(point(kx, cy - half));
-        path.line_to(point(kx + half, cy));
-        path.line_to(point(kx, cy + half));
-        path.line_to(point(kx - half, cy));
-        path.line_to(point(kx, cy - half));
-        path
-    };
     for keyframe in &clip.keyframes {
         let kx = bounds.origin.x + px(timeline::time_to_x(layout, keyframe.time));
         let cy = bounds.top() + px(keyframe_center_y(layout, clip.row));
-        window.paint_path(
-            diamond(kx, cy, KEYFRAME_OUTLINE_HALF),
-            style::hex(colors::BG),
-        );
-        window.paint_path(
-            diamond(kx, cy, px(4.0)),
-            if keyframe.selected {
-                style::hex(colors::ACCENT)
-            } else {
-                style::hex(colors::TEXT)
-            },
-        );
+        let color = if keyframe.selected {
+            colors::ACCENT
+        } else {
+            colors::TEXT
+        };
+        for (half, color) in [(KEYFRAME_OUTLINE_HALF, colors::BG), (px(4.0), color)] {
+            let mut diamond = gpui::PathBuilder::fill();
+            diamond.add_polygon(
+                &[
+                    point(kx, cy - half),
+                    point(kx + half, cy),
+                    point(kx, cy + half),
+                    point(kx - half, cy),
+                ],
+                true,
+            );
+            if let Ok(path) = diamond.build() {
+                window.paint_path(path, style::hex(color));
+            }
+        }
     }
 }
 
@@ -785,8 +788,6 @@ pub(super) fn paint_waveform(
         (wave.peak_between(start, end.max(start.saturating_add(1))) * half_max).max(0.5)
     };
     let steps = ((right - left) / STEP).ceil() as usize;
-    // PathBuilder tessellates concave polygons; `gpui::Path::line_to` only fans
-    // triangles from the first vertex, which smears a waveform outline.
     let columns: Vec<(f32, f32)> = (0..=steps)
         .map(|index| {
             let x = (left + index as f32 * STEP).min(right);
