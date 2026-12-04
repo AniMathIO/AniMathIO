@@ -1840,6 +1840,7 @@ pub(super) fn modified(path: &Path) -> Option<SystemTime> {
 pub(crate) fn read_project(
     path: &Path,
     cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
+    progress: impl FnMut(u64, u64),
 ) -> Result<(Project, AssetMap), String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let reader = std::io::BufReader::new(file);
@@ -1849,7 +1850,9 @@ pub(crate) fn read_project(
         None => cache,
     });
     let bundle = match cache {
-        Some(cache) => animathio_format::read_amio_cached(reader, limits, &cache),
+        Some(cache) => {
+            animathio_format::read_amio_cached_with_progress(reader, limits, &cache, progress)
+        }
         None => animathio_format::read_amio(reader, limits),
     }
     .map_err(|error| match crate::editor_env::asset_cache_error() {
@@ -1863,13 +1866,14 @@ pub(crate) fn read_project(
 /// Read a project, preferring a newer `<file>.amio.autosave` when it exists so a
 /// crash mid-edit can be recovered. Returns the recovered flag alongside the data.
 pub(crate) fn read_project_with_recovery(path: &Path) -> Result<LoadedProject, String> {
-    read_project_with_recovery_cancellable(path, None)
+    read_project_with_recovery_cancellable(path, None, |_, _| {})
 }
 
 /// [`read_project_with_recovery`] that stops early once `cancel` is set.
 pub(crate) fn read_project_with_recovery_cancellable(
     path: &Path,
     cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
+    progress: impl FnMut(u64, u64),
 ) -> Result<LoadedProject, String> {
     let autosave = autosave_path(path);
     let use_autosave = match (modified(path), modified(&autosave)) {
@@ -1878,7 +1882,7 @@ pub(crate) fn read_project_with_recovery_cancellable(
         _ => false,
     };
     let source = if use_autosave { &autosave } else { path };
-    let (project, assets) = read_project(source, cancel)?;
+    let (project, assets) = read_project(source, cancel, progress)?;
     Ok((project, assets, use_autosave))
 }
 

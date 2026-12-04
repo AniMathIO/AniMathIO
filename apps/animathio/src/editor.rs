@@ -576,8 +576,8 @@ pub(crate) struct Editor {
     save_pending: bool,
     /// Bumped by each project open; a background read applies only if it is still the latest.
     open_generation: u64,
-    /// The file being read by the latest open and its cancel flag (see `begin_open`).
-    opening: Option<(PathBuf, Arc<std::sync::atomic::AtomicBool>)>,
+    /// The file, cancellation flag and progress for the latest open.
+    opening: Option<project_io::Opening>,
     /// The file a background save is writing.
     save_target: Option<PathBuf>,
     /// The user was told the asset cache is unavailable (once per run).
@@ -1220,13 +1220,18 @@ impl Editor {
                             cx.notify();
                         }
                         this.autosave_tick(cx);
-                        // Background-job progress is redrawn at 4 Hz, not every frame.
-                        if (this.pump_export_queue()
-                            || (this.export_queue.is_busy()
+                        // Background-job progress is redrawn at 4 Hz, including
+                        // project opens from the start screen.
+                        let export_changed = this.pump_export_queue();
+                        let refresh_progress =
+                            this.last_export_tick.elapsed() >= Duration::from_millis(250);
+                        let refresh_open = refresh_progress && this.open_progress().is_some();
+                        let refresh_jobs = refresh_progress
+                            && (this.export_queue.is_busy()
                                 || this.reframe_panel.as_ref().is_some_and(|p| p.busy)
-                                || this.scene_panel.as_ref().is_some_and(|p| p.busy))
-                                && this.last_export_tick.elapsed() >= Duration::from_millis(250))
-                            && !this.is_start_screen()
+                                || this.scene_panel.as_ref().is_some_and(|p| p.busy));
+                        if refresh_open
+                            || (!this.is_start_screen() && (export_changed || refresh_jobs))
                         {
                             this.last_export_tick = Instant::now();
                             cx.notify();

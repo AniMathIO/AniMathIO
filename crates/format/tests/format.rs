@@ -1102,6 +1102,73 @@ fn changed_cache_entries_fail_saves_and_heal_on_reload() {
     drop((bundle, healed));
 }
 
+/// Refuse reads of the middle of the sequence payload while allowing ZIP metadata and
+/// the sequence magic to be read. A verified warm cache entry should make that sufficient.
+struct WarmArchive<'a> {
+    archive: Cursor<&'a [u8]>,
+    skipped: std::ops::Range<u64>,
+}
+
+impl std::io::Read for WarmArchive<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let start = self.archive.position();
+        if start < self.skipped.end && start + buf.len() as u64 > self.skipped.start {
+            return Err(std::io::Error::other("read the cached archive payload"));
+        }
+        std::io::Read::read(&mut self.archive, buf)
+    }
+}
+
+impl std::io::Seek for WarmArchive<'_> {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.archive, pos)
+    }
+}
+
+#[test]
+fn warm_open_does_not_read_the_archive_sequence_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = AssetCache::open(dir.path().join("cache")).unwrap();
+    let sequence = fake_sequence(3 << 20);
+    let (project, assets) = two_asset_project(&sequence, b"small image");
+    let archive = archive_bytes(&project, &assets);
+    let start = archive.windows(8).position(|w| w == b"AMSEQ001").unwrap() as u64;
+    let limits = Limits::default();
+    let warm_reader = || WarmArchive {
+        archive: Cursor::new(archive.as_slice()),
+        skipped: (start + (64 << 10))..(start + (1 << 20)),
+    };
+    assert!(read_amio_cached(warm_reader(), limits, &cache).is_err());
+    let total = sequence.len() as u64;
+    let mut cold = Vec::new();
+    let mut warm = Vec::new();
+    let reader = Cursor::new(&archive);
+    let bundle = read_amio_cached_with_progress(reader, limits, &cache, |done, size| {
+        cold.push((done, size));
+    })
+    .unwrap();
+    assert_eq!(bundle.assets, assets);
+    let bundle = read_amio_cached_with_progress(warm_reader(), limits, &cache, |done, size| {
+        warm.push((done, size));
+    })
+    .unwrap();
+    assert_eq!(bundle.assets, assets);
+    for hashed in [&cold, &warm] {
+        assert_eq!(hashed.first(), Some(&(0, total)));
+        assert_eq!(hashed.last(), Some(&(total, total)));
+        assert!(
+            hashed
+                .iter()
+                .all(|&(done, size)| done <= size && size == total)
+        );
+        assert!(hashed.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(
+            hashed.len() > 2,
+            "progress should advance before completion"
+        );
+    }
+}
+
 /// #418 review: only a load that writes a new (or repaired) cache entry needs free space; a
 /// verified hit under the same budget opens, and the boundary is exactly the entry size.
 #[test]

@@ -626,6 +626,17 @@ impl Editor {
                 autosave,
             ));
         }
+        if let Some((done, total)) = self.open_progress() {
+            let percent = 100 * done / total;
+            status = status.right(
+                style::chip(
+                    "status-open-progress",
+                    None,
+                    format!("Verifying image sequence… {percent}%"),
+                )
+                .tabular(),
+            );
+        }
         status = status.right(self.renderer_chip());
         if !start_screen {
             status = status.right(self.export_queue_button(cx));

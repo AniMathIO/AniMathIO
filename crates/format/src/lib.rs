@@ -301,18 +301,31 @@ fn atomic_write(
 /// Duplicate ZIP names follow the ZIP library's last-entry-wins semantics.
 /// Every asset is held in memory; see [`read_amio_cached`] for disk-backed sequences.
 pub fn read_amio<R: Read + Seek>(reader: R, limits: Limits) -> Result<Bundle, Error> {
-    read_amio_inner(reader, limits, None)
+    read_amio_inner(reader, limits, None, &mut |_, _| {})
 }
 
 /// [`read_amio`], streaming each PNG sequence entry into `cache` (verified against its
-/// hash, up to [`Limits::sequence_bytes`]) instead of memory. Frames are then read from the
-/// cache on demand, so the archive itself can be saved over, moved or deleted.
+/// hash, up to [`Limits::sequence_bytes`]) instead of memory. A verified cache hit skips
+/// the archive copy of that sequence. Frames are read from the cache on demand, so the
+/// archive itself can be saved over, moved or deleted.
 pub fn read_amio_cached<R: Read + Seek>(
     reader: R,
     limits: Limits,
     cache: &AssetCache,
 ) -> Result<Bundle, Error> {
-    read_amio_inner(reader, limits, Some(cache))
+    read_amio_cached_with_progress(reader, limits, cache, |_, _| {})
+}
+
+/// [`read_amio_cached`] with progress in bytes hashed and total bytes for the current
+/// sequence. Progress starts at zero for each sequence and restarts if a bad cache
+/// entry must be repaired from the archive.
+pub fn read_amio_cached_with_progress<R: Read + Seek>(
+    reader: R,
+    limits: Limits,
+    cache: &AssetCache,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<Bundle, Error> {
+    read_amio_inner(reader, limits, Some(cache), &mut progress)
 }
 
 /// Read one asset (a JSON project's `assets/<id>` file of `len` bytes, when known) and
@@ -375,9 +388,10 @@ fn read_amio_inner<R: Read + Seek>(
     reader: R,
     limits: Limits,
     cache: Option<&AssetCache>,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Bundle, Error> {
     let mut created = Vec::new();
-    let result = read_amio_entries(reader, limits, cache, &mut created);
+    let result = read_amio_entries(reader, limits, cache, &mut created, progress);
     if result.is_err()
         && let Some(cache) = cache
     {
@@ -392,6 +406,7 @@ fn read_amio_entries<R: Read + Seek>(
     limits: Limits,
     cache: Option<&AssetCache>,
     created: &mut Vec<AssetId>,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Bundle, Error> {
     // No entry can hold more than the archive itself; bounds preallocation for forged sizes.
     let archive_len = reader.seek(std::io::SeekFrom::End(0))?;
@@ -438,10 +453,11 @@ fn read_amio_entries<R: Read + Seek>(
                     .checked_add(declared)
                     .filter(|&n| declared <= limits.sequence_bytes && n <= archive_len)
                     .ok_or_else(|| invalid("archive byte limit exceeded"))?;
-                // Verified against `id` while streaming; never held in memory. Space is
-                // reserved only if the entry has to be written; only entries this load
-                // published are removed again if it fails.
-                let stored = cache.store_tracked(reader, declared, Some(&id), Some(declared))?;
+                // The verified cache copy is the payload the project will use. Only
+                // read and verify the archive copy when creating or repairing the entry.
+                let stored = cache.load_sequence(reader, &id, declared, &mut |completed| {
+                    progress(completed, declared);
+                })?;
                 if stored.created {
                     created.push(id.clone());
                 }
