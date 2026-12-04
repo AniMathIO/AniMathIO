@@ -388,7 +388,10 @@ flowchart LR
   `format::read_amio_cached` and `read_asset` stream PNG sequences (`AMSEQ001`) into a
   `format::AssetCache` instead: a directory of verified files named by their BLAKE3 hash,
   written through a temporary file and an atomic no-clobber rename, pruned after
-  `ASSET_CACHE_MAX_AGE` (30 days) unused. `media::sequence` reads each frame's byte range
+  `ASSET_CACHE_MAX_AGE` (30 days) unused. A warm archive open verifies the cached
+  sequence and skips its archive payload. A miss or invalid cache entry uses the
+  archive payload, and the editor shows verification progress for the current
+  sequence in the status bar. `media::sequence` reads each frame's byte range
   from the cache file (positional reads, bounds-checked against the frame table) and
   decodes it with the import limits, so a sequence costs only its index plus decoded
   frame caches; the archive it came from may then be replaced or deleted. Saving streams

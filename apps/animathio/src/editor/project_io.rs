@@ -3,6 +3,7 @@
 use super::*;
 use animathio_core::AssetMap;
 use animathio_media::MediaBackend;
+use std::sync::{Mutex, PoisonError, atomic::AtomicBool};
 
 impl Editor {
     /// Drop every piece of view state tied to the project that was just replaced:
@@ -163,7 +164,7 @@ impl Editor {
         if self
             .opening
             .as_ref()
-            .is_some_and(|(opening, _)| same_path(opening, &path))
+            .is_some_and(|opening| same_path(&opening.path, &path))
         {
             return Err(format!(
                 "{} is still being opened. Save again when it has opened.",
@@ -284,7 +285,7 @@ impl Editor {
                 return false;
             }
         };
-        let loaded = read_project_with_recovery_cancellable(path, Some(&request.cancel));
+        let loaded = read_project_with_recovery_cancellable(path, Some(&request.cancel), |_, _| {});
         self.finish_open(&request, loaded, cx) == OpenOutcome::Opened
     }
 
@@ -304,22 +305,40 @@ impl Editor {
         }
         self.cancel_open();
         self.open_generation = self.open_generation.wrapping_add(1);
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.opening = Some((path.to_path_buf(), Arc::clone(&cancel)));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Mutex::new(None));
+        self.opening = Some(Opening {
+            path: path.to_path_buf(),
+            cancel: Arc::clone(&cancel),
+            progress: Arc::clone(&progress),
+        });
         Ok(OpenRequest {
             id: self.open_generation,
             session: self.project_session,
             project: self.project.clone(),
             path: path.to_path_buf(),
             cancel,
+            progress,
         })
     }
 
     /// Cancel the open still reading, if any.
     pub(super) fn cancel_open(&mut self) {
-        if let Some((_, cancel)) = self.opening.take() {
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(opening) = self.opening.take() {
+            opening
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+
+    /// Bytes verified in the current sequence, once it starts reading.
+    pub(super) fn open_progress(&self) -> Option<(u64, u64)> {
+        *self
+            .opening
+            .as_ref()?
+            .progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Apply a finished read if it is still wanted: the latest open, not cancelled, and the
@@ -367,10 +386,19 @@ impl Editor {
         cx.notify();
         let path = request.path.clone();
         let cancel = Arc::clone(&request.cancel);
+        let progress = Arc::clone(&request.progress);
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
-                    read_project_with_recovery_cancellable(&path, Some(&cancel))
+                    let mut last_update = 0;
+                    read_project_with_recovery_cancellable(&path, Some(&cancel), |done, total| {
+                        // Only the latest snapshot matters to the 4 Hz status bar.
+                        if done == 0 || done == total || done - last_update >= 1 << 20 {
+                            *progress.lock().unwrap_or_else(PoisonError::into_inner) =
+                                Some((done, total));
+                            last_update = done;
+                        }
+                    })
                 })
                 .await;
             let _ = this.update(cx, |editor, cx| {
@@ -752,6 +780,13 @@ pub(super) struct SaveRequest {
     assets: Arc<AssetMap>,
 }
 
+/// Shared state for the pending open, kept separate from the project it may replace.
+pub(super) struct Opening {
+    path: PathBuf,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Mutex<Option<(u64, u64)>>>,
+}
+
 /// A project read started by [`Editor::begin_open`].
 pub(super) struct OpenRequest {
     pub(super) id: u64,
@@ -759,7 +794,8 @@ pub(super) struct OpenRequest {
     /// The project when the open began: an edit made while loading cancels the open.
     pub(super) project: Project,
     pub(super) path: PathBuf,
-    pub(super) cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) cancel: Arc<AtomicBool>,
+    progress: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
 /// What [`Editor::finish_open`] did with a read.

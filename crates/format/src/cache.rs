@@ -143,7 +143,7 @@ impl AssetCache {
         // An unreadable or non-regular entry counts as missing: the rename below replaces it.
         if let Some(id) = expected
             && let Some(existing) = self.get(id).ok().flatten()
-            && self.entry_matches(&existing, id)
+            && self.entry_matches(&existing, id, &mut |_| {})
         {
             let mut hasher = AssetHasher::default();
             let len = copy_hashing(&mut reader, &mut io::sink(), &mut hasher)?;
@@ -156,7 +156,49 @@ impl AssetCache {
                 created: false,
             });
         }
-        // Missing, or changed on disk: write it again (a changed entry is replaced).
+        self.store_reader(reader, limit, expected, size, &mut |_| {})
+    }
+
+    /// Use the verified cache copy of a stored archive sequence when possible. The
+    /// archive entry has already been checked for the sequence magic and bounded size.
+    pub(crate) fn load_sequence(
+        &self,
+        reader: impl Read,
+        id: &AssetId,
+        size: u64,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<Stored, Error> {
+        self.check_cancelled()?;
+        progress(0);
+        if let Some(existing) = self.get(id).ok().flatten()
+            && existing.len() == size
+        {
+            if self.entry_matches(&existing, id, progress) {
+                self.check_cancelled()?;
+                return Ok(Stored {
+                    bytes: existing,
+                    created: false,
+                });
+            }
+            self.check_cancelled()?;
+            progress(0);
+        }
+
+        let reader = Cancellable {
+            inner: reader.take(size.saturating_add(1)),
+            cancel: self.cancel.as_deref(),
+        };
+        self.store_reader(reader, size, Some(id), Some(size), progress)
+    }
+
+    fn store_reader(
+        &self,
+        mut reader: impl Read,
+        limit: u64,
+        expected: Option<&AssetId>,
+        size: Option<u64>,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<Stored, Error> {
         let _reservation = size.map(|size| self.reserve(size)).transpose()?;
         self.write_entry(
             |out| {
@@ -164,6 +206,7 @@ impl AssetCache {
                 check_len(len, limit)
             },
             expected,
+            progress,
         )
     }
 
@@ -173,7 +216,8 @@ impl AssetCache {
         &self,
         write: impl FnOnce(&mut dyn Write) -> Result<(), E>,
     ) -> Result<AssetBytes, Error> {
-        self.write_entry(write, None).map(|stored| stored.bytes)
+        self.write_entry(write, None, &mut |_| {})
+            .map(|stored| stored.bytes)
     }
 
     /// Reserve `bytes` of the cache's file system for a store until the returned
@@ -265,6 +309,7 @@ impl AssetCache {
         &self,
         write: impl FnOnce(&mut dyn Write) -> Result<(), E>,
         expected: Option<&AssetId>,
+        progress: &mut dyn FnMut(u64),
     ) -> Result<Stored, Error> {
         let mut temporary = tempfile::Builder::new()
             .prefix(TEMP_PREFIX)
@@ -274,6 +319,7 @@ impl AssetCache {
             hasher: AssetHasher::default(),
             len: 0,
             cancel: self.cancel.as_deref(),
+            progress,
         };
         write(&mut hashing).map_err(Into::into)?;
         hashing.inner.flush()?;
@@ -298,7 +344,7 @@ impl AssetCache {
                 // Another writer stored the same content first, or the entry changed on disk:
                 // keep it only if it still matches, else replace it with the verified copy.
                 if let Some(existing) = self.get(&id).ok().flatten()
-                    && self.entry_matches(&existing, &id)
+                    && self.entry_matches(&existing, &id, &mut |_| {})
                 {
                     return Ok(Stored {
                         bytes: existing,
@@ -314,12 +360,18 @@ impl AssetCache {
 
     /// Whether a cache entry still hashes to its name (it may have been changed on disk).
     /// A cancelled check reports a mismatch; the store that follows then stops too.
-    fn entry_matches(&self, bytes: &AssetBytes, id: &AssetId) -> bool {
+    fn entry_matches(
+        &self,
+        bytes: &AssetBytes,
+        id: &AssetId,
+        progress: &mut dyn FnMut(u64),
+    ) -> bool {
         let mut hashing = HashingWriter {
             inner: io::sink(),
             hasher: AssetHasher::default(),
             len: 0,
             cancel: self.cancel.as_deref(),
+            progress,
         };
         bytes.write_to(&mut hashing).is_ok()
             && hashing.len == bytes.len()
@@ -483,6 +535,7 @@ pub(crate) fn write_verified(
         hasher: AssetHasher::default(),
         len: 0,
         cancel: None,
+        progress: &mut |_| {},
     };
     bytes.write_to(&mut hashing)?;
     if hashing.len != bytes.len() || hashing.hasher.finish() != *id {
@@ -578,6 +631,7 @@ struct HashingWriter<'a, W: Write> {
     hasher: AssetHasher,
     len: u64,
     cancel: Option<&'a AtomicBool>,
+    progress: &'a mut dyn FnMut(u64),
 }
 impl<W: Write> Write for HashingWriter<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -585,6 +639,7 @@ impl<W: Write> Write for HashingWriter<'_, W> {
         let n = self.inner.write(buf)?;
         self.hasher.update(&buf[..n]);
         self.len += n as u64;
+        (self.progress)(self.len);
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
