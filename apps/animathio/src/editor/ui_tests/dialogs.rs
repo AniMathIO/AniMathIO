@@ -206,6 +206,11 @@ fn unavailable_subtitle_engine_dialog_cannot_be_started_with_enter(cx: &mut Test
     ui.press("enter");
     assert!(ui.read(|e| e.subtitle_job.is_none()));
     assert!(ui.cx.debug_bounds("dialog-0").is_some());
+    // GPUI Kit 0.12 focuses a new dialog's first control (the Model select), so Enter
+    // opens that list and the first Escape closes it; the second closes the dialog.
+    ui.press("escape");
+    dialog_ready(&mut ui);
+    assert!(ui.read(|e| e.subtitle_job.is_none()));
     ui.press("escape");
     dialog_ready(&mut ui);
     assert!(ui.cx.debug_bounds("dialog-0").is_none());
