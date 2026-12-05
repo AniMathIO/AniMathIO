@@ -39,14 +39,6 @@ impl Editor {
         });
     }
 
-    /// Run plugin clips through the editor's host for synchronous control rendering.
-    pub(super) fn resolve_scene(&mut self, scene: Scene, size: (u32, u32)) -> Scene {
-        match &mut self.plugin_host {
-            Some(host) => host.resolve(&scene, size),
-            None => scene,
-        }
-    }
-
     pub(super) fn pump_results(&mut self, window: &mut Window) -> bool {
         let mut changed = false;
         for evicted in self.thumbnails.borrow_mut().drain_evicted() {

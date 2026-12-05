@@ -238,9 +238,8 @@ pub(super) struct FieldPool {
     pub(super) snippets_open: bool,
     /// The LaTeX "More" group (units, alignment) is open.
     pub(super) more_open: bool,
-    /// The last strict typeset check of a formula or graph clip: the parameters
-    /// it ran with and its error.
-    typeset: BTreeMap<ClipId, (String, Option<String>)>,
+    /// Strict typeset checks of formula and graph clips, run off the UI thread.
+    typeset: super::typeset_checks::TypesetChecks,
 }
 
 #[cfg(test)]
@@ -272,6 +271,11 @@ fn scrub_value(value: f64, delta: f32, step: f64, shift: bool, ctrl: bool) -> f6
 }
 
 impl FieldPool {
+    /// Collect a finished typeset check. Returns whether the inspector should redraw.
+    pub(super) fn poll_typeset(&mut self) -> bool {
+        self.typeset.poll()
+    }
+
     /// Whether a text/number input currently owns keyboard focus, in which case
     /// global editor shortcuts must stay out of the way.
     pub(super) fn any_focused(&self, window: &Window, cx: &App) -> bool {
@@ -338,7 +342,7 @@ impl FieldPool {
         self.assets.retain(|key, _| keep(key));
         self.enums.retain(|key, _| keep(key));
         self.segmented.retain(|key, _| keep(key));
-        self.typeset.retain(|id, _| clips.contains(id));
+        self.typeset.retain(|id| clips.contains(id));
     }
 
     /// Drop multi-selection widgets other than those keyed with `prefix`.
@@ -360,7 +364,7 @@ impl FieldPool {
         self.assets.retain(|key, _| key.starts_with(&prefix));
         self.enums.retain(|key, _| key.starts_with(&prefix));
         self.segmented.retain(|key, _| key.starts_with(&prefix));
-        self.typeset.retain(|id, _| *id == clip);
+        self.typeset.retain(|id| *id == clip);
     }
 }
 
@@ -3262,6 +3266,7 @@ impl Editor {
     /// plugins draw an inline error unless asked to be strict, so the clip is
     /// checked with `strict_errors` on (as the Math dialog preview does), once
     /// per change of its parameters, and the result belongs to that clip alone.
+    /// The check runs off the UI thread under a short wait budget.
     fn typeset_error(&mut self, id: ClipId) -> Option<String> {
         let ClipKind::Plugin { plugin_id, .. } = &self.find_clip(id)?.kind else {
             return None;
@@ -3287,19 +3292,22 @@ impl Editor {
         params.insert("strict_errors".into(), json!(true));
         let params = Value::Object(params);
         let key = params.to_string();
-        if let Some((cached, error)) = self.fields.typeset.get(&id)
-            && *cached == key
-        {
-            return error.clone();
-        }
         let size = project_size(&self.project);
-        let error = self.plugin_host.as_mut().and_then(|host| {
-            host.render_clip(&plugin_id, &BTreeMap::new(), &params, 0, size)
-                .err()
-        });
-        let error = error.map(|error| super::math::plain_plugin_error(&error.to_string()));
-        self.fields.typeset.insert(id, (key, error.clone()));
-        error
+        let host = self.plugin_host.as_ref();
+        // The plugin runs on a worker; a slow one keeps the previous answer on screen until
+        // the editor pump collects the new one.
+        self.fields
+            .typeset
+            .check(id, key, super::typeset_checks::TYPESET_CHECK_BUDGET, || {
+                let plain = |error: animathio_plugin_host::HostError| {
+                    super::math::plain_plugin_error(&error.to_string())
+                };
+                let job = host
+                    .ok_or(None)?
+                    .prepare_source_render(&plugin_id, BTreeMap::new(), params, 0, size)
+                    .map_err(|error| Some(plain(error)))?;
+                Ok(move || job().err().map(plain))
+            })
     }
 
     /// Insert a snippet at the LaTeX source editor's caret; the editor's

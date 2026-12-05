@@ -239,7 +239,6 @@ dependencies = [
  "animathio-plugin-host",
  "animathio-render",
  "animathio-transcribe",
- "base64 0.23.1",
  "directories",
  "gpui-base",
  "gpui-component",
