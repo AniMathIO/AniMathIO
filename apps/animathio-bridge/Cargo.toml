@@ -1,0 +1,35 @@
+[package]
+name = "animathio-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Companion MCP helper: renders Blender and manim scripts outside AniMathIO and imports the frames."
+
+# A companion tool, deliberately not part of the installers or the Flatpak: it runs
+# third-party renderers (`blender -b`, `manim --transparent`) outside the editor and the
+# plugin sandbox, then imports their output through the control protocol (see #410).
+
+[dependencies]
+animathio-control = { path = "../../crates/control" }
+animathio-core.workspace = true
+base64 = "0.23"
+blake3.workspace = true
+clap = { version = "4.5", features = ["derive"] }
+directories = "6"
+rmcp = { version = "3.9", default-features = false, features = ["server", "macros", "transport-io"] }
+schemars = "1"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile = "3"
+
+[lints]
+workspace = true

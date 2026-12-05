@@ -10,7 +10,8 @@
 #     markdown links, including `#anchors`
 #   * `animathio-cli` subcommands and flags, plus the `--help` blocks of docs/cli.md
 #     (needs the built binary: $ANIMATHIO_CLI, target/debug or target/release)
-#   * MCP tools (apps/animathio-cli/src/mcp.rs) and control methods
+#   * MCP tools (apps/animathio-cli/src/mcp.rs; the render bridge's in
+#     apps/animathio-bridge/src/lib.rs against docs/bridge.md) and control methods
 #     (crates/control/src/method.rs): every one documented, none invented
 #   * `ANIMATHIO_*` environment variables, `cargo -p/--test/--example` targets,
 #     `org.animathio.*` plugin ids, `Command::X` variants, WIT item names and
@@ -25,7 +26,7 @@ for arg in "$@"; do
   case "$arg" in
     --require-binary) require_binary=1 ;;
     --fix-cli) fix_cli=1 ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -190,12 +191,20 @@ doc_tools=$(awk '/^### Tools$/{on=1; next} /^#/{on=0} on && /^\| `/{split($0, c,
   grep -oE '`[a-z_0-9]+`' | tr -d '`')
 for tool in $(missing_from "$doc_tools" "$src_tools"); do fail "docs/mcp.md documents unknown MCP tool: $tool"; done
 for tool in $(missing_from "$src_tools" "$doc_tools"); do fail "MCP tool '$tool' is not in the docs/mcp.md tool table"; done
+# The render bridge's own tools (docs/bridge.md <-> apps/animathio-bridge/src/lib.rs).
+bridge_tools=$(awk '/^    #\[tool\(/{t=1} t && /async fn [a-z_0-9]+/{match($0,/async fn [a-z_0-9]+/); print substr($0,RSTART+9,RLENGTH-9); t=0}' \
+  apps/animathio-bridge/src/lib.rs)
+[[ -n "$bridge_tools" ]] || fail "could not read the tool list from apps/animathio-bridge/src/lib.rs"
+doc_bridge_tools=$(awk '/^## Tools$/{on=1; next} /^#/{on=0} on && /^\| `/{split($0, c, "|"); print c[2]}' docs/bridge.md |
+  grep -oE '`[a-z_0-9]+`' | tr -d '`')
+for tool in $(missing_from "$doc_bridge_tools" "$bridge_tools"); do fail "docs/bridge.md documents unknown bridge tool: $tool"; done
+for tool in $(missing_from "$bridge_tools" "$doc_bridge_tools"); do fail "bridge tool '$tool' is not in the docs/bridge.md tool table"; done
 # Tool names used in JSON examples (`{"name":"add_math","arguments":..}`) and `MCP \`tool\`` mentions anywhere.
 for f in "${DOCS[@]}"; do
   { grep -nE '"name": *"[a-z_0-9]+" *, *"arguments"' "$f" | sed -E 's/^([0-9]+):.*"name": *"([a-z_0-9]+)" *, *"arguments".*/\1 \2/' || true
     grep -noE 'MCP `[a-z_0-9]+`' "$f" | sed -E 's/^([0-9]+):MCP `(.*)`$/\1 \2/' || true; } |
   while read -r line tool; do
-    grep -qx -- "$tool" <<<"$src_tools" || echo "$f:$line: unknown MCP tool: $tool"
+    grep -qx -- "$tool" <<<"$src_tools"$'\n'"$bridge_tools" || echo "$f:$line: unknown MCP tool: $tool"
   done
 done | report || true
 # Slash-separated tool names in prose, e.g. `cut_at`/`remove_range`, are covered by the table check.
