@@ -4,8 +4,8 @@
 //! coordinates; the timeline is rebuilt sequentially from `self.play`/`self.wait`.
 
 use crate::ast::{
-    self, Anim, AnimKind, DeclKind, Method, MobjectDecl, MobjectExpr, MobjectExprKind, Stmt,
-    StmtKind,
+    self, Anim, AnimKind, AxisRange, DeclKind, Method, MobjectDecl, MobjectExpr, MobjectExprKind,
+    Stmt, StmtKind,
 };
 use crate::{Asset, ImportError, ManimOptions, Report, Rgba};
 use animathio_core::{
@@ -41,6 +41,8 @@ const STROKE_PX: f64 = 4.0;
 const IMAGE_SIZE: (f64, f64) = (6.0, 4.0);
 /// Reverse-domain plugin id for the `latex` plugin (Tex/MathTex clips).
 const LATEX_PLUGIN: &str = "org.animathio.latex";
+/// Reverse-domain plugin id for the `math-3d` plugin (3D mobject clips).
+const MATH_3D_PLUGIN: &str = "org.animathio.math-3d";
 /// Maximum size of a single embedded image, in bytes.
 const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Image file extensions accepted for embedding.
@@ -55,6 +57,8 @@ type ImageResolution = Result<ResolvedImage, String>;
 struct Mobject {
     kind: Kind,
     center: (f64, f64),
+    /// Depth of a 3D mobject's centre (2D mobjects keep it at 0).
+    center_z: f64,
     scale: f64,
     /// Rotation in radians, Manim convention (counter-clockwise, y-up).
     rotation: f64,
@@ -64,6 +68,27 @@ struct Mobject {
     normalized_scale: (f64, f64),
     /// Base opacity.
     opacity: f64,
+}
+
+/// Scene-wide `ThreeDScene` camera state, as `math-3d` degrees. Manim's
+/// `ThreeDCamera` starts looking straight down (`phi = 0`, `theta = -90`).
+#[derive(Clone, Copy, Debug)]
+struct CameraState {
+    phi: f64,
+    theta: f64,
+    zoom: f64,
+    spin: f64,
+}
+
+impl Default for CameraState {
+    fn default() -> Self {
+        Self {
+            phi: 0.0,
+            theta: -90.0,
+            zoom: 1.0,
+            spin: 0.0,
+        }
+    }
 }
 
 /// Resolved clip source for one mobject.
@@ -87,6 +112,40 @@ enum Kind {
     },
     Image {
         path: String,
+    },
+    /// A `math-3d` raster-source clip (the `ThreeDScene` subset).
+    ThreeD {
+        geom: ThreeDGeom,
+    },
+    /// A known 3D mobject the mapping cannot express; the skip warning was
+    /// already emitted at declaration, so it never reaches a clip.
+    Unsupported3D,
+}
+
+/// Mapped `math-3d` object geometry in scene units.
+#[derive(Clone, Debug)]
+enum ThreeDGeom {
+    Axes {
+        x_range: Option<AxisRange>,
+        y_range: Option<AxisRange>,
+        z_range: Option<AxisRange>,
+    },
+    Sphere {
+        radius: f64,
+    },
+    Cube {
+        side: f64,
+    },
+    Torus {
+        major: f64,
+        minor: Option<f64>,
+    },
+    Surface {
+        x_expr: String,
+        y_expr: String,
+        z_expr: String,
+        u_range: (f64, f64),
+        v_range: (f64, f64),
     },
 }
 
@@ -127,6 +186,7 @@ struct State {
     last_end: BTreeMap<String, f64>,
     events: Vec<KeyEvent>,
     cursor: f64,
+    camera: CameraState,
 }
 
 pub(crate) fn translate(
@@ -223,6 +283,38 @@ fn interpret(stmt: &Stmt, state: &mut State, report: &mut Report) {
                     }
                 }
             }
+        }
+        StmtKind::SetCameraOrientation {
+            phi,
+            theta,
+            zoom,
+            unsupported,
+        } => {
+            if let Some(phi) = phi {
+                state.camera.phi = *phi;
+            }
+            if let Some(theta) = theta {
+                state.camera.theta = *theta;
+            }
+            if let Some(zoom) = zoom {
+                state.camera.zoom = *zoom;
+            }
+            if !unsupported.is_empty() {
+                report.warn(
+                    stmt.line,
+                    stmt.column,
+                    format!(
+                        "camera option{} {} {} not supported; ignored",
+                        if unsupported.len() == 1 { "" } else { "s" },
+                        unsupported.join(", "),
+                        if unsupported.len() == 1 { "is" } else { "are" },
+                    ),
+                    stmt.snippet.clone(),
+                );
+            }
+        }
+        StmtKind::BeginCameraRotation { rate } => {
+            state.camera.spin = *rate;
         }
         StmtKind::Mutate {
             target,
@@ -430,6 +522,22 @@ fn apply_simple_anim(
         .or_insert(state.cursor);
     let start = state.cursor;
     let end = start + run;
+    // A transform scale would zoom the whole canvas-sized raster, so a 3D
+    // mobject grows with an opacity fade instead.
+    if kind == AnimKind::GrowFromCenter
+        && matches!(mob.kind, Kind::ThreeD { .. } | Kind::Unsupported3D)
+    {
+        report.warn(
+            stmt.line,
+            stmt.column,
+            format!(
+                "animation `GrowFromCenter` on 3D mobject `{target}` is approximated by an opacity fade"
+            ),
+            stmt.snippet.clone(),
+        );
+        push_opacity(state, target, start, 0.0, end, 1.0, interp);
+        return;
+    }
     match kind {
         AnimKind::Write => {
             if matches!(mob.kind, Kind::Tex { .. }) {
@@ -459,35 +567,12 @@ fn apply_simple_anim(
         AnimKind::GrowFromCenter => {
             push_opacity(state, target, start, 0.0, end, 1.0, interp);
             let full = mob_transform(&mob);
-            push_event(
+            push_scale(
                 state,
                 target,
-                Target::Transform(TransformProperty::ScaleX),
                 start,
-                0.0,
-                interp,
-            );
-            push_event(
-                state,
-                target,
-                Target::Transform(TransformProperty::ScaleX),
                 end,
                 full.scale_x,
-                interp,
-            );
-            push_event(
-                state,
-                target,
-                Target::Transform(TransformProperty::ScaleY),
-                start,
-                0.0,
-                interp,
-            );
-            push_event(
-                state,
-                target,
-                Target::Transform(TransformProperty::ScaleY),
-                end,
                 full.scale_y,
                 interp,
             );
@@ -536,6 +621,10 @@ fn apply_animate(
     let mut mob = mob.clone();
     let start = state.cursor;
     let end = start + run;
+    if matches!(mob.kind, Kind::ThreeD { .. } | Kind::Unsupported3D) {
+        apply_animate_3d(target, &mut mob, method, run, interp, state, stmt, report);
+        return;
+    }
     let before = mob_transform(&mob);
     match method {
         Method::Shift { delta } => {
@@ -543,7 +632,7 @@ fn apply_animate(
             mob.center.1 += delta.1;
         }
         Method::MoveTo { point } => {
-            mob.center = *point;
+            mob.center = (point.0, point.1);
         }
         Method::NextTo { .. } | Method::ToEdge { .. } => {
             if let Some(center) = placement {
@@ -682,9 +771,11 @@ fn apply_method(
         Method::Shift { delta } => {
             mob.center.0 += delta.0;
             mob.center.1 += delta.1;
+            mob.center_z += delta.2;
         }
         Method::MoveTo { point } => {
-            mob.center = *point;
+            mob.center = (point.0, point.1);
+            mob.center_z = point.2;
         }
         Method::NextTo { .. } | Method::ToEdge { .. } => {
             if let Some(center) = placement {
@@ -695,6 +786,15 @@ fn apply_method(
             mob.scale *= factor;
         }
         Method::Rotate { angle } => {
+            if matches!(mob.kind, Kind::ThreeD { .. } | Kind::Unsupported3D) {
+                report.warn(
+                    line,
+                    column,
+                    "rotating a 3D mobject is not supported; skipped",
+                    snippet,
+                );
+                return;
+            }
             mob.rotation += angle;
         }
         Method::Arrange { .. } => {
@@ -709,6 +809,84 @@ fn apply_method(
             );
         }
     }
+}
+
+/// Animated movement of a 3D mobject: `shift`/`move_to` keyframe the clip's
+/// `center_x/y/z` parameters, the only position a raster-source clip honours.
+/// Everything else stays unsupported, as for static calls.
+#[allow(clippy::too_many_arguments)] // Mirrors `apply_animate`'s signature.
+#[allow(clippy::float_cmp)] // Exact equality decides whether a component moved.
+fn apply_animate_3d(
+    target: &str,
+    mob: &mut Mobject,
+    method: &Method,
+    run: f64,
+    interp: Interpolation,
+    state: &mut State,
+    stmt: &Stmt,
+    report: &mut Report,
+) {
+    let start = state.cursor;
+    let end = start + run;
+    let (before, after) = match method {
+        Method::Shift { delta } => {
+            let before = (mob.center.0, mob.center.1, mob.center_z);
+            mob.center.0 += delta.0;
+            mob.center.1 += delta.1;
+            mob.center_z += delta.2;
+            (before, (mob.center.0, mob.center.1, mob.center_z))
+        }
+        Method::MoveTo { point } => {
+            let before = (mob.center.0, mob.center.1, mob.center_z);
+            mob.center = (point.0, point.1);
+            mob.center_z = point.2;
+            (before, (point.0, point.1, point.2))
+        }
+        Method::Unsupported { name } => {
+            report.warn(
+                stmt.line,
+                stmt.column,
+                format!("unsupported `.animate` method `{name}` on `{target}`"),
+                stmt.snippet.clone(),
+            );
+            return;
+        }
+        _ => {
+            report.warn(
+                stmt.line,
+                stmt.column,
+                format!("`.animate` method on 3D mobject `{target}` is not supported; skipped"),
+                stmt.snippet.clone(),
+            );
+            return;
+        }
+    };
+    for (param, (from, to)) in [
+        ("center_x", (before.0, after.0)),
+        ("center_y", (before.1, after.1)),
+        ("center_z", (before.2, after.2)),
+    ] {
+        if from == to {
+            continue;
+        }
+        push_event(
+            state,
+            target,
+            Target::Param(param.to_owned()),
+            start,
+            from,
+            interp,
+        );
+        push_event(
+            state,
+            target,
+            Target::Param(param.to_owned()),
+            end,
+            to,
+            Interpolation::Linear,
+        );
+    }
+    state.mobjects.insert(target.to_owned(), mob.clone());
 }
 
 /// Precompute a neighbour/edge-dependent centre before mutating `state.mobjects`.
@@ -775,6 +953,27 @@ fn push_opacity(
         end_value,
         Interpolation::Linear,
     );
+}
+
+/// `GrowFromCenter`'s scale keyframes: both axes grow from 0 at `start` to the
+/// full transform at `end`.
+#[allow(clippy::too_many_arguments)] // One value per axis, mirroring `push_opacity`.
+fn push_scale(
+    state: &mut State,
+    clip: &str,
+    start: f64,
+    end: f64,
+    full_x: f64,
+    full_y: f64,
+    interp: Interpolation,
+) {
+    for (property, full) in [
+        (TransformProperty::ScaleX, full_x),
+        (TransformProperty::ScaleY, full_y),
+    ] {
+        push_event(state, clip, Target::Transform(property), start, 0.0, interp);
+        push_event(state, clip, Target::Transform(property), end, full, interp);
+    }
 }
 
 fn push_event(
@@ -860,7 +1059,19 @@ fn build_expr(expr: &MobjectExpr, state: &mut State, report: &mut Report) -> Res
             .cloned()
             .map(Built::Mob)
             .ok_or_else(|| format!("unknown mobject `{name}`")),
-        MobjectExprKind::Factory(decl) => Ok(Built::Mob(build_mobject("", decl))),
+        MobjectExprKind::Factory(decl) => {
+            if let DeclKind::Unsupported3D { name, reason } = &decl.kind {
+                report.warn(
+                    expr.line,
+                    expr.column,
+                    format!(
+                        "3D mobject `{name}` is not supported by the math-3d mapping: {reason}"
+                    ),
+                    expr.snippet.clone(),
+                );
+            }
+            Ok(Built::Mob(build_mobject("", decl)))
+        }
         MobjectExprKind::Chain(base, method) => match build_expr(base, state, report)? {
             Built::Mob(mut mob) => {
                 let placement = placement_for(method, &mob, state);
@@ -979,6 +1190,7 @@ fn build_mobject(_name: &str, decl: &MobjectDecl) -> Mobject {
     Mobject {
         kind,
         center: decl.center.unwrap_or(natural_center),
+        center_z: 0.0,
         scale: 1.0,
         rotation: 0.0,
         size,
@@ -1130,7 +1342,78 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             (1.0, 1.0),
             (0.0, 0.0),
         ),
+        DeclKind::ThreeDAxes {
+            x_range,
+            y_range,
+            z_range,
+        } => (
+            Kind::ThreeD {
+                geom: ThreeDGeom::Axes {
+                    x_range: *x_range,
+                    y_range: *y_range,
+                    z_range: *z_range,
+                },
+            },
+            axes_footprint(*x_range, *y_range),
+            (1.0, 1.0),
+            (0.0, 0.0),
+        ),
+        DeclKind::Sphere { radius } => (
+            Kind::ThreeD {
+                geom: ThreeDGeom::Sphere { radius: *radius },
+            },
+            (2.0 * radius, 2.0 * radius),
+            (1.0, 1.0),
+            (0.0, 0.0),
+        ),
+        DeclKind::Cube { side } => (
+            Kind::ThreeD {
+                geom: ThreeDGeom::Cube { side: *side },
+            },
+            (*side, *side),
+            (1.0, 1.0),
+            (0.0, 0.0),
+        ),
+        DeclKind::Torus { major, minor } => (
+            Kind::ThreeD {
+                geom: ThreeDGeom::Torus {
+                    major: *major,
+                    minor: *minor,
+                },
+            },
+            (2.0 * major, 2.0 * major),
+            (1.0, 1.0),
+            (0.0, 0.0),
+        ),
+        DeclKind::Surface {
+            x_expr,
+            y_expr,
+            z_expr,
+            u_range,
+            v_range,
+        } => (
+            Kind::ThreeD {
+                geom: ThreeDGeom::Surface {
+                    x_expr: x_expr.clone(),
+                    y_expr: y_expr.clone(),
+                    z_expr: z_expr.clone(),
+                    u_range: *u_range,
+                    v_range: *v_range,
+                },
+            },
+            (u_range.1 - u_range.0, v_range.1 - v_range.0),
+            (1.0, 1.0),
+            (0.0, 0.0),
+        ),
+        DeclKind::Unsupported3D { .. } => (Kind::Unsupported3D, IMAGE_SIZE, (1.0, 1.0), (0.0, 0.0)),
     }
+}
+
+/// Planar extent of a `ThreeDAxes` from its x/y ranges (layout only; the axes
+/// are drawn by the plugin at the origin).
+fn axes_footprint(x_range: Option<AxisRange>, y_range: Option<AxisRange>) -> (f64, f64) {
+    let span = |range: Option<AxisRange>| range.map_or(8.0, |range| range.max - range.min);
+    (span(x_range), span(y_range))
 }
 
 fn estimate_text_size(text: &str, font_size_px: f64) -> (f64, f64) {
@@ -1304,7 +1587,12 @@ fn build_project(
             Kind::Image { path } => Some(resolve_image(path, options)),
             _ => None,
         };
-        let (kind, params) = build_clip_kind(mob, image.as_ref(), &mut report, pos);
+        if matches!(mob.kind, Kind::Unsupported3D) {
+            // The unsupported-3D warning was already emitted where the
+            // mobject was declared; nothing reaches the timeline.
+            continue;
+        }
+        let (kind, params) = build_clip_kind(mob, image.as_ref(), &state.camera, &mut report, pos);
         if let Some(Ok((asset_name, media_type, bytes))) = &image {
             let id = AssetId::of(bytes);
             if !assets.contains_key(&id) {
@@ -1352,7 +1640,13 @@ fn build_project(
             source_offset: Time(0),
             time_map: animathio_core::ClipTimeMap::default(),
             fit: animathio_core::Fit::Stretch,
-            transform: mob_transform(mob),
+            // A raster-source frame fills the canvas, so 3D clips keep a
+            // neutral transform; the object's position lives in its params.
+            transform: if matches!(mob.kind, Kind::ThreeD { .. }) {
+                Transform::default()
+            } else {
+                mob_transform(mob)
+            },
             params: params.into_iter().map(|(k, v)| (k, v.into())).collect(),
             effects: Vec::new(),
             audio_effects: Vec::new(),
@@ -1387,6 +1681,7 @@ fn build_project(
 fn build_clip_kind(
     mob: &Mobject,
     image: Option<&ImageResolution>,
+    camera: &CameraState,
     report: &mut Report,
     pos: Option<&(usize, usize, String)>,
 ) -> (ClipKind, BTreeMap<String, f64>) {
@@ -1446,6 +1741,14 @@ fn build_clip_kind(
                 BTreeMap::new(),
             )
         }
+        Kind::ThreeD { geom } => (
+            ClipKind::Plugin {
+                plugin_id: MATH_3D_PLUGIN.to_owned(),
+                params: three_d_params(geom, mob, camera),
+            },
+            BTreeMap::new(),
+        ),
+        Kind::Unsupported3D => unreachable!("skipped before clip construction"),
         Kind::Image { path } => match image {
             Some(Ok((_, _, bytes))) => (ClipKind::Image(AssetId::of(bytes)), BTreeMap::new()),
             Some(Err(reason)) => {
@@ -1474,6 +1777,111 @@ fn build_clip_kind(
             }
         },
     }
+}
+
+/// The `math-3d` parameters for one 3D mobject: the object geometry, its
+/// centre (including the animation scale) and the scene's camera. Every 3D
+/// clip carries the camera explicitly, starting from Manim's `ThreeDCamera`
+/// default (looking straight down), so the result never depends on plugin
+/// defaults.
+fn three_d_params(geom: &ThreeDGeom, mob: &Mobject, camera: &CameraState) -> serde_json::Value {
+    let mut params = serde_json::json!({
+        "axes": false,
+        "phi": camera.phi,
+        "theta": camera.theta,
+        "zoom": camera.zoom,
+        "spin": camera.spin,
+        "center_x": mob.center.0,
+        "center_y": mob.center.1,
+        "center_z": mob.center_z,
+    });
+    let object = match geom {
+        ThreeDGeom::Axes {
+            x_range,
+            y_range,
+            z_range,
+        } => {
+            params["axes"] = serde_json::json!(true);
+            params["object"] = serde_json::json!("none");
+            axes_ranges(&mut params, *x_range, *y_range, *z_range);
+            return params;
+        }
+        ThreeDGeom::Sphere { radius } => {
+            params["size"] = serde_json::json!(radius * mob.scale);
+            "sphere"
+        }
+        ThreeDGeom::Cube { side } => {
+            params["size"] = serde_json::json!(side * mob.scale);
+            "cube"
+        }
+        ThreeDGeom::Torus { major, minor } => {
+            params["size"] = serde_json::json!(major * mob.scale);
+            params["tube_radius"] = serde_json::json!(minor.unwrap_or(major / 4.0) * mob.scale);
+            "torus"
+        }
+        ThreeDGeom::Surface {
+            x_expr,
+            y_expr,
+            z_expr,
+            u_range,
+            v_range,
+        } => {
+            params["x_expr"] = serde_json::json!(x_expr);
+            params["y_expr"] = serde_json::json!(y_expr);
+            params["z_expr"] = serde_json::json!(z_expr);
+            params["u_range"] =
+                serde_json::json!(format!("{}, {}", fmt_num(u_range.0), fmt_num(u_range.1)));
+            params["v_range"] =
+                serde_json::json!(format!("{}, {}", fmt_num(v_range.0), fmt_num(v_range.1)));
+            "parametric"
+        }
+    };
+    params["object"] = serde_json::json!(object);
+    params
+}
+
+/// Write the axis ranges the script gave, as `math-3d` range strings; ranges
+/// the script omits keep the plugin defaults.
+fn axes_ranges(
+    params: &mut serde_json::Value,
+    x_range: Option<AxisRange>,
+    y_range: Option<AxisRange>,
+    z_range: Option<AxisRange>,
+) {
+    for (name, range) in [
+        ("x_range", x_range),
+        ("y_range", y_range),
+        ("z_range", z_range),
+    ] {
+        if let Some(range) = range {
+            params[name] = serde_json::json!(axis_range_string(&range));
+        }
+    }
+}
+
+/// An axis range as the `math-3d` string `min, max[, step]`.
+fn axis_range_string(range: &AxisRange) -> String {
+    match range.step {
+        Some(step) => format!(
+            "{}, {}, {}",
+            fmt_num(range.min),
+            fmt_num(range.max),
+            fmt_num(step)
+        ),
+        None => format!("{}, {}", fmt_num(range.min), fmt_num(range.max)),
+    }
+}
+
+/// Format a number the way the `math-3d` expression tokenizer accepts: plain
+/// decimal notation, no exponent, no trailing `.0`.
+pub(crate) fn fmt_num(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        return format!("{}", value as i64);
+    }
+    format!("{value}")
 }
 
 fn plugin_shape(geom: &ShapeGeom) -> Shape {
