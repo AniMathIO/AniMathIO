@@ -6,7 +6,7 @@ pub mod package;
 pub mod schema;
 pub mod sources;
 
-pub use manifest::{ManifestError, PluginKind, PluginManifestToml};
+pub use manifest::{ASSET_READ_CAPABILITY, ManifestError, PluginKind, PluginManifestToml};
 pub use package::{
     MANIFEST_FILENAME, MAX_ENTRIES, MAX_MANIFEST_BYTES, MAX_WASM_BYTES, PackageError,
     PluginPackage, WASM_FILENAME,
@@ -19,4 +19,4 @@ pub use schema::{
 pub const WIT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/wit");
 
 /// Highest stable component ABI implemented by this release (not the crate version).
-pub const API_VERSION: &str = "1.4.0";
+pub const API_VERSION: &str = "1.5.0";

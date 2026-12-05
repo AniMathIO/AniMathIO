@@ -173,6 +173,10 @@ fn worker_loop(rx: &Receiver<WorkerMsg>, tx: &Sender<RenderResult>, active: &Ato
             host.sync_community_plugins(&store);
         }
         if let Some(assets) = assets {
+            if let Some(host) = &mut host {
+                // Raster plugins with the asset-read capability read project assets.
+                host.set_assets((*assets).clone());
+            }
             // Rebuilding the context drops resources from the previous project but
             // keeps the (possibly GPU) backend and its device.
             match RenderCtx::from_assets((*assets).clone()) {

@@ -4,7 +4,9 @@
 //! `raster-source` interface (`render-frame`). Like pixel effects, every call runs in a fresh
 //! store whose memory and fuel scale with the requested pixel count, so a 4K frame gets a
 //! larger sandbox than a thumbnail while both stay bounded. Frames are cached by component,
-//! parameters, time and size in an LRU bounded by entries and bytes.
+//! parameters, time and size in an LRU bounded by entries and bytes. A plugin that declares
+//! the `asset-read` capability (API 1.5) also gets bounded reads of the assets its
+//! parameters name; see [`crate::asset_read`].
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -16,6 +18,7 @@ use wasmtime::component::{Component, ComponentExportIndex, Linker};
 use wasmtime::{Engine, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::WasiCtxBuilder;
 
+use crate::asset_read::AssetGrant;
 use crate::compat::{Bindings, Pre};
 use crate::raster_world::exports::animathio::plugin::raster_source as wit;
 use crate::{HostError, HostState, SandboxLimits, build_store, wit_types};
@@ -34,6 +37,8 @@ pub(crate) const RASTER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Clone)]
 pub(crate) struct RasterPlugin {
     pre: Pre,
+    /// Whether the package declared the `asset-read` capability (API 1.5).
+    reads_assets: bool,
 }
 
 impl RasterPlugin {
@@ -58,7 +63,24 @@ impl RasterPlugin {
         // Check the signature up front so a malformed export fails loading, not rendering.
         let export = render_export(&instance, store).map_err(|e| e.to_string())?;
         typed_render(&instance, store, &export).map_err(|e| e.to_string())?;
-        Ok((Self { pre }, manifest))
+        Ok((
+            Self {
+                pre,
+                reads_assets: package.requests(animathio_plugin_api::ASSET_READ_CAPABILITY),
+            },
+            manifest,
+        ))
+    }
+
+    /// The asset grant for a call with `params`, when the plugin may read assets.
+    pub(crate) fn asset_grant(
+        &self,
+        params: &[wit_types::ParamEntry],
+        assets: &animathio_core::AssetMap,
+        limits: &SandboxLimits,
+    ) -> Option<AssetGrant> {
+        self.reads_assets
+            .then(|| AssetGrant::new(params, assets, limits))
     }
 
     /// Run `render-frame` in a fresh store sized for `size`, then validate the frame.
@@ -71,6 +93,7 @@ impl RasterPlugin {
         params: &[wit_types::ParamEntry],
         time_ticks: i64,
         size: (u32, u32),
+        assets: Option<AssetGrant>,
     ) -> Result<RasterFrame, HostError> {
         let pixels = u64::from(size.0) * u64::from(size.1);
         if pixels == 0 {
@@ -86,7 +109,11 @@ impl RasterPlugin {
         }
         // Bounded by max_raster_pixels, which fits in usize.
         let pixel_count = pixels as usize;
-        let mut store = raster_store(engine, typeset, limits, pixel_count);
+        let (mut store, memory) = raster_store(engine, typeset, limits, pixel_count);
+        if let Some(mut grant) = assets {
+            grant.set_initial_memory(memory);
+            store.data_mut().asset_grant = Some(grant);
+        }
         let instance = self
             .pre
             .instantiate(&mut store)
@@ -144,37 +171,42 @@ fn typed_render<'a>(
 
 /// A store for one call over `pixels` requested pixels: 64 MiB plus 48 bytes per pixel of
 /// memory (capped by `raster_memory_bytes`) and `raster_fuel_per_pixel` fuel per pixel on
-/// top of the base budget.
+/// top of the base budget. Also returns the memory ceiling.
 fn raster_store(
     engine: &Engine,
     typeset: &Arc<TypesetEngine>,
     limits: SandboxLimits,
     pixels: usize,
-) -> Store<HostState> {
+) -> (Store<HostState>, usize) {
     let memory = RASTER_MEMORY_PER_PIXEL
         .saturating_mul(pixels)
         .saturating_add(RASTER_BASE_MEMORY)
         .min(limits.raster_memory_bytes);
-    let limiter: StoreLimits = StoreLimitsBuilder::new()
-        .memory_size(memory)
-        .table_elements(limits.max_table_elements)
-        .instances(8)
-        .memories(1)
-        .tables(2)
-        .trap_on_grow_failure(true)
-        .build();
     let fuel = limits
         .fuel_per_call
         .saturating_add(limits.raster_fuel_per_pixel.saturating_mul(pixels as u64));
-    build_store(
+    let store = build_store(
         engine,
         WasiCtxBuilder::new().build(),
         Vec::new(),
         Arc::clone(typeset),
-        limiter,
+        raster_limiter(memory, limits.max_table_elements),
         (fuel, limits.raster_epoch_deadline_ticks),
         limits,
-    )
+    );
+    (store, memory)
+}
+
+/// Store limits of a raster call with a `memory` byte ceiling.
+pub(crate) fn raster_limiter(memory: usize, max_table_elements: usize) -> StoreLimits {
+    StoreLimitsBuilder::new()
+        .memory_size(memory)
+        .table_elements(max_table_elements)
+        .instances(8)
+        .memories(1)
+        .tables(2)
+        .trap_on_grow_failure(true)
+        .build()
 }
 
 /// LRU of rendered frames, bounded by entry count and by retained pixel bytes.

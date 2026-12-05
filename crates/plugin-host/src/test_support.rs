@@ -8,13 +8,52 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+/// Build `plugins/<name>` for wasm32-wasip2 into `target/plugin-tests` and package it.
+fn build_package(name: &str) -> PluginPackage {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = root.join("target/plugin-tests");
+    let mut command = if cfg!(target_os = "linux") {
+        let mut command = Command::new("nice");
+        command.args(["-n", "19", "ionice", "-c3", "cargo"]);
+        command
+    } else {
+        Command::new("cargo")
+    };
+    let status = command
+        .args([
+            "build",
+            "--target",
+            "wasm32-wasip2",
+            "--release",
+            "--locked",
+            "--manifest-path",
+        ])
+        .arg(root.join("plugins").join(name).join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_BUILD_JOBS", "3")
+        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        .status()
+        .expect("build first-party test components");
+    assert!(
+        status.success(),
+        "building {name}; install the wasm32-wasip2 target"
+    );
+    let manifest = PluginManifestToml::parse(
+        &std::fs::read_to_string(root.join("plugins").join(name).join("plugin.toml")).unwrap(),
+    )
+    .unwrap();
+    let wasm = std::fs::read(target.join("wasm32-wasip2/release").join(format!(
+        "{}.wasm",
+        name.rsplit('/').next().unwrap().replace('-', "_")
+    )))
+    .unwrap();
+    PluginPackage::new(manifest, wasm).unwrap()
+}
+
 fn packages() -> &'static (tempfile::TempDir, Vec<PluginPackage>) {
     static PACKAGES: OnceLock<(tempfile::TempDir, Vec<PluginPackage>)> = OnceLock::new();
     PACKAGES.get_or_init(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let target = root.join("target/plugin-tests");
-        let mut packages = Vec::new();
-        for name in [
+        let packages = [
             "text",
             "shapes",
             "latex",
@@ -25,47 +64,24 @@ fn packages() -> &'static (tempfile::TempDir, Vec<PluginPackage>) {
             "import-manim",
             "examples/hello",
             "examples/orbit-sphere",
-        ] {
-            let mut command = if cfg!(target_os = "linux") {
-                let mut command = Command::new("nice");
-                command.args(["-n", "19", "ionice", "-c3", "cargo"]);
-                command
-            } else {
-                Command::new("cargo")
-            };
-            let status = command
-                .args([
-                    "build",
-                    "--target",
-                    "wasm32-wasip2",
-                    "--release",
-                    "--locked",
-                    "--manifest-path",
-                ])
-                .arg(root.join("plugins").join(name).join("Cargo.toml"))
-                .env("CARGO_TARGET_DIR", &target)
-                .env("CARGO_BUILD_JOBS", "3")
-                .env("CARGO_PROFILE_DEV_DEBUG", "0")
-                .status()
-                .expect("build first-party test components");
-            assert!(
-                status.success(),
-                "building {name}; install the wasm32-wasip2 target"
-            );
-            let manifest = PluginManifestToml::parse(
-                &std::fs::read_to_string(root.join("plugins").join(name).join("plugin.toml"))
-                    .unwrap(),
-            )
-            .unwrap();
-            let wasm = std::fs::read(target.join("wasm32-wasip2/release").join(format!(
-                "{}.wasm",
-                name.rsplit('/').next().unwrap().replace('-', "_")
-            )))
-            .unwrap();
-            packages.push(PluginPackage::new(manifest, wasm).unwrap());
-        }
+        ]
+        .into_iter()
+        .map(build_package)
+        .collect();
         (tempfile::tempdir().unwrap(), packages)
     })
+}
+
+/// Build (once per test process) an example plugin that [`host`] does not load, such as
+/// `examples/gltf-viewer` or `examples/import-gltf`.
+pub fn example_package(name: &str) -> PluginPackage {
+    static BUILT: OnceLock<Mutex<std::collections::BTreeMap<String, PluginPackage>>> =
+        OnceLock::new();
+    let mut built = BUILT.get_or_init(Default::default).lock().unwrap();
+    built
+        .entry(name.to_owned())
+        .or_insert_with(|| build_package(name))
+        .clone()
 }
 
 /// The built first-party packages, for tests that need custom host limits.

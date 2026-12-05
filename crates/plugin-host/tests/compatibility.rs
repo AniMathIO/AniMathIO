@@ -196,7 +196,7 @@ fn frozen_1_2_colored_source_world_still_loads_and_renders_inline_colour() {
 }
 
 #[test]
-fn frozen_1_3_text_layout_world_still_loads_and_renders_on_the_1_4_host() {
+fn frozen_1_3_text_layout_world_still_loads_and_renders_on_the_current_host() {
     let (_cache, mut host, id) = host(include_bytes!("fixtures/glyphs-1.0.0.amplugin"));
     assert_eq!(id, "com.example.glyphs");
     let plugin = host.get_plugin(&id).unwrap();
@@ -224,4 +224,21 @@ fn frozen_1_3_text_layout_world_still_loads_and_renders_on_the_1_4_host() {
     assert!(colours.len() >= 3, "{colours:?}");
     assert!(colours.contains(&animathio_core::Color::rgba(240, 80, 60, 255)));
     assert!(colours.contains(&animathio_core::Color::rgba(60, 140, 240, 255)));
+}
+
+#[test]
+fn frozen_1_4_raster_source_world_still_loads_and_renders_on_the_1_5_host() {
+    let (_cache, mut host, id) = host(include_bytes!("fixtures/orbit-sphere-1.0.0.amplugin"));
+    assert_eq!(id, "com.example.orbit-sphere");
+    let plugin = host.get_plugin(&id).unwrap();
+    assert_eq!(plugin.manifest.api_version, "1.4.0");
+    assert!(plugin.manifest.capabilities.is_empty());
+    assert!(host.is_raster_source(&id));
+    // The 1.4 component exports `raster-source@1.4.0`; the 1.5 host still finds it.
+    let frame = host
+        .render_raster_clip(&id, &BTreeMap::new(), &serde_json::json!({}), 0, (64, 48))
+        .unwrap();
+    assert_eq!(frame.size(), (64, 48));
+    assert_eq!(&frame.pixels()[..4], &[0, 0, 0, 0]);
+    assert_eq!(frame.pixels()[(24 * 64 + 32) * 4 + 3], 255);
 }

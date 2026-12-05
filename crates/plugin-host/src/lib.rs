@@ -108,6 +108,7 @@ mod raster_world {
     });
 }
 
+mod asset_read;
 mod audio;
 mod community;
 mod compat;
@@ -295,6 +296,15 @@ pub struct SandboxLimits {
     pub raster_fuel_per_pixel: u64,
     /// Epoch deadline ticks for raster-source calls (default: 1,000, a ~10 s backstop).
     pub raster_epoch_deadline_ticks: u64,
+    /// Largest asset one `read-asset` call may return, in bytes (default: 64 MiB, API 1.5).
+    pub max_asset_read_bytes: u64,
+    /// Total bytes all `read-asset` calls of one raster call may return (default: 128 MiB).
+    pub max_asset_read_total_bytes: u64,
+    /// Most `read-asset` calls one raster call may make (default: 16).
+    pub max_asset_reads: usize,
+    /// Extra fuel per byte returned by `read-asset`, added to the running call
+    /// (default: 1,024), so parsing a model gets a budget that scales with its size.
+    pub asset_read_fuel_per_byte: u64,
 }
 
 impl Default for SandboxLimits {
@@ -327,6 +337,10 @@ impl Default for SandboxLimits {
             raster_memory_bytes: 1024 * 1024 * 1024,
             raster_fuel_per_pixel: 4096,
             raster_epoch_deadline_ticks: 1000,
+            max_asset_read_bytes: 64 * 1024 * 1024,
+            max_asset_read_total_bytes: 128 * 1024 * 1024,
+            max_asset_reads: 16,
+            asset_read_fuel_per_byte: 1024,
         }
     }
 }
@@ -401,6 +415,8 @@ pub struct HostState {
     policy: SandboxLimits,
     /// Directory and read budget granted to the running importer, if any.
     import_files: Option<importers::SiblingGrant>,
+    /// Assets and read budget granted to the running raster call (API 1.5), if any.
+    asset_grant: Option<asset_read::AssetGrant>,
 }
 
 impl WasiView for HostState {
@@ -818,6 +834,7 @@ fn build_store(
         logs: Vec::new(),
         policy,
         import_files: None,
+        asset_grant: None,
     };
     let mut store = Store::new(engine, state);
     let _ = store.set_fuel(budget.0);
@@ -851,6 +868,8 @@ pub struct PluginHost {
     importers: BTreeMap<String, importers::ImporterPlugin>,
     /// Raster-source plugins (API 1.4) by plugin id.
     rasters: BTreeMap<String, raster::RasterPlugin>,
+    /// Project assets that raster plugins with the `asset-read` capability may read.
+    assets: animathio_core::AssetMap,
     /// Keeps the epoch ticker alive for this host and any prepared ink queries.
     epoch_ticker: Arc<EpochTicker>,
     /// One message per plugin package that was found but could not be loaded.
@@ -919,6 +938,7 @@ impl PluginHost {
             HostState,
             HasSelf<HostState>,
         >(&mut linker, |s| s)?;
+        asset_read::add_to_linker(&mut linker)?;
         compat::add_to_linker(&mut linker)?;
 
         let font_data = default_font_bytes();
@@ -952,6 +972,7 @@ impl PluginHost {
             presets: BTreeMap::new(),
             importers: BTreeMap::new(),
             rasters: BTreeMap::new(),
+            assets: animathio_core::AssetMap::new(),
             disk_cache,
             plugins: BTreeMap::new(),
             limits,
@@ -969,6 +990,14 @@ impl PluginHost {
             community_ids: BTreeSet::new(),
             generation: 0,
         })
+    }
+
+    /// Set the project assets that raster-source plugins with the `asset-read` capability
+    /// (API 1.5) may read through `read-asset`. Cloning an [`animathio_core::AssetMap`]
+    /// clones handles, never bytes. Call it whenever the project's assets change; frames
+    /// cached while an asset was missing are not reused once it is present.
+    pub fn set_assets(&mut self, assets: animathio_core::AssetMap) {
+        self.assets = assets;
     }
 
     /// Set font data used for host-side text shaping.
@@ -1228,6 +1257,18 @@ impl PluginHost {
             .disk_cache
             .get_or_compile(&self.engine, &package.wasm_bytes)?;
 
+        // `asset-read` is opt-in: refuse a component that imports it without declaring the
+        // capability (which only 1.5 raster sources may declare).
+        if asset_read::imports_asset_read(&component, &self.engine)
+            && !package
+                .manifest
+                .requests(animathio_plugin_api::ASSET_READ_CAPABILITY)
+        {
+            return Err(HostError::CompilationFailed(format!(
+                "plugin {id} imports asset-read without declaring the asset-read capability"
+            )));
+        }
+
         // Describe plugin to extract WIT manifest and parameter schema
         let mut store = self.create_store(CapabilityGrants::default())?;
         let mut wit_manifest = if package.manifest.kinds.contains(&PluginKind::AudioEffect) {
@@ -1411,19 +1452,23 @@ impl PluginHost {
             .rasters
             .get(plugin_id)
             .ok_or_else(|| HostError::NotFound(format!("{plugin_id} (raster source)")))?;
-        let cache_key = compute_cache_key(
+        let wit_params = build_wit_params(&plugin.wit_manifest, params, opaque_params);
+        let grant = raster.asset_grant(&wit_params, &self.assets, &self.limits);
+        let mut cache_key = compute_cache_key(
             &plugin.wasm_hash,
             time_ticks,
             canvas_size,
             params,
             opaque_params,
         );
+        if let Some(grant) = &grant {
+            cache_key = grant.cache_key(cache_key);
+        }
         if let Some(cached) = self.raster_cache.get(&cache_key) {
             self.cache_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(cached);
         }
         self.cache_misses.fetch_add(1, Ordering::Relaxed);
-        let wit_params = build_wit_params(&plugin.wit_manifest, params, opaque_params);
         let frame = raster.render(
             &self.engine,
             &self.typeset,
@@ -1431,6 +1476,7 @@ impl PluginHost {
             &wit_params,
             time_ticks,
             canvas_size,
+            grant,
         )?;
         self.raster_cache.put(cache_key, frame.clone());
         Ok(frame)
@@ -1536,14 +1582,16 @@ impl PluginHost {
         let typeset = Arc::clone(&self.typeset);
         let font_data = self.font_data.clone();
         let limits = self.limits;
+        let assets = self.assets.clone();
         let ticker = Arc::clone(&self.epoch_ticker);
         Ok(move || {
             // Keep the ticker running even if the editor closes during the call.
             let _ticker = ticker;
             let params = build_wit_params(&manifest, &params, &opaque_params);
             Ok(if let Some(raster) = raster {
+                let grant = raster.asset_grant(&params, &assets, &limits);
                 ClipKind::Raster(
-                    raster.render(&engine, &typeset, limits, &params, time_ticks, size)?,
+                    raster.render(&engine, &typeset, limits, &params, time_ticks, size, grant)?,
                 )
             } else {
                 let pre = compat::Pre::new(linker.instantiate_pre(&component)?, legacy);
@@ -2935,6 +2983,13 @@ impl SandboxLimits {
                 "raster-epoch-deadline-ticks",
                 self.raster_epoch_deadline_ticks,
             ),
+            ("max-asset-read-bytes", self.max_asset_read_bytes),
+            (
+                "max-asset-read-total-bytes",
+                self.max_asset_read_total_bytes,
+            ),
+            ("max-asset-reads", self.max_asset_reads as u64),
+            ("asset-read-fuel-per-byte", self.asset_read_fuel_per_byte),
         ]
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))

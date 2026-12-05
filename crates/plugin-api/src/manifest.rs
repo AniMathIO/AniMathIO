@@ -55,7 +55,7 @@ pub enum PluginKind {
 /// Plugin manifest stored as `plugin.toml` inside `.amplugin` packages.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifestToml {
-    /// Minimum ABI version required by the component. Stable 1.0.0 through 1.4.0 and the
+    /// Minimum ABI version required by the component. Stable 1.0.0 through 1.5.0 and the
     /// explicitly supported legacy releases 0.2.0, 0.2.1 and 0.2.2 are accepted.
     pub api_version: String,
     /// Reverse-domain plugin identifier, e.g. "org.animathio.shapes".
@@ -69,10 +69,15 @@ pub struct PluginManifestToml {
     pub description: String,
     /// Plugin kinds implemented by this component.
     pub kinds: Vec<PluginKind>,
-    /// Capabilities requested from the host (e.g. "network", "filesystem"). Default is empty.
+    /// Capabilities requested from the host. Default is empty. Only
+    /// [`ASSET_READ_CAPABILITY`] grants anything today; other strings are advisory.
     #[serde(default)]
     pub capabilities: Vec<String>,
 }
+
+/// Capability that lets a raster-source plugin (API 1.5.0) import `asset-read` and read the
+/// project assets its `asset-ref` parameters name.
+pub const ASSET_READ_CAPABILITY: &str = "asset-read";
 
 impl PluginManifestToml {
     /// Parse and validate a `plugin.toml` string.
@@ -100,7 +105,7 @@ impl PluginManifestToml {
             || !api.build.is_empty()
             || !matches!(
                 (api.major, api.minor, api.patch),
-                (0, 2, 0..=2) | (1, 0..=4, 0)
+                (0, 2, 0..=2) | (1, 0..=5, 0)
             )
         {
             return Err(ManifestError::UnsupportedApiVersion(
@@ -188,7 +193,25 @@ impl PluginManifestToml {
                 )));
             }
         }
+        if self.requests(ASSET_READ_CAPABILITY) {
+            if self.kinds != [PluginKind::RasterSource] {
+                return Err(ManifestError::InvalidKinds(
+                    "the asset-read capability is only granted to raster-source plugins".into(),
+                ));
+            }
+            if (api.major, api.minor) < (1, 5) {
+                return Err(ManifestError::UnsupportedApiVersion(
+                    "the asset-read capability requires api_version 1.5.0".into(),
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// Whether the manifest requests `capability` (for example [`ASSET_READ_CAPABILITY`]).
+    #[must_use]
+    pub fn requests(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|c| c == capability)
     }
 }
 

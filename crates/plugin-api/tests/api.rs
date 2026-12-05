@@ -229,7 +229,7 @@ fn rejects_the_incompatible_previous_component_abi() {
 fn abi_negotiation_is_strict_and_rejects_future_requirements() {
     let mut manifest = PluginManifestToml::parse(MINIMAL_MANIFEST).unwrap();
     for api in [
-        "0.2.0", "0.2.1", "0.2.2", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0",
+        "0.2.0", "0.2.1", "0.2.2", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0",
     ] {
         manifest.api_version = api.into();
         assert!(manifest.validate().is_ok(), "{api}");
@@ -246,7 +246,8 @@ fn abi_negotiation_is_strict_and_rejects_future_requirements() {
         "1.2.1",
         "1.3.1",
         "1.4.1",
-        "1.5.0",
+        "1.5.1",
+        "1.6.0",
         "2.0.0",
         "1.0.0-rc.1",
         "1.0.0+local",
@@ -328,4 +329,33 @@ fn documented_example_is_verbatim_and_targets_the_frozen_abi() {
         include_str!("../wit/plugin.wit")
             .starts_with(&format!("package animathio:plugin@{API_VERSION};"))
     );
+}
+
+#[test]
+fn asset_read_capability_needs_a_1_5_raster_source() {
+    let mut manifest = PluginManifestToml::parse(MINIMAL_MANIFEST).unwrap();
+    manifest.capabilities = vec![animathio_plugin_api::ASSET_READ_CAPABILITY.into()];
+    manifest.kinds = vec![PluginKind::RasterSource];
+    manifest.api_version = "1.5.0".into();
+    assert!(manifest.validate().is_ok());
+    assert!(manifest.requests("asset-read"));
+    // A 1.4 raster source cannot ask for it: the interface is new in 1.5.
+    manifest.api_version = "1.4.0".into();
+    assert!(manifest.validate().is_err());
+    // Other kinds never get it, at any version.
+    manifest.api_version = "1.5.0".into();
+    for kind in [
+        PluginKind::ClipSource,
+        PluginKind::Effect,
+        PluginKind::Importer,
+        PluginKind::AnimationPreset,
+    ] {
+        manifest.kinds = vec![kind];
+        assert!(manifest.validate().is_err(), "{kind:?}");
+    }
+    // Unknown capability strings stay advisory.
+    manifest.kinds = vec![PluginKind::ClipSource];
+    manifest.capabilities = vec!["network".into()];
+    assert!(manifest.validate().is_ok());
+    assert!(!manifest.requests("asset-read"));
 }

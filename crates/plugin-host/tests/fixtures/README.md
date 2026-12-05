@@ -28,6 +28,13 @@ prove backwards compatibility.
   `c85eb40d9`). Rebuilding `glyphs/` today would produce a 1.4 binary, so never replace the
   `.amplugin` with a rebuild. The real text plugin was not used because it is 2.4 MB.
 
+- `orbit-sphere-1.0.0.amplugin`: the frozen 1.4 contract (`raster-source-plugin` world, ABI
+  `animathio:plugin@1.4.0`). `plugins/examples/orbit-sphere` 1.0.0 built with `cargo build
+  --manifest-path plugins/examples/orbit-sphere/Cargo.toml --target wasm32-wasip2 --release
+  --locked` at `origin/main` `40322e589`, the last commit before ABI 1.5, and zipped with its
+  `plugin.toml` (Rust 1.100.0). `compatibility.rs` loads it on the 1.5 host and `raster.rs`
+  checks that it draws the same bytes as today's build of the same source.
+
 The 1.1 and 1.2 fixtures were produced like this, from a detached `git worktree` of the
 named revision so the plugin and its WIT are exactly that revision's:
 
@@ -39,7 +46,7 @@ cd /tmp/abi12 && cargo build --manifest-path plugins/latex/Cargo.toml \
 ```
 
 (`9524f4d17` and `plugins/animations` for the 1.1 fixture). Rust toolchain: stable 1.99.0 (1.100.0 for `glyphs-1.0.0`).
-`compatibility.rs` loads all three on the current 1.4 host, checks that the 1.1 presets are exported,
+`compatibility.rs` loads all three on the current host, checks that the 1.1 presets are exported,
 that the 1.2 binary renders its inline `\textcolor` paths with distinct colours, and that the
 1.3 binary still gets glyph clusters from `layout-text`.
 
