@@ -1,8 +1,57 @@
 //! Export submission and validation.
 
 use super::fixtures::sample;
-use super::helpers::last_error;
+use super::helpers::{dialog_ready, edit_dialog_field, last_error};
 use super::{BTreeMap, Editor, Project, TestAppContext, Time, Ui};
+use gpui_component::WindowExt;
+
+#[gpui::test]
+fn export_shortcut_then_enter_starts_export_with_current_settings(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|editor, _, _| editor.preferences.export_folder = dir.path().to_owned());
+
+    ui.press("secondary-m");
+    dialog_ready(&mut ui);
+    assert!(ui.cx.debug_bounds("export-now").is_some());
+    ui.press("enter");
+    assert!(!ui.cx.update(WindowExt::has_active_dialog));
+    ui.read(|editor| {
+        let [job] = editor.export_queue.jobs() else {
+            panic!("expected one export");
+        };
+        assert_eq!(job.output, dir.path().join("video.mp4"));
+        assert!(job.summary.starts_with("Project settings, "));
+        assert_ne!(job.state, crate::export_queue::JobState::Queued);
+    });
+}
+
+#[gpui::test]
+fn enter_on_overwrite_cancel_keeps_the_existing_export(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("existing.mp4");
+    let original = b"existing export";
+    std::fs::write(&output, original).unwrap();
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(Editor::open_export_dialog);
+    dialog_ready(&mut ui);
+    edit_dialog_field(&mut ui, "export-output", output.to_str().unwrap());
+    ui.press("enter");
+    dialog_ready(&mut ui);
+    assert!(ui.cx.debug_bounds("overwrite-path").is_some());
+    assert!(ui.read(|editor| editor.pending_export.is_some()));
+
+    ui.press("enter");
+    dialog_ready(&mut ui);
+    assert!(!ui.cx.update(WindowExt::has_active_dialog));
+    ui.read(|editor| {
+        assert!(editor.pending_export.is_none());
+        assert!(editor.export_queue.is_empty());
+    });
+    assert_eq!(std::fs::read(output).unwrap(), original);
+}
 
 #[gpui::test]
 fn export_dialog_refuses_the_open_project_file(cx: &mut TestAppContext) {

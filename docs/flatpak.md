@@ -25,6 +25,12 @@ when the SDK Rust version changes. `ANIMATHIO_SKIP_RUSTUP=1` tells
 `scripts/build-plugins.sh` to use this offline target. The build sandbox has no
 network access; Flatpak downloads the declared sources before building.
 
+GPUI Kit 0.12 pins the GPUI 0.3.15 crates, which use `std::mem::DropGuard`
+and `str::trim_prefix` (stable in Rust 1.100). Until the SDK ships Rust 1.100
+or later, the manifest applies a compatibility patch after extracting the
+checksum-pinned archives. The patch preserves the order of GPUI's entity
+lease cleanup and removes the same optional prefixes as upstream.
+
 The installed app keeps `--share=network` for community plugin Browse/downloads and the
 optional AI assist in the Math dialog (explicit user actions only). The assist API key is kept
 in the system keyring: inside the sandbox GPUI's credential store (`oo7`) uses the Secret

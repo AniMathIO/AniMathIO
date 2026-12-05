@@ -70,6 +70,20 @@ pub(super) fn open_dialog(
     });
 }
 
+/// Give a footer button initial focus without changing the dialog's tab order.
+pub(super) fn open_dialog_focusing_button(
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+    builder: impl Fn(Dialog, &mut Window, &mut App, &FocusHandle) -> Dialog + 'static,
+) {
+    let focus = cx.focus_handle();
+    let button_focus = focus.clone();
+    open_dialog(window, cx, move |dialog, window, cx| {
+        builder(dialog, window, cx, &button_focus)
+    });
+    focus.focus(window, cx);
+}
+
 /// The one-line form-wide error (alert icon, `DANGER` text).
 fn validation_error(message: impl Into<SharedString>) -> Stateful<Div> {
     div()
@@ -309,6 +323,40 @@ pub(super) fn on_enter(
     dialog.on_ok(move |_, window, cx| handler(window, cx))
 }
 
+/// GPUI Kit routes Enter to the dialog before the focused button. Only confirm
+/// a destructive action when its button is focused, and cancel otherwise.
+fn destructive_confirmation(
+    dialog: Dialog,
+    app: &App,
+    cancel: Button,
+    confirm: Button,
+    confirm_focus: &FocusHandle,
+    submit: impl Fn(&mut Window, &mut App) -> bool + 'static,
+) -> Dialog {
+    let click_focus = confirm_focus.clone();
+    let confirm = confirm
+        .track_focus(confirm_focus)
+        .on_click(move |_, window, cx| {
+            click_focus.focus(window, cx);
+            window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+        });
+    let confirm_focus = confirm_focus.clone();
+    on_enter(
+        dialog.footer(footer_row(
+            app,
+            div().flex().gap_2().child(cancel).child(confirm),
+        )),
+        move |window, cx| {
+            if confirm_focus.is_focused(window) {
+                submit(window, cx)
+            } else {
+                window.dispatch_action(Box::new(Cancel), cx);
+                false
+            }
+        },
+    )
+}
+
 /// An action that replaces (or closes) the current project.
 #[derive(Clone, Debug)]
 pub(super) enum ReplaceProject {
@@ -348,7 +396,8 @@ impl Editor {
             (false, true) => "A recording is in progress and will be lost.",
             (false, false) => unreachable!("guarded above"),
         };
-        open_dialog(window, cx, move |dialog, _, cx| {
+        let confirm_focus = cx.focus_handle();
+        open_dialog_focusing_button(window, cx, move |dialog, _, cx, cancel_focus| {
             let editor = editor.clone();
             let action = action.clone();
             let dialog = dialog_frame(
@@ -357,26 +406,20 @@ impl Editor {
                 IconName::TriangleAlert,
                 title,
                 Some(detail),
-            )
-            .footer(footer_row(
+            );
+            destructive_confirmation(
+                dialog,
                 cx,
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(cancel_button("dialog-cancel", cx))
-                    .child(
-                        style::destructive_button("dialog-apply", label, true, cx)
-                            .debug_selector(|| "dialog-apply".into())
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
-                            }),
-                    ),
-            ));
-            on_enter(dialog, move |window, cx| {
-                window.close_dialog(cx);
-                editor.update(cx, |this, cx| this.run_replace(action.clone(), window, cx));
-                false
-            })
+                cancel_button("dialog-cancel", cx).track_focus(cancel_focus),
+                style::destructive_button("dialog-apply", label, true, cx)
+                    .debug_selector(|| "dialog-apply".into()),
+                &confirm_focus,
+                move |window, cx| {
+                    window.close_dialog(cx);
+                    editor.update(cx, |this, cx| this.run_replace(action.clone(), window, cx));
+                    false
+                },
+            )
         });
     }
 
@@ -516,7 +559,7 @@ impl Editor {
         .detach();
         let markers = self.project.markers().len();
         let editor = cx.entity();
-        open_dialog(window, cx, move |dialog, _, cx| {
+        open_dialog_focusing_button(window, cx, move |dialog, _, cx, export_focus| {
             let path_input = output.clone();
             let submit = {
                 let (editor, preset, format, range, from, to, output) = (
@@ -713,6 +756,7 @@ impl Editor {
                         style::primary_button("export-now", cx)
                             .debug_selector(|| "export-now".into())
                             .label("Export")
+                            .track_focus(export_focus)
                             .on_click(move |_, window, cx| now_submit(true, window, cx)),
                     ),
             ));
@@ -911,7 +955,8 @@ impl Editor {
         };
         let path = spec.params.output.display().to_string();
         let editor = cx.entity();
-        open_dialog(window, cx, move |dialog, _, cx| {
+        let confirm_focus = cx.focus_handle();
+        open_dialog_focusing_button(window, cx, move |dialog, _, cx, cancel_focus| {
             let cancel = editor.clone();
             let dialog = dialog_frame(
                 dialog,
@@ -933,30 +978,24 @@ impl Editor {
                     this.pending_export = None;
                     cx.notify();
                 });
-            })
-            .footer(footer_row(
-                cx,
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(cancel_button("overwrite-cancel", cx))
-                    .child(
-                        style::destructive_button("overwrite-replace", "Replace", true, cx)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
-                            }),
-                    ),
-            ));
+            });
             let replace = editor.clone();
-            on_enter(dialog, move |_, cx| {
-                replace.update(cx, |this, cx| {
-                    if let Some((mut spec, front)) = this.pending_export.take() {
-                        spec.params.overwrite = true;
-                        this.enqueue_export(spec, front, cx);
-                    }
-                });
-                true
-            })
+            destructive_confirmation(
+                dialog,
+                cx,
+                cancel_button("overwrite-cancel", cx).track_focus(cancel_focus),
+                style::destructive_button("overwrite-replace", "Replace", true, cx),
+                &confirm_focus,
+                move |_, cx| {
+                    replace.update(cx, |this, cx| {
+                        if let Some((mut spec, front)) = this.pending_export.take() {
+                            spec.params.overwrite = true;
+                            this.enqueue_export(spec, front, cx);
+                        }
+                    });
+                    true
+                },
+            )
         });
     }
 
@@ -1061,6 +1100,7 @@ impl Editor {
         )
         .detach();
         let editor = cx.entity();
+        let initial_focus = width.focus_handle(cx);
         open_dialog(window, cx, move |dialog, _, cx| {
             let (width_field, height_field, fps_field) =
                 (width.clone(), height.clone(), fps.clone());
@@ -1193,6 +1233,7 @@ impl Editor {
             );
             form_dialog(dialog, "Apply", cx, submit)
         });
+        initial_focus.focus(window, cx);
     }
 
     pub(super) fn open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
