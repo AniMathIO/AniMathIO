@@ -356,6 +356,10 @@ equivalent in a project-scoped `.mcp.json` is:
 }
 ```
 
+To render Blender or manim scripts and import the frames from the same conversation,
+register the companion [render bridge](bridge.md) (`animathio-bridge`) as a second
+server; it runs the renderers outside the editor and imports through the control socket.
+
 ### Registering with Claude Desktop and other clients
 
 Any MCP client that can launch a stdio server works. In Claude Desktop's

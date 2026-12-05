@@ -23,6 +23,7 @@ API they describe must exist. Update them alongside behaviour changes:
 - `docs/plugins.md` — plugin authoring guide (WIT world, host imports, schema, sandbox, example)
 - `docs/cli.md` — every `animathio-cli` subcommand (regenerate from `--help`)
 - `docs/mcp.md` — control protocol (JSON-RPC, socket, token) and the MCP tool surface
+- `docs/bridge.md` — `animathio-bridge`, the companion MCP server that renders Blender/manim outside the app and imports the frames
 - `docs/migrating-from-v1.md` — what maps from 1.x and known gaps
 - `docs/benchmarks.md` — v1 vs v2 benchmark methodology, results and caveats (`scripts/bench-v1-v2.sh`)
 - `docs/dependency-advisories.md` — dependency advisory baseline and exception reachability evidence

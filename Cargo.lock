@@ -284,6 +284,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "animathio-bridge"
+version = "2.4.1"
+dependencies = [
+ "animathio-control",
+ "animathio-core",
+ "base64 0.23.1",
+ "blake3",
+ "clap",
+ "directories",
+ "image",
+ "rmcp",
+ "rustix 1.1.6",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "animathio-cli"
 version = "2.4.1"
 dependencies = [

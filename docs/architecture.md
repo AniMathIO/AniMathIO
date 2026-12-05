@@ -24,6 +24,7 @@ the render/audio/export data flow. The authority for these rules is
 | `import-v1` | One-way importer for v1 `.animathio` projects (deflated JSON + base64 media). Still native (see "Importers" below). |
 | `import-manim` | One-way importer for Manim Community scene scripts (`.py`), parsed with a small pure-Rust Python parser (`pyparse`) whose node vocabulary follows tree-sitter-python. The app runs it only inside the `org.animathio.import-manim` importer plugin. |
 | `apps/animathio-cli` | Headless validation, PNG rendering, MP4 export, importers and the MCP sidecar. |
+| `apps/animathio-bridge` | Companion MCP server (not packaged) that runs Blender and manim outside the editor and imports their frames over the control protocol; see [render bridge](bridge.md). |
 | `apps/animathio` | The GPUI desktop editor: a thin view over the command-only core, plus an export worker and dialog. |
 | `plugins/*` | Standalone first-party WebAssembly plugins: `shapes`, `text`, `latex`, `graph`, `effects-basic`, `audio-basic`, `animations` (animation presets), `import-manim` (Manim importer), `trap` (sandbox fixture), and the authoring examples `examples/hello` and `examples/orbit-sphere` (an ABI 1.4 raster-source plugin: a lit 3D sphere with an orbit camera). |
 
