@@ -77,6 +77,56 @@ fn preferences_enter_saves_and_invalid_input_keeps_the_dialog_open(cx: &mut Test
 }
 
 #[gpui::test]
+fn browsed_export_folder_keeps_tabs_until_the_field_is_edited(cx: &mut TestAppContext) {
+    let _preferences = super::preferences_lock();
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    let original = ui.read(|editor| editor.preferences.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let picked = dir.path().join("takes\t2026");
+    let typed = dir.path().join("takes2026");
+    ui.update(|editor, window, cx| {
+        let picked = picked.clone();
+        editor.open_preferences_with_picker(window, cx, move |_| Some(picked.clone()));
+    });
+    dialog_ready(&mut ui);
+    let browse = ui
+        .cx
+        .debug_bounds("preferences-export-folder-browse")
+        .unwrap();
+    ui.click(browse.center(), gpui::Modifiers::default());
+    ui.press("enter");
+    dialog_ready(&mut ui);
+    assert!(!ui.cx.update(WindowExt::has_active_dialog));
+    assert_eq!(
+        crate::preferences::Preferences::load().export_folder,
+        picked
+    );
+
+    // Saving Preferences again preserves the saved path as well as a fresh pick.
+    for (edit_path, expected) in [(false, &picked), (true, &typed)] {
+        ui.update(Editor::open_preferences);
+        dialog_ready(&mut ui);
+        if edit_path {
+            edit_dialog_field(
+                &mut ui,
+                "preferences-export-folder",
+                typed.to_str().unwrap(),
+            );
+        }
+        ui.press("enter");
+        dialog_ready(&mut ui);
+        assert!(!ui.cx.update(WindowExt::has_active_dialog));
+        ui.read(|editor| assert_eq!(&editor.preferences.export_folder, expected));
+        assert_eq!(
+            &crate::preferences::Preferences::load().export_folder,
+            expected
+        );
+    }
+    original.save().unwrap();
+}
+
+#[gpui::test]
 fn project_settings_dialog_enter_validates_applies_and_escape_cancels(cx: &mut TestAppContext) {
     let (project, assets) = sample();
     let before = project.clone();

@@ -10,9 +10,10 @@ use crate::style::{self, Role, TextRole as _};
 use animathio_control::ExportPreset;
 use gpui_component::dialog::{Cancel, Confirm, Dialog};
 use gpui_component::form::Field as FormField;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEditsEvent, InputEvent, InputState};
 use gpui_component::select::{Select, SelectState};
 use gpui_component::{IndexPath, WindowExt};
+use std::{cell::RefCell, rc::Rc};
 
 /// The label column of a [`style::form_row`] (captions align with the controls beside it).
 const LABEL_COLUMN: Rems = Rems(8.5);
@@ -166,6 +167,58 @@ pub(super) fn input(
 ) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).default_value(value))
 }
+
+/// Keep the original path alongside the single-line input, which can strip tabs.
+#[derive(Clone)]
+struct PathInput {
+    state: Entity<InputState>,
+    original: Rc<RefCell<Option<PathBuf>>>,
+}
+
+impl PathInput {
+    fn new(
+        path: PathBuf,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) -> Self {
+        let state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(path.to_string_lossy().into_owned())
+        });
+        let original = Rc::new(RefCell::new(Some(path)));
+        cx.subscribe(&state, {
+            let original = original.clone();
+            move |_, _, event: &InputEditsEvent, _| {
+                // A no-op Delete at the end of the field can also emit an event.
+                if event.edits().iter().any(|(edit, _)| {
+                    edit.old_end_byte != edit.start_byte || edit.new_end_byte != edit.start_byte
+                }) {
+                    *original.borrow_mut() = None;
+                }
+            }
+        })
+        .detach();
+        Self { state, original }
+    }
+
+    fn path(&self, cx: &App, trim: bool) -> PathBuf {
+        self.original.borrow().clone().unwrap_or_else(|| {
+            let text = self.state.read(cx).value();
+            PathBuf::from(if trim { text.trim() } else { text.as_ref() })
+        })
+    }
+
+    fn set_path(&self, path: PathBuf, window: &mut Window, cx: &mut App) {
+        // set_value updates the display without emitting user edits.
+        self.state.update(cx, |state, cx| {
+            state.set_value(path.to_string_lossy().into_owned(), window, cx);
+        });
+        *self.original.borrow_mut() = Some(path);
+    }
+}
+
 fn choices(items: Vec<String>, selected: usize, window: &mut Window, cx: &mut App) -> Choices {
     cx.new(|cx| SelectState::new(items, Some(IndexPath::default().row(selected)), window, cx))
 }
@@ -494,6 +547,15 @@ pub(super) enum Submitted {
 
 impl Editor {
     pub(super) fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_export_dialog_with_picker(window, cx, rfd::FileDialog::save_file);
+    }
+
+    pub(super) fn open_export_dialog_with_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        pick_file: impl Fn(rfd::FileDialog) -> Option<PathBuf> + Clone + 'static,
+    ) {
         let duration = animathio_export::duration(&self.project).0;
         if duration <= 0 {
             self.error = Some("Nothing to export yet. Add a clip to the timeline first.".into());
@@ -534,11 +596,7 @@ impl Editor {
             window,
             cx,
         );
-        let output = input(
-            self.next_export_path().to_string_lossy().into_owned(),
-            window,
-            cx,
-        );
+        let output = PathInput::new(self.next_export_path(), "", window, cx);
         // The dialog re-renders when a choice changes: Custom start/end appear only for the
         // Custom range, and the summary follows the preset and format.
         for select in [&preset, &range] {
@@ -552,7 +610,7 @@ impl Editor {
             .detach();
         }
         cx.subscribe_in(
-            &output,
+            &output.state,
             window,
             |_, _, _: &gpui_component::input::InputEvent, window, _| window.refresh(),
         )
@@ -560,7 +618,6 @@ impl Editor {
         let markers = self.project.markers().len();
         let editor = cx.entity();
         open_dialog_focusing_button(window, cx, move |dialog, _, cx, export_focus| {
-            let path_input = output.clone();
             let submit = {
                 let (editor, preset, format, range, from, to, output) = (
                     editor.clone(),
@@ -580,7 +637,7 @@ impl Editor {
                     let choice = selected(&range, cx);
                     let from = timecode::parse_timecode(&from.read(cx).value(), rate);
                     let to = timecode::parse_timecode(&to.read(cx).value(), rate);
-                    let output = PathBuf::from(output.read(cx).value().trim());
+                    let output = output.path(cx, true);
                     let outcome = editor.update(cx, |this, cx| {
                         this.submit_export(preset, container, &choice, from, to, output, front, cx)
                     });
@@ -620,25 +677,42 @@ impl Editor {
                 move |index: usize, window: &mut Window, cx: &mut App| {
                     let chosen = animathio_export::Format::ALL[index];
                     format.set(chosen);
-                    output.update(cx, |state, cx| {
-                        let current = PathBuf::from(state.value().trim());
-                        if animathio_export::Format::for_path(&current)
-                            .is_some_and(|other| other != chosen)
-                        {
-                            state.set_value(
-                                current
-                                    .with_extension(chosen.extension())
-                                    .to_string_lossy()
-                                    .into_owned(),
-                                window,
-                                cx,
-                            );
-                        }
-                    });
+                    let current = output.path(cx, true);
+                    if animathio_export::Format::for_path(&current)
+                        .is_some_and(|other| other != chosen)
+                    {
+                        output.set_path(current.with_extension(chosen.extension()), window, cx);
+                    }
                     window.refresh();
                 }
             };
             let format_options = animathio_export::Format::ALL.map(format_option);
+            let browse = style::secondary_button("export-browse", cx)
+                .debug_selector(|| "export-browse".into())
+                .label("Browse…")
+                .on_click({
+                    let output = output.clone();
+                    let pick_file = pick_file.clone();
+                    move |_, window, cx| {
+                        let current = output.path(cx, false);
+                        let mut picker = rfd::FileDialog::new()
+                            .add_filter(
+                                match container {
+                                    animathio_export::Format::Mp4 => "MP4 video",
+                                    animathio_export::Format::Webm => "WebM video",
+                                },
+                                &[container.extension()],
+                            )
+                            .set_file_name(format!("video.{}", container.extension()));
+                        if let Some(parent) = current.parent().filter(|p| !p.as_os_str().is_empty())
+                        {
+                            picker = picker.set_directory(parent);
+                        }
+                        if let Some(path) = pick_file(picker) {
+                            output.set_path(path, window, cx);
+                        }
+                    }
+                });
             let dialog = dialog_frame(
                 dialog,
                 style::dialog_width::MEDIUM,
@@ -677,41 +751,8 @@ impl Editor {
                         div()
                             .flex()
                             .gap_2()
-                            .child(tagged_input("export-output", Input::new(&output)))
-                            .child(style::secondary_button("export-browse", cx).label("Browse…").on_click(
-                                move |_, window, cx| {
-                                    let current = PathBuf::from(
-                                        path_input.read(cx).value().to_string(),
-                                    );
-                                    let mut picker = rfd::FileDialog::new()
-                                        .add_filter(
-                                            match container {
-                                                animathio_export::Format::Mp4 => "MP4 video",
-                                                animathio_export::Format::Webm => "WebM video",
-                                            },
-                                            &[container.extension()],
-                                        )
-                                        .set_file_name(format!(
-                                            "video.{}",
-                                            container.extension()
-                                        ));
-                                    if let Some(parent) = current
-                                        .parent()
-                                        .filter(|p| !p.as_os_str().is_empty())
-                                    {
-                                        picker = picker.set_directory(parent);
-                                    }
-                                    if let Some(path) = picker.save_file() {
-                                        path_input.update(cx, |state, cx| {
-                                            state.set_value(
-                                                path.to_string_lossy().into_owned(),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                },
-                            )),
+                            .child(tagged_input("export-output", Input::new(&output.state)))
+                            .child(browse),
                     ))
                     .child(style::form_row("Range", Select::new(&range)))
                     .when(custom_range, |form| {
@@ -1237,24 +1278,27 @@ impl Editor {
     }
 
     pub(super) fn open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_preferences_with_picker(window, cx, rfd::FileDialog::pick_folder);
+    }
+
+    pub(super) fn open_preferences_with_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        pick_folder: impl Fn(rfd::FileDialog) -> Option<PathBuf> + Clone + 'static,
+    ) {
         let autosave = input(self.preferences.autosave_seconds.to_string(), window, cx);
-        let folder = {
-            let value = self
-                .preferences
-                .export_folder
-                .to_string_lossy()
-                .into_owned();
-            let placeholder = if self.path.is_some() {
-                "Next to the project".to_owned()
-            } else {
-                "Your Videos folder".to_owned()
-            };
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .default_value(value)
-            })
+        let placeholder = if self.path.is_some() {
+            "Next to the project"
+        } else {
+            "Your Videos folder"
         };
+        let folder = PathInput::new(
+            self.preferences.export_folder.clone(),
+            placeholder,
+            window,
+            cx,
+        );
         let scale_values: Vec<String> = std::iter::once("Desktop default".to_owned())
             .chain((80..=200).step_by(10).map(|n| format!("{n}%")))
             .collect();
@@ -1282,6 +1326,7 @@ impl Editor {
             let editor = editor.clone();
             let open_plugins = editor.clone();
             let folder_browse = folder.clone();
+            let pick_folder = pick_folder.clone();
             let submit = std::rc::Rc::new(move |cx: &mut App| {
                 let Ok(seconds) = autosave_submit.read(cx).value().trim().parse::<u64>() else {
                     editor.update(cx, |this, cx| {
@@ -1291,7 +1336,7 @@ impl Editor {
                     });
                     return false;
                 };
-                let folder = PathBuf::from(folder_submit.read(cx).value().to_string());
+                let folder = folder_submit.path(cx, false);
                 let gpu = gpu_submit.get();
                 let compact = compact_submit.get();
                 let reduce_motion = motion_submit.get();
@@ -1379,7 +1424,7 @@ impl Editor {
                                     .gap_2()
                                     .child(tagged_input(
                                         "preferences-export-folder",
-                                        Input::new(&folder),
+                                        Input::new(&folder.state),
                                     ))
                                     .child(
                                         style::secondary_button(
@@ -1393,24 +1438,12 @@ impl Editor {
                                         .on_click(
                                             move |_, window, cx| {
                                                 let mut picker = rfd::FileDialog::new();
-                                                let current = PathBuf::from(
-                                                    folder_browse
-                                                        .read(cx)
-                                                        .value()
-                                                        .trim()
-                                                        .to_owned(),
-                                                );
+                                                let current = folder_browse.path(cx, true);
                                                 if current.is_dir() {
                                                     picker = picker.set_directory(current);
                                                 }
-                                                if let Some(path) = picker.pick_folder() {
-                                                    folder_browse.update(cx, |state, cx| {
-                                                        state.set_value(
-                                                            path.to_string_lossy().into_owned(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
+                                                if let Some(path) = pick_folder(picker) {
+                                                    folder_browse.set_path(path, window, cx);
                                                 }
                                             },
                                         ),

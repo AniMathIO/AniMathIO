@@ -53,6 +53,60 @@ fn enter_on_overwrite_cancel_keeps_the_existing_export(cx: &mut TestAppContext) 
     assert_eq!(std::fs::read(output).unwrap(), original);
 }
 
+// Windows does not allow tabs in file names.
+#[cfg(unix)]
+#[gpui::test]
+fn browsed_export_file_keeps_tabs_until_the_field_is_edited(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let picked = dir.path().join("takes\t2026/video.mp4");
+    let webm = picked.with_extension("webm");
+    let typed = dir.path().join("takes2026/video.mp4");
+    for path in [&picked, &webm, &typed] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"existing export").unwrap();
+    }
+
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    for (switch_format, edit_path, expected) in [
+        (false, false, &picked),
+        (true, false, &webm),
+        (false, true, &typed),
+    ] {
+        ui.update(|editor, window, cx| {
+            let picked = picked.clone();
+            editor.open_export_dialog_with_picker(window, cx, move |_| Some(picked.clone()));
+        });
+        dialog_ready(&mut ui);
+        let browse = ui.cx.debug_bounds("export-browse").unwrap();
+        ui.click(browse.center(), gpui::Modifiers::default());
+        // Deleting at the end makes no change and must keep the original path.
+        let output = ui.cx.debug_bounds("export-output").unwrap();
+        ui.click(output.center(), gpui::Modifiers::default());
+        ui.press("end delete");
+        if switch_format {
+            let format = ui.cx.debug_bounds("export-format-webm").unwrap();
+            ui.click(format.center(), gpui::Modifiers::default());
+        }
+        if edit_path {
+            // This is the same text displayed by the single-line input after Browse.
+            edit_dialog_field(&mut ui, "export-output", typed.to_str().unwrap());
+        }
+        ui.press("enter");
+        dialog_ready(&mut ui);
+        ui.read(|editor| {
+            let (spec, _) = editor
+                .pending_export
+                .as_ref()
+                .expect("overwrite confirmation for the selected output");
+            assert_eq!(&spec.params.output, expected);
+        });
+        ui.press("enter"); // Confirming the focused Cancel button leaves the file alone.
+        dialog_ready(&mut ui);
+        assert!(!ui.cx.update(WindowExt::has_active_dialog));
+    }
+}
+
 #[gpui::test]
 fn export_dialog_refuses_the_open_project_file(cx: &mut TestAppContext) {
     let (project, assets) = sample();
