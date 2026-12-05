@@ -42,6 +42,8 @@ struct PendingCheck {
     started: Instant,
     /// A draw already waited its budget for this check; later draws do not wait again.
     timed_out: bool,
+    /// A check for other inputs is waiting for this slot.
+    deferred: bool,
 }
 
 impl TypesetChecks {
@@ -68,14 +70,16 @@ impl TypesetChecks {
             Err(TryRecvError::Empty) if pending.started.elapsed() >= WORKER_WEDGED_AFTER => None,
             Err(TryRecvError::Empty) => return,
         };
-        self.finish(answer);
+        self.finish(answer, true);
     }
 
-    fn finish(&mut self, answer: Answer) -> Answer {
+    /// Cache the outstanding check's answer. The inspector redraws if the answer arrived
+    /// between draws or another check can start now.
+    fn finish(&mut self, answer: Answer, between_draws: bool) -> Answer {
         let Some(pending) = self.pending.take() else {
             return answer;
         };
-        self.redraw = true;
+        self.redraw |= between_draws || pending.deferred;
         self.done.insert(pending.id, (pending.key, answer.clone()));
         answer
     }
@@ -100,10 +104,13 @@ impl TypesetChecks {
             Some((_, answer)) => answer.clone(),
             None => None,
         };
-        match &self.pending {
+        match &mut self.pending {
             Some(pending) if pending.id == id && pending.key == key => {}
             // The pump redraws when the slot frees, and this check starts then.
-            Some(_) => return previous,
+            Some(pending) => {
+                pending.deferred = true;
+                return previous;
+            }
             None => {
                 let job = match start() {
                     Ok(job) => job,
@@ -128,6 +135,7 @@ impl TypesetChecks {
                     receiver,
                     started: Instant::now(),
                     timed_out: false,
+                    deferred: false,
                 });
             }
         }
@@ -148,7 +156,7 @@ impl TypesetChecks {
                 return None;
             }
         };
-        Some(self.finish(answer))
+        Some(self.finish(answer, false))
     }
 
     #[cfg(test)]
@@ -187,6 +195,10 @@ mod tests {
         });
         assert_eq!(answer.as_deref(), Some("bad"));
         assert!(!checks.running());
+        assert!(
+            !checks.poll(),
+            "an answer within the draw needs no extra redraw"
+        );
         // Cached: no new job starts.
         let answer = checks.check(
             ClipId(1),
@@ -273,6 +285,7 @@ mod tests {
                 .checked_sub(WORKER_WEDGED_AFTER)
                 .expect("the clock is past the wedge limit"),
             timed_out: true,
+            deferred: false,
         });
         assert!(checks.poll(), "abandoning the worker redraws");
         assert!(!checks.running(), "the slot is free again");
