@@ -61,10 +61,19 @@ pub(crate) fn translate(
             let argument = node
                 .child_by_field_name("argument")
                 .ok_or_else(|| "malformed unary operator".to_owned())?;
-            Ok(format!(
-                "-{}",
-                translate(&argument, source, params, depth + 1)?
-            ))
+            let operator = node
+                .child_by_field_name("operator")
+                .map(|op| text_of(&op, source).trim().to_owned());
+            let argument = translate(&argument, source, params, depth + 1)?;
+            match operator.as_deref() {
+                Some("-") => Ok(format!("-{argument}")),
+                // Unary plus is the identity.
+                Some("+") => Ok(argument),
+                Some(other) => Err(format!(
+                    "operator `{other}` is not supported in expressions"
+                )),
+                None => Err("malformed unary operator".to_owned()),
+            }
         }
         "binary_operator" => {
             let left = node
@@ -116,15 +125,18 @@ pub(crate) fn translate(
 /// Map an identifier onto an expression name: lambda parameters become `u`/`v`
 /// positionally, the math constants pass through.
 fn identifier(name: &str, params: &[String]) -> Result<String, String> {
+    // Lambda parameters map positionally first, so `lambda v, u:` or
+    // `lambda t, s:` still bind their first parameter to `u`.
+    match params.iter().position(|param| param == name) {
+        Some(0) => return Ok("u".to_owned()),
+        Some(_) => return Ok("v".to_owned()),
+        None => {}
+    }
     match name {
-        "u" | "v" | "t" | "pi" | "e" => Ok(name.to_owned()),
+        "pi" | "e" => Ok(name.to_owned()),
         "PI" => Ok("pi".to_owned()),
         "TAU" => Ok("(2 * pi)".to_owned()),
-        other => match params.iter().position(|param| param == other) {
-            Some(0) => Ok("u".to_owned()),
-            Some(_) => Ok("v".to_owned()),
-            None => Err(format!("unknown name `{other}` in the lambda body")),
-        },
+        other => Err(format!("unknown name `{other}` in the lambda body")),
     }
 }
 
@@ -228,6 +240,28 @@ mod tests {
         let mut cursor = node.walk();
         node.children(&mut cursor)
             .find_map(|child| find_lambda(&child))
+    }
+
+    fn translated_with(header: &str, body: &str) -> Result<String, String> {
+        let source = format!("f = lambda {header}: {body}\n");
+        let tree = pyparse::parse(&source);
+        let lambda = find_lambda(&tree.root_node()).expect("lambda in source");
+        let (params, body) = lambda_parts(&lambda, &source).expect("lambda parts");
+        translate(&body, &source, &params, 0)
+    }
+
+    #[test]
+    fn unary_operators_keep_their_meaning() {
+        assert_eq!(translated("-u").unwrap(), "-u");
+        assert_eq!(translated("+u * v").unwrap(), "u * v");
+        assert!(translated("~u").is_err());
+    }
+
+    #[test]
+    fn lambda_parameters_map_by_position() {
+        assert_eq!(translated_with("v, u", "v - u").unwrap(), "u - v");
+        assert_eq!(translated_with("t, s", "t * s").unwrap(), "u * v");
+        assert!(translated_with("a, b", "t").is_err());
     }
 
     #[test]
