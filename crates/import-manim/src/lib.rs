@@ -18,6 +18,7 @@
 
 mod ast;
 mod eval;
+mod pyexpr;
 mod pyparse;
 mod translate;
 

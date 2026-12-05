@@ -4,6 +4,7 @@
 //! this module.
 
 use crate::eval::{self, Value};
+use crate::pyexpr;
 use crate::pyparse::{self, Node};
 use crate::{Rgba, Warning};
 
@@ -56,6 +57,18 @@ pub(crate) enum StmtKind {
     Add { targets: Vec<MobjectExpr> },
     /// `self.remove(a, b, ...)`.
     Remove { targets: Vec<MobjectExpr> },
+    /// `self.set_camera_orientation(phi=..., theta=..., zoom=...)` (angles in
+    /// degrees, converted from Manim's radians). `unsupported` names kwargs
+    /// the mapping ignores, warned about at interpretation time.
+    SetCameraOrientation {
+        phi: Option<f64>,
+        theta: Option<f64>,
+        zoom: Option<f64>,
+        unsupported: Vec<String>,
+    },
+    /// `self.begin_ambient_camera_rotation(rate=r)` (rate in degrees per
+    /// second) and `self.stop_ambient_camera_rotation()` (rate 0).
+    BeginCameraRotation { rate: f64 },
     /// A construct the importer cannot interpret.
     Unsupported { message: String },
 }
@@ -98,10 +111,10 @@ pub(crate) enum AnimKind {
 #[derive(Debug, Clone)]
 pub(crate) enum Method {
     Shift {
-        delta: (f64, f64),
+        delta: (f64, f64, f64),
     },
     MoveTo {
-        point: (f64, f64),
+        point: (f64, f64, f64),
     },
     NextTo {
         other: String,
@@ -209,6 +222,49 @@ pub(crate) enum DeclKind {
     Image {
         path: String,
     },
+    /// `ThreeDAxes(x_range=[...], ...)`: axes plus per-axis ranges.
+    ThreeDAxes {
+        x_range: Option<AxisRange>,
+        y_range: Option<AxisRange>,
+        z_range: Option<AxisRange>,
+    },
+    /// `Sphere(radius=r)`.
+    Sphere {
+        radius: f64,
+    },
+    /// `Cube(side_length=s)`.
+    Cube {
+        side: f64,
+    },
+    /// `Torus(major_radius=R, minor_radius=r)`; `None` uses Manim's `major / 4`.
+    Torus {
+        major: f64,
+        minor: Option<f64>,
+    },
+    /// `Surface(lambda u, v: (x, y, z), u_range=[...], v_range=[...])` with the
+    /// lambda translated into `math-3d` expression syntax.
+    Surface {
+        x_expr: String,
+        y_expr: String,
+        z_expr: String,
+        u_range: (f64, f64),
+        v_range: (f64, f64),
+    },
+    /// A known 3D mobject the `math-3d` mapping does not cover (or whose
+    /// arguments could not be translated). The interpreter warns once with
+    /// `reason` and never turns it into a clip.
+    Unsupported3D {
+        name: String,
+        reason: String,
+    },
+}
+
+/// A Manim axis range `x_range=[min, max[, step]]`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AxisRange {
+    pub min: f64,
+    pub max: f64,
+    pub step: Option<f64>,
 }
 
 /// Why a scene could not be selected.
@@ -532,9 +588,236 @@ fn parse_factory(call: &Node<'_>, _name: &str, source: &str) -> Option<MobjectDe
                 .unwrap_or_default()
                 .to_owned(),
         },
+        "ThreeDAxes" | "Axes3D" => return axes_decl(call, source),
+        "Sphere" => DeclKind::Sphere {
+            radius: kwarg(&kwargs, "radius")
+                .and_then(eval::as_number)
+                .or_else(|| positional.first().and_then(eval::as_number))
+                .unwrap_or(1.0),
+        },
+        "Cube" => DeclKind::Cube {
+            side: kwarg(&kwargs, "side_length")
+                .and_then(eval::as_number)
+                .or_else(|| positional.first().and_then(eval::as_number))
+                .unwrap_or(2.0),
+        },
+        "Torus" => DeclKind::Torus {
+            major: kwarg(&kwargs, "major_radius")
+                .and_then(eval::as_number)
+                .or_else(|| positional.first().and_then(eval::as_number))
+                .unwrap_or(1.0),
+            minor: kwarg(&kwargs, "minor_radius")
+                .and_then(eval::as_number)
+                .or_else(|| positional.get(1).and_then(eval::as_number)),
+        },
+        "Surface" => return surface_decl(call, source),
+        other if is_unmapped_3d_factory(other) => DeclKind::Unsupported3D {
+            name: factory.clone(),
+            reason: "not in the supported 3D subset".to_owned(),
+        },
         _ => return None,
     };
     Some(MobjectDecl { kind, center })
+}
+
+/// Well-known Manim 3D factories the mapping does not cover; they get one
+/// clear skip warning instead of the generic unsupported-assignment note.
+fn is_unmapped_3d_factory(name: &str) -> bool {
+    matches!(
+        name,
+        "Cylinder"
+            | "Cone"
+            | "Prism"
+            | "Cuboid"
+            | "ParametricFunction"
+            | "Dot3D"
+            | "Line3D"
+            | "Arrow3D"
+    )
+}
+
+/// `ThreeDAxes(x_range=[min, max[, step]], ...)`: per-axis ranges become
+/// `math-3d` range strings; a range that is not a list of two or three
+/// numbers degrades to a clear unsupported-3D warning.
+fn axes_decl(call: &Node<'_>, source: &str) -> Option<MobjectDecl> {
+    let unsupported = |reason: String| {
+        Some(MobjectDecl {
+            kind: DeclKind::Unsupported3D {
+                name: "ThreeDAxes".to_owned(),
+                reason,
+            },
+            center: None,
+        })
+    };
+    let range = |name: &str| -> Option<AxisRange> {
+        let node = kwarg_node(call, name, source)?;
+        let numbers = number_list(&node, source)?;
+        match numbers.as_slice() {
+            [min, max] => Some(AxisRange {
+                min: *min,
+                max: *max,
+                step: None,
+            }),
+            [min, max, step, ..] => Some(AxisRange {
+                min: *min,
+                max: *max,
+                step: Some(*step),
+            }),
+            _ => None,
+        }
+    };
+    let mut ranges = [
+        ("x_range", range("x_range")),
+        ("y_range", range("y_range")),
+        ("z_range", range("z_range")),
+    ];
+    for (name, parsed) in &mut ranges {
+        if parsed.is_none() && has_kwarg(call, name, source) {
+            return unsupported(format!("`{name}` must be a list of two or three numbers"));
+        }
+    }
+    let [x_range, y_range, z_range] = ranges.map(|(_, parsed)| parsed);
+    Some(MobjectDecl {
+        kind: DeclKind::ThreeDAxes {
+            x_range,
+            y_range,
+            z_range,
+        },
+        center: None,
+    })
+}
+
+/// `Surface(lambda u, v: (x, y, z), u_range=[...], v_range=[...])`. The lambda
+/// body is translated into `math-3d` expression syntax here, where the syntax
+/// tree is still available; an untranslatable body degrades to a clear
+/// unsupported-3D warning.
+fn surface_decl(call: &Node<'_>, source: &str) -> Option<MobjectDecl> {
+    let unsupported = |reason: String| {
+        Some(MobjectDecl {
+            kind: DeclKind::Unsupported3D {
+                name: "Surface".to_owned(),
+                reason,
+            },
+            center: None,
+        })
+    };
+    let lambda = argument_nodes(call)
+        .into_iter()
+        .find(|node| node.kind() == "lambda")?;
+    let Some((params, body)) = pyexpr::lambda_parts(&lambda, source) else {
+        return unsupported("the surface callable is not a lambda".to_owned());
+    };
+    if params.len() != 2 {
+        return unsupported(format!(
+            "the surface lambda must take exactly two parameters, found {}",
+            params.len()
+        ));
+    }
+    let (x_expr, y_expr, z_expr) = match surface_components(&body, source, &params) {
+        Ok(components) => components,
+        Err(reason) => return unsupported(reason),
+    };
+    let range = |name: &str, default: (f64, f64)| -> (f64, f64) {
+        kwarg_node(call, name, source)
+            .and_then(|node| number_pair(&node, source))
+            .unwrap_or(default)
+    };
+    Some(MobjectDecl {
+        kind: DeclKind::Surface {
+            x_expr,
+            y_expr,
+            z_expr,
+            u_range: range("u_range", (0.0, 1.0)),
+            v_range: range("v_range", (0.0, 1.0)),
+        },
+        center: None,
+    })
+}
+
+/// Manim's `Surface` lambda returns a 3-component point; translate each
+/// component. A single-expression body is a height field `z(u, v)` over the
+/// default square.
+fn surface_components(
+    body: &Node<'_>,
+    source: &str,
+    params: &[String],
+) -> Result<(String, String, String), String> {
+    if body.kind() == "tuple" || body.kind() == "list" {
+        let components: Vec<Node<'_>> = {
+            let mut cursor = body.walk();
+            body.named_children(&mut cursor).collect()
+        };
+        if components.len() < 3 {
+            return Err(format!(
+                "the surface lambda must return three components, found {}",
+                components.len()
+            ));
+        }
+        let translate = |node: &Node<'_>| pyexpr::translate(node, source, params, 0);
+        return Ok((
+            translate(&components[0])?,
+            translate(&components[1])?,
+            translate(&components[2])?,
+        ));
+    }
+    let z = pyexpr::translate(body, source, params, 0)?;
+    Ok(("u".to_owned(), "v".to_owned(), z))
+}
+
+/// One to three numeric literals from a list or tuple node.
+fn number_list(node: &Node<'_>, source: &str) -> Option<Vec<f64>> {
+    if node.kind() != "list" && node.kind() != "tuple" {
+        return None;
+    }
+    let mut numbers = Vec::new();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match eval::eval(&child, source) {
+            Value::Num(n) => numbers.push(n),
+            _ => return None,
+        }
+    }
+    (!numbers.is_empty()).then_some(numbers)
+}
+
+/// Exactly two numeric literals from a list or tuple node.
+fn number_pair(node: &Node<'_>, source: &str) -> Option<(f64, f64)> {
+    let numbers = number_list(node, source)?;
+    match numbers.as_slice() {
+        [min, max] => Some((*min, *max)),
+        _ => None,
+    }
+}
+
+/// The raw value node of a named argument.
+fn kwarg_node<'t>(call: &Node<'t>, name: &str, source: &str) -> Option<Node<'t>> {
+    let arguments = call.child_by_field_name("arguments")?;
+    let mut cursor = arguments.walk();
+    arguments
+        .named_children(&mut cursor)
+        .filter(|arg| arg.kind() == "keyword_argument")
+        .find(|arg| {
+            arg.child_by_field_name("name")
+                .is_some_and(|n| eval::text_of(&n, source) == name)
+        })
+        .and_then(|arg| arg.child_by_field_name("value"))
+}
+
+/// Whether a named argument is present at all.
+fn has_kwarg(call: &Node<'_>, name: &str, source: &str) -> bool {
+    kwarg_node(call, name, source).is_some()
+}
+
+/// Positional (non-keyword) argument nodes of a call.
+fn argument_nodes<'t>(call: &Node<'t>) -> Vec<Node<'t>> {
+    let Some(arguments) = call.child_by_field_name("arguments") else {
+        return Vec::new();
+    };
+    let mut cursor = arguments.walk();
+    arguments
+        .named_children(&mut cursor)
+        .filter(|arg| arg.kind() != "keyword_argument")
+        .collect()
 }
 
 fn polygon_vertices(call: &Node<'_>, source: &str) -> Vec<(f64, f64)> {
@@ -600,6 +883,9 @@ fn parse_call_statement(call: &Node<'_>, source: &str) -> Option<StmtKind> {
                 "remove" => Some(StmtKind::Remove {
                     targets: parse_targets(call, source),
                 }),
+                "set_camera_orientation" => Some(parse_set_camera_orientation(call, source)),
+                "begin_ambient_camera_rotation" => Some(parse_begin_camera_rotation(call, source)),
+                "stop_ambient_camera_rotation" => Some(StmtKind::BeginCameraRotation { rate: 0.0 }),
                 other => Some(StmtKind::Unsupported {
                     message: format!("unsupported self method: self.{other}"),
                 }),
@@ -748,12 +1034,13 @@ fn parse_method_chain(call: &Node<'_>, source: &str) -> Option<(String, Method, 
 
 fn build_method(name: &str, positional: &[Value]) -> Method {
     let vector = positional.first().and_then(eval::as_vector);
+    let vector3 = positional.first().and_then(eval::as_vector3);
     match name {
         "shift" => Method::Shift {
-            delta: vector.unwrap_or((0.0, 0.0)),
+            delta: vector3.unwrap_or((0.0, 0.0, 0.0)),
         },
         "move_to" => Method::MoveTo {
-            point: vector.unwrap_or((0.0, 0.0)),
+            point: vector3.unwrap_or((0.0, 0.0, 0.0)),
         },
         "next_to" => Method::NextTo {
             other: positional
@@ -787,6 +1074,54 @@ fn build_method(name: &str, positional: &[Value]) -> Method {
 fn parse_wait(call: &Node<'_>, source: &str) -> f64 {
     let (positional, _) = call_arguments(call, source);
     positional.first().and_then(eval::as_number).unwrap_or(1.0)
+}
+
+/// Manim camera angles are radians; the `math-3d` parameters are degrees.
+fn radians_to_degrees(radians: f64) -> f64 {
+    radians * 180.0 / std::f64::consts::PI
+}
+
+/// `self.set_camera_orientation(phi=..., theta=..., zoom=...)`. Angles arrive
+/// in radians and are converted to degrees; `gamma` (roll) and the focus
+/// kwargs are listed as unsupported so the interpreter warns once.
+fn parse_set_camera_orientation(call: &Node<'_>, source: &str) -> StmtKind {
+    let mut phi = None;
+    let mut theta = None;
+    let mut zoom = None;
+    let mut unsupported = Vec::new();
+    let (positional, kwargs) = call_arguments(call, source);
+    if !positional.is_empty() {
+        unsupported.push("positional arguments".to_owned());
+    }
+    for (name, value) in &kwargs {
+        match name.as_str() {
+            "phi" => phi = eval::as_number(value).map(radians_to_degrees),
+            "theta" => theta = eval::as_number(value).map(radians_to_degrees),
+            "zoom" => zoom = eval::as_number(value),
+            other => unsupported.push(other.to_owned()),
+        }
+    }
+    StmtKind::SetCameraOrientation {
+        phi,
+        theta,
+        zoom,
+        unsupported,
+    }
+}
+
+/// `self.begin_ambient_camera_rotation(rate=r)`: Manim's rate is radians per
+/// second, the `math-3d` spin is degrees per second. Without a numeric rate
+/// the rotation is reported as unsupported.
+fn parse_begin_camera_rotation(call: &Node<'_>, source: &str) -> StmtKind {
+    let (_, kwargs) = call_arguments(call, source);
+    match kwarg(&kwargs, "rate").and_then(eval::as_number) {
+        Some(rate) => StmtKind::BeginCameraRotation {
+            rate: radians_to_degrees(rate),
+        },
+        None => StmtKind::Unsupported {
+            message: "begin_ambient_camera_rotation needs a numeric `rate`".to_owned(),
+        },
+    }
 }
 
 /// Parse a mobject expression: a reference, inline constructor, `VGroup` or a
@@ -1166,7 +1501,7 @@ class S(Scene):
             } = &stmt.kind
             {
                 assert_eq!(target, "sq");
-                assert_eq!(*delta, (0.0, 2.0));
+                assert_eq!(*delta, (0.0, 2.0, 0.0));
                 shifted = true;
             }
         }
@@ -1181,7 +1516,7 @@ class S(Scene):
                 method: Method::MoveTo { point },
             } => {
                 assert_eq!(target, "sq");
-                assert_eq!(*point, (2.0, 0.0));
+                assert_eq!(*point, (2.0, 0.0, 0.0));
             }
             other => panic!("expected animate move_to, got {other:?}"),
         }

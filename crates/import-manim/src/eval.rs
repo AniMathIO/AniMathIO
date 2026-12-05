@@ -13,6 +13,8 @@ pub(crate) enum Value {
     Num(f64),
     /// Two-component vector (Manim z is ignored for 2D scenes).
     Vec2 { x: f64, y: f64 },
+    /// Three-component vector (3D mobjects keep the z component).
+    Vec3 { x: f64, y: f64, z: f64 },
     /// Resolved colour.
     Color(Rgba),
     /// Unresolved identifier (e.g. a mobject variable name).
@@ -65,10 +67,19 @@ pub(crate) fn as_number(value: &Value) -> Option<f64> {
     }
 }
 
-/// Extract a 2D vector, if the value is one.
+/// Extract a 2D vector, if the value is one (the z component is dropped).
 pub(crate) fn as_vector(value: &Value) -> Option<(f64, f64)> {
     match value {
-        Value::Vec2 { x, y } => Some((*x, *y)),
+        Value::Vec2 { x, y } | Value::Vec3 { x, y, .. } => Some((*x, *y)),
+        _ => None,
+    }
+}
+
+/// Extract a 3D vector, if the value is one (2D vectors get z = 0).
+pub(crate) fn as_vector3(value: &Value) -> Option<(f64, f64, f64)> {
+    match value {
+        Value::Vec2 { x, y } => Some((*x, *y, 0.0)),
+        Value::Vec3 { x, y, z } => Some((*x, *y, *z)),
         _ => None,
     }
 }
@@ -204,8 +215,13 @@ fn eval_identifier(node: &Node<'_>, source: &str) -> Value {
     if let Some(n) = numeric_constant(&name) {
         return Value::Num(n);
     }
-    if let Some(v) = direction(&name) {
-        return Value::Vec2 { x: v.0, y: v.1 };
+    if let Some((x, y, z)) = direction(&name) {
+        // Only the z-only directions carry depth; everything else stays 2D.
+        return if z == 0.0 {
+            Value::Vec2 { x, y }
+        } else {
+            Value::Vec3 { x, y, z }
+        };
     }
     if let Some(c) = manim_color(&name) {
         return Value::Color(c);
@@ -223,18 +239,21 @@ fn numeric_constant(name: &str) -> Option<f64> {
     }
 }
 
-fn direction(name: &str) -> Option<(f64, f64)> {
+fn direction(name: &str) -> Option<(f64, f64, f64)> {
     match name {
-        "UP" => Some((0.0, 1.0)),
-        "DOWN" => Some((0.0, -1.0)),
-        "LEFT" => Some((-1.0, 0.0)),
-        "RIGHT" => Some((1.0, 0.0)),
-        // ORIGIN and the z-only directions all have no 2D effect.
-        "ORIGIN" | "OUT" | "IN" => Some((0.0, 0.0)),
-        "UL" => Some((-1.0, 1.0)),
-        "UR" => Some((1.0, 1.0)),
-        "DL" => Some((-1.0, -1.0)),
-        "DR" => Some((1.0, -1.0)),
+        "UP" => Some((0.0, 1.0, 0.0)),
+        "DOWN" => Some((0.0, -1.0, 0.0)),
+        "LEFT" => Some((-1.0, 0.0, 0.0)),
+        "RIGHT" => Some((1.0, 0.0, 0.0)),
+        // ORIGIN has no effect; the z-only directions keep their z component
+        // so 3D mobjects can shift in depth.
+        "ORIGIN" => Some((0.0, 0.0, 0.0)),
+        "OUT" => Some((0.0, 0.0, 1.0)),
+        "IN" => Some((0.0, 0.0, -1.0)),
+        "UL" => Some((-1.0, 1.0, 0.0)),
+        "UR" => Some((1.0, 1.0, 0.0)),
+        "DL" => Some((-1.0, -1.0, 0.0)),
+        "DR" => Some((1.0, -1.0, 0.0)),
         _ => None,
     }
 }
@@ -251,7 +270,13 @@ fn eval_sequence(node: &Node<'_>, source: &str, depth: usize) -> Value {
     match nums.as_slice() {
         [] => Value::Unknown,
         [x] => Value::Vec2 { x: *x, y: 0.0 },
-        [x, y, ..] => Value::Vec2 { x: *x, y: *y },
+        [x, y] => Value::Vec2 { x: *x, y: *y },
+        // Three and more components keep the first three: 3D vectors.
+        [x, y, z, ..] => Value::Vec3 {
+            x: *x,
+            y: *y,
+            z: *z,
+        },
     }
 }
 
@@ -264,6 +289,11 @@ fn eval_unary(node: &Node<'_>, source: &str, depth: usize) -> Value {
     match (op.as_str(), eval_at_depth(&argument, source, depth + 1)) {
         ("-", Value::Num(n)) => Value::Num(-n),
         ("-", Value::Vec2 { x, y }) => Value::Vec2 { x: -x, y: -y },
+        ("-", Value::Vec3 { x, y, z }) => Value::Vec3 {
+            x: -x,
+            y: -y,
+            z: -z,
+        },
         ("+", value) => value,
         _ => Value::Unknown,
     }
@@ -284,7 +314,14 @@ fn eval_binary(node: &Node<'_>, source: &str, depth: usize) -> Value {
 }
 
 fn apply_binary(op: &str, left: &Value, right: &Value) -> Value {
-    use Value::{Num, Vec2};
+    use Value::{Num, Vec2, Vec3};
+    // A 2D vector next to a 3D one is lifted to 3D (z = 0), so mixed
+    // expressions like `RIGHT + OUT` still resolve.
+    let xyz = |value: &Value| match value {
+        Vec2 { x, y } => (*x, *y, 0.0),
+        Vec3 { x, y, z } => (*x, *y, *z),
+        _ => (0.0, 0.0, 0.0),
+    };
     match (left, right) {
         (Num(a), Num(b)) => match op {
             "+" => Num(a + b),
@@ -316,6 +353,28 @@ fn apply_binary(op: &str, left: &Value, right: &Value) -> Value {
             },
             _ => Value::Unknown,
         },
+        (left, right) if matches!(left, Vec3 { .. }) || matches!(right, Vec3 { .. }) => {
+            let (ax, ay, az) = xyz(left);
+            let (bx, by, bz) = xyz(right);
+            match op {
+                "+" => Vec3 {
+                    x: ax + bx,
+                    y: ay + by,
+                    z: az + bz,
+                },
+                "-" => Vec3 {
+                    x: ax - bx,
+                    y: ay - by,
+                    z: az - bz,
+                },
+                "*" => Vec3 {
+                    x: ax * bx,
+                    y: ay * by,
+                    z: az * bz,
+                },
+                _ => Value::Unknown,
+            }
+        }
         _ => Value::Unknown,
     }
 }

@@ -113,5 +113,6 @@ and checks the transparent frames.
 - The process-group kill is Unix-only; on Windows a timeout kills the renderer
   process itself, and helpers it started may outlive it (the bridge stops waiting on
   their output after 5 seconds). The end-to-end tool tests run on Unix only.
-- The bridge does not map manim 3D scenes onto the `math-3d` plugin; that is the
-  `import-manim` 3D subset, a separate roadmap item.
+- The bridge does not map manim 3D scenes onto the `math-3d` plugin itself; importing a manim
+  3D scene goes through the `import-manim` 3D subset (see the manim mapping in
+  [plugins](plugins.md)).
