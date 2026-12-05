@@ -966,12 +966,31 @@ class S(ThreeDScene):
         report.warnings()[0].message
     );
     assert_eq!(tracks(&project).len(), 2);
+    let expected_rate = 0.05 * 180.0 / std::f64::consts::PI;
     for name in ["a", "b"] {
         let (_, params) = plugin_params(&project, name);
         assert_json_close(&params, "/phi", 75.0);
         assert_json_close(&params, "/theta", -45.0);
         assert_json_close(&params, "/zoom", 1.5);
-        assert_json_close(&params, "/spin", 0.05 * 180.0 / std::f64::consts::PI);
+        assert_json_close(&params, "/spin", 0.0);
+        let theta = animation(&project, name, &Target::Param("theta".to_owned()))
+            .expect("ambient rotation produces theta keyframes");
+        assert_close(
+            theta
+                .keys
+                .sample(Time(0))
+                .and_then(|v| v.as_number())
+                .unwrap(),
+            -45.0,
+        );
+        assert_close(
+            theta
+                .keys
+                .sample(Time(ticks(1.0)))
+                .and_then(|v| v.as_number())
+                .unwrap(),
+            -45.0 + expected_rate,
+        );
     }
 }
 
@@ -1136,4 +1155,153 @@ class S(ThreeDScene):
     // The sphere itself still imports.
     let (_, params) = plugin_params(&project, "ball");
     assert_eq!(params["object"], "sphere");
+}
+
+#[test]
+fn timed_camera_rotation_stop_step_and_phase_sync() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        self.set_camera_orientation(phi=75 * DEGREES, theta=-90 * DEGREES, zoom=1.0)
+        self.begin_ambient_camera_rotation(rate=PI / 6)
+        early = Sphere(radius=1)
+        late = Cube(side_length=1)
+        self.add(early)
+        self.wait(1)
+        self.add(late)
+        self.wait(2)
+        self.stop_ambient_camera_rotation()
+        self.wait(1)
+        self.set_camera_orientation(phi=30 * DEGREES, theta=10 * DEGREES, zoom=2.0)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    let sample = |clip: &str, param: &str, local_sec: f64| -> f64 {
+        animation(&project, clip, &Target::Param(param.to_owned()))
+            .unwrap_or_else(|| panic!("{clip}: missing {param} keyframes"))
+            .keys
+            .sample(Time(ticks(local_sec)))
+            .and_then(|v| v.as_number())
+            .unwrap()
+    };
+
+    for name in ["early", "late"] {
+        let (_, params) = plugin_params(&project, name);
+        assert_json_close(&params, "/spin", 0.0);
+    }
+    // `late` enters at t = 1s after 30 degrees of rotation, so its base theta is -60.
+    let (_, late_params) = plugin_params(&project, "late");
+    assert_json_close(&late_params, "/theta", -60.0);
+
+    // At scene t = 2s (`early` local 2s, `late` local 1s), both clips orbit in phase at -30 deg.
+    assert_close(sample("early", "theta", 2.0), -30.0);
+    assert_close(sample("late", "theta", 1.0), -30.0);
+    // Rotation stops at scene t = 3s at 0 deg and holds through t = 3.5s.
+    assert_close(sample("early", "theta", 3.5), 0.0);
+    assert_close(sample("late", "theta", 2.5), 0.0);
+    // Late `set_camera_orientation` at scene t = 4s is an instant step, not an overwrite from t = 0.
+    assert_close(sample("early", "phi", 3.99), 75.0);
+    assert_close(sample("early", "phi", 4.0), 30.0);
+    assert_close(sample("late", "phi", 2.99), 75.0);
+    assert_close(sample("late", "phi", 3.0), 30.0);
+    assert_close(sample("early", "zoom", 3.99), 1.0);
+    assert_close(sample("early", "zoom", 4.0), 2.0);
+    assert_close(sample("early", "theta", 3.99), 0.0);
+    assert_close(sample("early", "theta", 4.0), 10.0);
+    assert_close(sample("late", "theta", 3.0), 10.0);
+}
+
+#[test]
+fn timed_camera_orientation_jump_during_ambient_rotation() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        self.set_camera_orientation(theta=0)
+        self.begin_ambient_camera_rotation(rate=PI / 2)
+        ball = Sphere(radius=1)
+        self.add(ball)
+        self.wait(2)
+        self.set_camera_orientation(theta=-45 * DEGREES)
+        self.wait(2)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    let theta = animation(&project, "ball", &Target::Param("theta".to_owned()))
+        .expect("theta keyframes");
+    let at = |t: Time| theta.keys.sample(t).and_then(|v| v.as_number()).unwrap();
+    assert_close(at(Time(0)), 0.0);
+    assert_close(at(Time(ticks(1.0))), 90.0);
+    // 1 tick before the jump at t = 2s, theta is still at the end of the ramp (~180 deg).
+    assert!((at(Time(ticks(2.0) - 1)) - 180.0).abs() < 1e-5);
+    assert_close(at(Time(ticks(2.0))), -45.0);
+    assert_close(at(Time(ticks(3.0))), 45.0);
+    assert_close(at(Time(ticks(4.0))), 135.0);
+}
+
+#[test]
+fn scales_3d_vectors_in_shift_and_move_to() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        a = Sphere(radius=1).shift(2 * OUT)
+        b = Cube(side_length=1).move_to(RIGHT + OUT / 2)
+        c = Sphere(radius=1).shift(OUT * 3)
+        self.add(a, b, c)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    let (_, params) = plugin_params(&project, "a");
+    assert_json_close(&params, "/center_z", 2.0);
+    let (_, params) = plugin_params(&project, "b");
+    assert_json_close(&params, "/center_x", 1.0);
+    assert_json_close(&params, "/center_z", 0.5);
+    let (_, params) = plugin_params(&project, "c");
+    assert_json_close(&params, "/center_z", 3.0);
+}
+
+#[test]
+fn surface_accepts_three_element_ranges_pow_and_alphanumeric_params_and_warns_on_bad_inputs() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        ok = Surface(
+            lambda u1, v1: (u1, v1, pow(u1, 2) ** 3),
+            u_range=[-2, 2, 0.5],
+            v_range=[-1, 1, 0.25],
+        )
+        bad_range = Surface(lambda u, v: (u, v, u + v), u_range=unknown_range)
+        huge = Surface(lambda u, v: (u, v, 1e309))
+        self.add(ok, bad_range, huge)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert_eq!(tracks(&project).len(), 1);
+    let (_, params) = plugin_params(&project, "ok");
+    assert_eq!(params["object"], "parametric");
+    assert_eq!(params["x_expr"], "u");
+    assert_eq!(params["y_expr"], "v");
+    assert_eq!(params["z_expr"], "(u ^ 2) ^ 3");
+    assert_eq!(params["u_range"], "-2, 2");
+    assert_eq!(params["v_range"], "-1, 1");
+
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("Surface") && w.message.contains("u_range")),
+        "expected u_range warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("Surface") && w.message.contains("out of range")),
+        "expected non-finite literal warning: {warnings:?}"
+    );
 }

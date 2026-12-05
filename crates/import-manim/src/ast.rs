@@ -717,18 +717,33 @@ fn surface_decl(call: &Node<'_>, source: &str) -> Option<MobjectDecl> {
         Ok(components) => components,
         Err(reason) => return unsupported(reason),
     };
-    let range = |name: &str, default: (f64, f64)| -> (f64, f64) {
-        kwarg_node(call, name, source)
-            .and_then(|node| number_pair(&node, source))
-            .unwrap_or(default)
+    let parse_range = |name: &str| -> Result<(f64, f64), String> {
+        let Some(node) = kwarg_node(call, name, source) else {
+            return Ok((0.0, 1.0));
+        };
+        let Some(numbers) = number_list(&node, source) else {
+            return Err(format!("`{name}` must be a list of two or three numbers"));
+        };
+        match numbers.as_slice() {
+            [min, max] | [min, max, _] if min.is_finite() && max.is_finite() => Ok((*min, *max)),
+            _ => Err(format!("`{name}` must be a list of two or three numbers")),
+        }
+    };
+    let u_range = match parse_range("u_range") {
+        Ok(range) => range,
+        Err(reason) => return unsupported(reason),
+    };
+    let v_range = match parse_range("v_range") {
+        Ok(range) => range,
+        Err(reason) => return unsupported(reason),
     };
     Some(MobjectDecl {
         kind: DeclKind::Surface {
             x_expr,
             y_expr,
             z_expr,
-            u_range: range("u_range", (0.0, 1.0)),
-            v_range: range("v_range", (0.0, 1.0)),
+            u_range,
+            v_range,
         },
         center: None,
     })
@@ -778,15 +793,6 @@ fn number_list(node: &Node<'_>, source: &str) -> Option<Vec<f64>> {
         }
     }
     (!numbers.is_empty()).then_some(numbers)
-}
-
-/// Exactly two numeric literals from a list or tuple node.
-fn number_pair(node: &Node<'_>, source: &str) -> Option<(f64, f64)> {
-    let numbers = number_list(node, source)?;
-    match numbers.as_slice() {
-        [min, max] => Some((*min, *max)),
-        _ => None,
-    }
 }
 
 /// The raw value node of a named argument.
@@ -1095,9 +1101,18 @@ fn parse_set_camera_orientation(call: &Node<'_>, source: &str) -> StmtKind {
     }
     for (name, value) in &kwargs {
         match name.as_str() {
-            "phi" => phi = eval::as_number(value).map(radians_to_degrees),
-            "theta" => theta = eval::as_number(value).map(radians_to_degrees),
-            "zoom" => zoom = eval::as_number(value),
+            "phi" => match eval::as_number(value).filter(|n| n.is_finite()) {
+                Some(v) => phi = Some(radians_to_degrees(v)),
+                None => unsupported.push(name.clone()),
+            },
+            "theta" => match eval::as_number(value).filter(|n| n.is_finite()) {
+                Some(v) => theta = Some(radians_to_degrees(v)),
+                None => unsupported.push(name.clone()),
+            },
+            "zoom" => match eval::as_number(value).filter(|n| n.is_finite()) {
+                Some(v) => zoom = Some(v),
+                None => unsupported.push(name.clone()),
+            },
             other => unsupported.push(other.to_owned()),
         }
     }
@@ -1114,7 +1129,10 @@ fn parse_set_camera_orientation(call: &Node<'_>, source: &str) -> StmtKind {
 /// the rotation is reported as unsupported.
 fn parse_begin_camera_rotation(call: &Node<'_>, source: &str) -> StmtKind {
     let (_, kwargs) = call_arguments(call, source);
-    match kwarg(&kwargs, "rate").and_then(eval::as_number) {
+    match kwarg(&kwargs, "rate")
+        .and_then(eval::as_number)
+        .filter(|n| n.is_finite())
+    {
         Some(rate) => StmtKind::BeginCameraRotation {
             rate: radians_to_degrees(rate),
         },

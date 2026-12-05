@@ -207,7 +207,7 @@ fn strip_prefixes(s: &str) -> &str {
 fn number_literal(node: &Node<'_>, source: &str) -> Option<f64> {
     let text = text_of(node, source);
     let clean: String = text.chars().filter(|c| *c != '_').collect();
-    clean.parse::<f64>().ok()
+    clean.parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 fn eval_identifier(node: &Node<'_>, source: &str) -> Value {
@@ -315,13 +315,6 @@ fn eval_binary(node: &Node<'_>, source: &str, depth: usize) -> Value {
 
 fn apply_binary(op: &str, left: &Value, right: &Value) -> Value {
     use Value::{Num, Vec2, Vec3};
-    // A 2D vector next to a 3D one is lifted to 3D (z = 0), so mixed
-    // expressions like `RIGHT + OUT` still resolve.
-    let xyz = |value: &Value| match value {
-        Vec2 { x, y } => (*x, *y, 0.0),
-        Vec3 { x, y, z } => (*x, *y, *z),
-        _ => (0.0, 0.0, 0.0),
-    };
     match (left, right) {
         (Num(a), Num(b)) => match op {
             "+" => Num(a + b),
@@ -342,6 +335,27 @@ fn apply_binary(op: &str, left: &Value, right: &Value) -> Value {
             "*" => Vec2 { x: s * x, y: s * y },
             _ => Value::Unknown,
         },
+        (Vec3 { x, y, z }, Num(s)) => match op {
+            "*" => Vec3 {
+                x: x * s,
+                y: y * s,
+                z: z * s,
+            },
+            "/" => Vec3 {
+                x: x / s,
+                y: y / s,
+                z: z / s,
+            },
+            _ => Value::Unknown,
+        },
+        (Num(s), Vec3 { x, y, z }) => match op {
+            "*" => Vec3 {
+                x: s * x,
+                y: s * y,
+                z: s * z,
+            },
+            _ => Value::Unknown,
+        },
         (Vec2 { x: ax, y: ay }, Vec2 { x: bx, y: by }) => match op {
             "+" => Vec2 {
                 x: ax + bx,
@@ -353,9 +367,14 @@ fn apply_binary(op: &str, left: &Value, right: &Value) -> Value {
             },
             _ => Value::Unknown,
         },
-        (left, right) if matches!(left, Vec3 { .. }) || matches!(right, Vec3 { .. }) => {
-            let (ax, ay, az) = xyz(left);
-            let (bx, by, bz) = xyz(right);
+        // A 2D vector next to a 3D one is lifted to 3D (z = 0), so mixed
+        // expressions like `RIGHT + OUT` still resolve; non-vector operands
+        // stay `Unknown`.
+        (Vec3 { .. } | Vec2 { .. }, Vec3 { .. } | Vec2 { .. }) => {
+            let (Some((ax, ay, az)), Some((bx, by, bz))) = (as_vector3(left), as_vector3(right))
+            else {
+                return Value::Unknown;
+            };
             match op {
                 "+" => Vec3 {
                     x: ax + bx,
@@ -427,4 +446,70 @@ fn operator_text(node: &Node<'_>, source: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Value, apply_binary, eval};
+    use crate::pyparse;
+
+    fn eval_expr(expr: &str) -> Value {
+        let source = format!("x = {expr}\n");
+        let tree = pyparse::parse(&source);
+        let stmt = tree.root_node().named_child(0).expect("statement");
+        let assign = stmt.named_child(0).expect("assignment");
+        let rhs = assign.child_by_field_name("right").expect("rhs");
+        eval(&rhs, &source)
+    }
+
+    #[test]
+    fn scales_and_combines_vec3_without_treating_non_vectors_as_zero() {
+        assert_eq!(
+            eval_expr("2 * OUT"),
+            Value::Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 2.0,
+            }
+        );
+        assert_eq!(
+            eval_expr("OUT * 2"),
+            Value::Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 2.0,
+            }
+        );
+        assert_eq!(
+            eval_expr("OUT / 2"),
+            Value::Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.5,
+            }
+        );
+        assert_eq!(
+            eval_expr("RIGHT + 2 * OUT"),
+            Value::Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 2.0,
+            }
+        );
+        assert_eq!(eval_expr("OUT + unknown_var"), Value::Unknown);
+        assert_eq!(
+            apply_binary(
+                "+",
+                &Value::Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 1.0,
+                },
+                &Value::Unknown,
+            ),
+            Value::Unknown
+        );
+        assert_eq!(eval_expr("OUT + 2"), Value::Unknown);
+        assert_eq!(eval_expr("2 / OUT"), Value::Unknown);
+    }
 }

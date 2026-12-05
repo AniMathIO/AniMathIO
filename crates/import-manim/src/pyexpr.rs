@@ -13,6 +13,15 @@
 use crate::eval::text_of;
 use crate::pyparse::Node;
 
+/// Whether `s` is a plain ASCII Python identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+fn is_plain_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Extract the lambda's parameter names and body node. The tree parser keeps
 /// only the body, so the header (`lambda a, b:`) is recovered from the source
 /// text; Manim `Surface` callables are plain two-parameter lambdas.
@@ -22,13 +31,18 @@ pub(crate) fn lambda_parts<'t>(node: &Node<'t>, source: &str) -> Option<(Vec<Str
     }
     let body = node.child_by_field_name("body")?;
     let text = text_of(node, source);
-    let header = text.split(':').next().unwrap_or_default();
+    let header = text.split(':').next()?.trim();
+    let rest = header.strip_prefix("lambda")?.trim();
+    if rest.is_empty() {
+        return Some((Vec::new(), body));
+    }
     let mut params = Vec::new();
-    for word in header.split(|c: char| !(c.is_ascii_alphabetic() || c == '_')) {
-        if word == "lambda" || word.is_empty() {
-            continue;
+    for part in rest.split(',') {
+        let name = part.trim();
+        if !is_plain_ident(name) {
+            return None;
         }
-        params.push(word.to_owned());
+        params.push(name.to_owned());
     }
     Some((params, body))
 }
@@ -141,7 +155,7 @@ fn identifier(name: &str, params: &[String]) -> Result<String, String> {
 }
 
 /// Translate a function call: `np.sin(x)` style modules are accepted, `pow(a, b)`
-/// becomes `a ^ b`, and every other function must exist in the expression language.
+/// becomes `(a ^ b)`, and every other function must exist in the expression language.
 fn call(node: &Node<'_>, source: &str, params: &[String], depth: usize) -> Result<String, String> {
     let function = node
         .child_by_field_name("function")
@@ -172,7 +186,7 @@ fn call(node: &Node<'_>, source: &str, params: &[String], depth: usize) -> Resul
         let b = translate(b, source, params, depth + 1)?;
         let a = parens_if_operand(&a);
         let b = parens_if_operand(&b);
-        return Ok(format!("{a} ^ {b}"));
+        return Ok(format!("({a} ^ {b})"));
     }
     match name.as_str() {
         "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "ln" | "log" | "sqrt"
@@ -215,6 +229,9 @@ fn number_literal(node: &Node<'_>, source: &str) -> Result<String, String> {
     let value: f64 = text
         .parse()
         .map_err(|_| format!("numeric literal `{text}` is out of range"))?;
+    if !value.is_finite() {
+        return Err(format!("numeric literal `{text}` is out of range"));
+    }
     Ok(crate::translate::fmt_num(value))
 }
 
@@ -261,6 +278,8 @@ mod tests {
     fn lambda_parameters_map_by_position() {
         assert_eq!(translated_with("v, u", "v - u").unwrap(), "u - v");
         assert_eq!(translated_with("t, s", "t * s").unwrap(), "u * v");
+        assert_eq!(translated_with("u1, v1", "u1 + v1").unwrap(), "u + v");
+        assert_eq!(translated_with("_a2, b_3", "_a2 * b_3").unwrap(), "u * v");
         assert!(translated_with("a, b", "t").is_err());
     }
 
@@ -280,8 +299,9 @@ mod tests {
         assert_eq!(translated("-(u + v)").unwrap(), "-(u + v)");
         assert_eq!(translated("np.pi").unwrap(), "pi");
         assert_eq!(translated("1.5e1").unwrap(), "15");
-        assert_eq!(translated("pow(u, 2)").unwrap(), "u ^ 2");
-        assert_eq!(translated("pow(u + 1, 2)").unwrap(), "(u + 1) ^ 2");
+        assert_eq!(translated("pow(u, 2)").unwrap(), "(u ^ 2)");
+        assert_eq!(translated("pow(u + 1, 2)").unwrap(), "((u + 1) ^ 2)");
+        assert_eq!(translated("pow(u, 2) ** 3").unwrap(), "(u ^ 2) ^ 3");
         assert_eq!(translated("2 * pi * u").unwrap(), "2 * pi * u");
         assert_eq!(
             translated("0.5 * np.sin(2 * u + v)").unwrap(),
@@ -302,5 +322,6 @@ mod tests {
                 .contains("conditional_expression")
         );
         assert!(translated("w").unwrap_err().contains("unknown name `w`"));
+        assert!(translated("1e309").unwrap_err().contains("out of range"));
     }
 }
