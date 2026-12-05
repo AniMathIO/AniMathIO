@@ -925,16 +925,37 @@ functions `sin cos tan asin acos atan exp ln log sqrt abs floor`; names must be 
 `cos(t), sin(t), 1` work. A syntax error, a wrong component count or an unknown colour returns an
 `invalid-input` diagnostic naming the parameter, and the clip shows as an error clip.
 
-manim mapping, for the `import-manim` 3D subset:
+manim mapping, for the `import-manim` 3D subset (implemented in the importer): a `ThreeDScene`
+imports like any scene, with one `math-3d` clip per 3D mobject, timed exactly like the 2D
+mobjects (`self.add`, `self.play(Create(...))`, `self.wait`).
 
-- `ThreeDAxes(x_range=[a, b, s], ...)` sets `axes = true` and `x_range = "a, b, s"` (likewise y, z).
+- `ThreeDAxes(x_range=[a, b, s], ...)` sets `axes = true` and `x_range = "a, b, s"` (likewise y, z;
+  ranges the script omits keep the plugin defaults).
 - `Sphere(radius=r)` sets `object = sphere`, `size = r`; `Cube(side_length=s)` sets
   `object = cube`, `size = s`; `Torus(major_radius=R, minor_radius=r)` sets `object = torus`,
-  `size = R`, `tube_radius = r`. `move_to` / `shift` go to `center_x/y/z`.
+  `size = R`, `tube_radius = r` (`minor_radius` defaults to `R / 4`, as in manim). `move_to` /
+  `shift` go to `center_x/y/z` (including depth: `OUT` and `IN` shift z), and a static `scale`
+  multiplies the mapped sizes. An animated `shift`/`move_to` keyframes `center_x/y/z`.
 - `Surface(lambda u, v: ..., u_range=[...], v_range=[...])` sets `object = parametric` with
-  the three expressions and ranges.
+  the three expressions and ranges. The lambda body is translated mechanically: `**` becomes
+  `^`, NumPy and `math` function calls lose the module prefix (`sin(u)`), `pow(a, b)` becomes
+  `a ^ b`, `PI` and `np.pi` become `pi`, and the lambda's parameters map to `u` and `v`
+  positionally. A construct the expression language cannot express (unknown functions such as
+  `maximum`, conditionals, unknown names) warns clearly and skips that mobject.
 - `set_camera_orientation(phi=p * DEGREES, theta=q * DEGREES, zoom=z)` sets `phi = p`,
-  `theta = q`, `zoom = z`; `begin_ambient_camera_rotation(rate=r)` sets `spin = r` in deg/s.
+  `theta = q`, `zoom = z`; `begin_ambient_camera_rotation(rate=r)` sets `spin = r` in deg/s and
+  `stop_ambient_camera_rotation()` sets it back to 0. Angles arrive in radians and are converted
+  to degrees. Every imported 3D clip carries the camera explicitly, starting from manim's
+  `ThreeDCamera` default (`phi = 0`, `theta = -90`), so the result never depends on plugin
+  defaults. The last camera call in `construct` wins; animating the camera mid-scene is not
+  attempted.
+
+Other 3D mobjects (`Cylinder`, `Cone`, `Prism`, `ParametricFunction`, `Dot3D`, `Line3D`,
+`Arrow3D`, ...) and camera options (`gamma` roll, `focal_distance`, focus position,
+`move_camera`) are skipped with one clear warning naming the mobject or option. `Cylinder`
+and `Cone` exist in the parameter table above but are not in the importer mapping yet.
+`GrowFromCenter` on a 3D mobject approximates to an opacity fade (a transform scale would zoom
+the whole canvas-sized frame).
 
 One clip holds one object; several manim mobjects become several clips with the same camera.
 

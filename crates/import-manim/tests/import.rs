@@ -747,3 +747,393 @@ class S(Scene):
     );
     assert!(tracks(&project).is_empty());
 }
+
+// ---------- ThreeDScene: the `math-3d` mapping ----------
+
+/// The sample `ThreeDScene` script behind the replay and golden tests.
+const THREE_D_SCENE: &str = r"
+from manim import *
+
+class Orbit(ThreeDScene):
+    def construct(self):
+        self.set_camera_orientation(phi=75 * DEGREES, theta=-45 * DEGREES, zoom=1.5)
+        axes = ThreeDAxes(x_range=[-3, 3, 1], y_range=[-3, 3, 1], z_range=[-2, 2, 1])
+        ball = Sphere(radius=1.2).shift([0, 0, 1.5])
+        box = Cube(side_length=1).move_to([2.5, 2.5, 0.5])
+        ring = Torus(major_radius=2, minor_radius=0.4)
+        wave = Surface(
+            lambda u, v: (u, v, 0.5 * np.sin(u) * np.cos(v)),
+            u_range=[-3, 3],
+            v_range=[-3, 3],
+        )
+        self.add(axes)
+        self.play(Create(ball))
+        self.add(box)
+        self.play(Create(ring), Create(wave))
+        self.wait(1)
+";
+
+/// The plugin json of the single clip on the track named `name`.
+fn plugin_params(project: &Project, name: &str) -> (String, serde_json::Value) {
+    for track in project.tracks() {
+        if track.name() != name {
+            continue;
+        }
+        let clip = track.clips().values().next().expect("one clip");
+        let ClipKind::Plugin { plugin_id, params } = &clip.kind else {
+            panic!("track {name}: expected a plugin clip, got {:?}", clip.kind);
+        };
+        return (plugin_id.clone(), params.clone());
+    }
+    panic!("no track named {name}");
+}
+
+fn assert_json_close(params: &serde_json::Value, pointer: &str, expected: f64) {
+    let actual = params
+        .pointer(pointer)
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or_else(|| panic!("{pointer}: missing or not a number: {params}"));
+    assert!(
+        (actual - expected).abs() < 1e-9,
+        "{pointer}: expected {expected}, got {actual}"
+    );
+}
+
+#[test]
+fn imports_three_d_axes_onto_a_math_3d_clip() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        axes = ThreeDAxes(x_range=[-3, 3, 1], y_range=[-3, 3.5], z_range=[-2, 2])
+        self.add(axes)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    let clips = tracks(&project);
+    assert_eq!(clips.len(), 1);
+    let (plugin_id, params) = plugin_params(&project, "axes");
+    assert_eq!(plugin_id, "org.animathio.math-3d");
+    assert_eq!(params["object"], "none");
+    assert_eq!(params["axes"], true);
+    assert_eq!(params["x_range"], "-3, 3, 1");
+    assert_eq!(params["y_range"], "-3, 3.5");
+    assert_eq!(params["z_range"], "-2, 2");
+    // Manim's ThreeDCamera starts looking straight down.
+    assert_json_close(&params, "/phi", 0.0);
+    assert_json_close(&params, "/theta", -90.0);
+    assert_json_close(&params, "/zoom", 1.0);
+    assert_json_close(&params, "/spin", 0.0);
+    // Raster clips keep a neutral transform; the timeline still matches `self.wait`.
+    assert_eq!(
+        clips[0].1.range,
+        animathio_core::TimeRange::new(Time(0), Time(ticks(1.0))).unwrap()
+    );
+    assert_close(clips[0].1.transform.x, 0.5);
+    assert_close(clips[0].1.transform.scale_x, 1.0);
+}
+
+#[test]
+fn maps_sphere_cube_and_torus_sizes_and_positions() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        ball = Sphere(radius=1.2).shift([0, 0, 1.5])
+        box = Cube(side_length=1).move_to([2.5, -2.5, 0.5])
+        ring = Torus(major_radius=2, minor_radius=0.4).shift(OUT)
+        grown = Sphere(radius=1).scale(2)
+        self.add(ball, box, ring, grown)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    assert_eq!(tracks(&project).len(), 4);
+
+    let (plugin_id, params) = plugin_params(&project, "ball");
+    assert_eq!(plugin_id, "org.animathio.math-3d");
+    assert_eq!(params["object"], "sphere");
+    assert_eq!(params["axes"], false);
+    assert_json_close(&params, "/size", 1.2);
+    assert_json_close(&params, "/center_x", 0.0);
+    assert_json_close(&params, "/center_y", 0.0);
+    assert_json_close(&params, "/center_z", 1.5);
+
+    let (_, params) = plugin_params(&project, "box");
+    assert_eq!(params["object"], "cube");
+    assert_json_close(&params, "/size", 1.0);
+    assert_json_close(&params, "/center_x", 2.5);
+    assert_json_close(&params, "/center_y", -2.5);
+    assert_json_close(&params, "/center_z", 0.5);
+
+    let (_, params) = plugin_params(&project, "ring");
+    assert_eq!(params["object"], "torus");
+    assert_json_close(&params, "/size", 2.0);
+    assert_json_close(&params, "/tube_radius", 0.4);
+    assert_json_close(&params, "/center_z", 1.0);
+
+    // A static `scale` multiplies the mapped size.
+    let (_, params) = plugin_params(&project, "grown");
+    assert_eq!(params["object"], "sphere");
+    assert_json_close(&params, "/size", 2.0);
+}
+
+#[test]
+fn maps_a_surface_lambda_onto_parametric_expressions() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        wave = Surface(
+            lambda u, v: (u, v, 0.5 * np.sin(u) * np.cos(v)),
+            u_range=[-3, 3],
+            v_range=[-3, 3],
+        )
+        self.add(wave)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    let (plugin_id, params) = plugin_params(&project, "wave");
+    assert_eq!(plugin_id, "org.animathio.math-3d");
+    assert_eq!(params["object"], "parametric");
+    assert_eq!(params["x_expr"], "u");
+    assert_eq!(params["y_expr"], "v");
+    assert_eq!(params["z_expr"], "0.5 * sin(u) * cos(v)");
+    assert_eq!(params["u_range"], "-3, 3");
+    assert_eq!(params["v_range"], "-3, 3");
+    assert_eq!(params["axes"], false);
+}
+
+#[test]
+fn warns_when_a_surface_lambda_cannot_be_translated() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        bad = Surface(lambda u, v: (u, v, np.maximum(u, v)))
+        self.add(bad)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].message.contains("Surface") && warnings[0].message.contains("maximum"),
+        "expected a clear lambda warning: {:?}",
+        warnings[0].message
+    );
+    assert!(tracks(&project).is_empty());
+}
+
+#[test]
+fn keeps_one_clean_warning_for_unmapped_3d_mobjects() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        tube = Cylinder(radius=1, height=2)
+        self.add(tube)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .message
+            .contains("3D mobject `Cylinder` is not supported by the math-3d mapping"),
+        "got {:?}",
+        warnings[0].message
+    );
+    assert!(tracks(&project).is_empty());
+}
+
+#[test]
+fn maps_camera_orientation_and_ambient_rotation_onto_every_3d_clip() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        self.set_camera_orientation(phi=75 * DEGREES, theta=-45 * DEGREES, zoom=1.5, gamma=0)
+        self.begin_ambient_camera_rotation(rate=0.05)
+        a = Sphere(radius=1)
+        b = Cube(side_length=1)
+        self.add(a, b)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    // `gamma` (camera roll) is named explicitly in the warning.
+    assert_eq!(report.warnings().len(), 1, "{:?}", report.warnings());
+    assert!(
+        report.warnings()[0].message.contains("gamma"),
+        "got {:?}",
+        report.warnings()[0].message
+    );
+    assert_eq!(tracks(&project).len(), 2);
+    for name in ["a", "b"] {
+        let (_, params) = plugin_params(&project, name);
+        assert_json_close(&params, "/phi", 75.0);
+        assert_json_close(&params, "/theta", -45.0);
+        assert_json_close(&params, "/zoom", 1.5);
+        assert_json_close(&params, "/spin", 0.05 * 180.0 / std::f64::consts::PI);
+    }
+}
+
+#[test]
+fn replays_a_three_d_scene_into_deterministic_math_3d_clips() {
+    let import = || import_manim_with_options(THREE_D_SCENE, &ManimOptions::default()).unwrap();
+    let (project, assets, report) = import();
+    assert!(assets.is_empty());
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    // One clip per mobject, in declaration order, timed like 2D clips:
+    // `axes` appears at 0, `ball` at 0 (Create), `box` at 1, `ring`/`wave` at 1.
+    let clips = tracks(&project);
+    assert_eq!(clips.len(), 5);
+    assert_eq!(project.tracks()[0].name(), "axes");
+    assert_eq!(project.tracks()[1].name(), "ball");
+    assert_eq!(project.tracks()[4].name(), "wave");
+    assert_eq!(clips[0].1.range.start, Time(0));
+    assert_eq!(clips[1].1.range.start, Time(0));
+    assert_eq!(clips[2].1.range.start, Time(ticks(1.0)));
+    assert_eq!(clips[4].1.range.start, Time(ticks(1.0)));
+    for (track, clip) in &clips {
+        let ClipKind::Plugin { plugin_id, .. } = &clip.kind else {
+            panic!("track {track:?}: expected a plugin clip");
+        };
+        assert_eq!(plugin_id, "org.animathio.math-3d");
+    }
+
+    // The documented manim mapping, verbatim in the clip params.
+    let (_, params) = plugin_params(&project, "axes");
+    assert_eq!(params["object"], "none");
+    assert_eq!(params["axes"], true);
+    assert_eq!(params["x_range"], "-3, 3, 1");
+    assert_eq!(params["z_range"], "-2, 2, 1");
+    let (_, params) = plugin_params(&project, "ball");
+    assert_eq!(params["object"], "sphere");
+    assert_json_close(&params, "/size", 1.2);
+    assert_json_close(&params, "/center_z", 1.5);
+    let (_, params) = plugin_params(&project, "box");
+    assert_eq!(params["object"], "cube");
+    let (_, params) = plugin_params(&project, "ring");
+    assert_eq!(params["object"], "torus");
+    assert_json_close(&params, "/tube_radius", 0.4);
+    let (_, params) = plugin_params(&project, "wave");
+    assert_eq!(params["object"], "parametric");
+    assert_eq!(params["z_expr"], "0.5 * sin(u) * cos(v)");
+    for name in ["axes", "ball"] {
+        let (_, params) = plugin_params(&project, name);
+        assert_json_close(&params, "/phi", 75.0);
+        assert_json_close(&params, "/theta", -45.0);
+        assert_json_close(&params, "/zoom", 1.5);
+    }
+
+    // Re-importing the same script produces byte-identical commands.
+    let (again, _, _) = import();
+    let json = serde_json::to_string(&project.rebuild_commands()).unwrap();
+    let json_again = serde_json::to_string(&again.rebuild_commands()).unwrap();
+    assert_eq!(json, json_again);
+}
+
+/// Render the resolved frame of the imported sample scene and compare it to a
+/// committed golden, like the `math-3d` plugin goldens do.
+#[test]
+fn renders_the_imported_three_d_scene_to_the_golden_frame() {
+    let (project, _, report) =
+        import_manim_with_options(THREE_D_SCENE, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    let size = (320, 180);
+    let time = Time(ticks(2.0));
+    let scene = animathio_core::evaluate(&project, time);
+    let resolved = animathio_plugin_host::test_support::resolve(&scene, size);
+    assert_eq!(resolved.clips.len(), 5);
+    for clip in &resolved.clips {
+        assert!(
+            matches!(&clip.kind, ClipKind::Raster(_)),
+            "expected every 3D clip to resolve to a raster frame, got {:?}",
+            clip.kind
+        );
+    }
+    // Render the resolved scene through the CPU renderer, as preview does.
+    let mut ctx = animathio_render::RenderCtx::new(
+        animathio_render::CpuBackend::default(),
+        animathio_render::PlaceholderFrameSource::default(),
+    );
+    let frame = animathio_render::render(&resolved, &mut ctx, size)
+        .unwrap()
+        .pixels;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join("math-3d-import-three-d-scene.png");
+    if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image::RgbaImage::from_raw(size.0, size.1, frame.clone())
+            .unwrap()
+            .save(&path)
+            .unwrap();
+    }
+    let expected = image::open(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}; regenerate with UPDATE_GOLDEN=1", path.display()))
+        .to_rgba8();
+    assert_eq!(expected.dimensions(), size);
+    let differences = expected
+        .as_raw()
+        .iter()
+        .zip(&frame)
+        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .count();
+    assert_eq!(
+        differences, 0,
+        "golden mismatch; regenerate with UPDATE_GOLDEN=1"
+    );
+}
+
+#[test]
+fn maps_height_fields_stops_and_empty_camera_calls() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        self.set_camera_orientation()
+        self.begin_ambient_camera_rotation(rate=0.1)
+        self.stop_ambient_camera_rotation()
+        hill = Surface(lambda u, v: np.sin(u) * v, u_range=[0, TAU], v_range=[0, 2])
+        self.add(hill)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    let (_, params) = plugin_params(&project, "hill");
+    // A single-expression lambda is a height field z(u, v) over the square.
+    assert_eq!(params["object"], "parametric");
+    assert_eq!(params["x_expr"], "u");
+    assert_eq!(params["y_expr"], "v");
+    assert_eq!(params["z_expr"], "sin(u) * v");
+    assert_eq!(params["u_range"], "0, 6.283185307179586");
+    assert_eq!(params["v_range"], "0, 2");
+    // Stopping the ambient rotation returns the spin to zero.
+    assert_json_close(&params, "/spin", 0.0);
+}
+
+#[test]
+fn move_camera_keeps_a_clean_warning() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        ball = Sphere(radius=1)
+        self.add(ball)
+        self.move_camera(phi=60 * DEGREES, run_time=1)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .message
+            .contains("unsupported self method: self.move_camera"),
+        "got {:?}",
+        warnings[0].message
+    );
+    // The sphere itself still imports.
+    let (_, params) = plugin_params(&project, "ball");
+    assert_eq!(params["object"], "sphere");
+}
