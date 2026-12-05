@@ -15,6 +15,20 @@ jobs:
   release-plz:
     name: Open release PR
     runs-on: ubuntu-latest
+    # Run strictly after the `release` job, never beside it. Both jobs trigger
+    # on every push to main, and on the push that merges a release PR the
+    # `release` job pushes the new vX.Y.Z tag seconds after its checkout.
+    # `release-pr` only sees the tags that exist when it runs, so when it wins
+    # that race it treats the version merged seconds earlier as unreleased and
+    # re-opens a duplicate release PR for it. That produced PR #441
+    # ("2.4.1 -> 2.5.0" re-proposed right after #433 tagged v2.5.0; its only
+    # real content was pending dependency bumps from dependencies_update plus
+    # the flatpak-sources commit). The same artifact appeared for v2.0.1
+    # (#270, #276) and v2.3.1 (#386). The race usually stays invisible because
+    # the changelog is already up to date and the duplicate PR would be empty
+    # (this is what happened in the run after #427 merged). With `needs`, the
+    # tag always exists before `release-pr` decides what is unreleased.
+    needs: release
     steps:
       # RELEASE_PLZ_TOKEN (a PAT; see docs/release-checklist.md section 2) is
       # preferred over the default GITHUB_TOKEN: PRs opened and commits pushed
