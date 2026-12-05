@@ -131,9 +131,9 @@ dependencies = [
 
 [[package]]
 name = "ahash"
-version = "0.8.15"
+version = "0.8.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
+checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
  "const-random",
@@ -225,7 +225,7 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
 name = "animathio"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-assist",
  "animathio-audio",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-assist"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-audio"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-core",
  "arc-swap",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-bridge"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-control",
  "animathio-core",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-cli"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-control",
  "animathio-core",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-control"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-core"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "blake3",
  "proptest",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-export"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-format"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-core",
  "animathio-plugin-api",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-import-manim"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-import-v1"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-media"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-plugin-api"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-core",
  "semver",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-plugin-host"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-core",
  "animathio-import-manim",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-render"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -526,14 +526,14 @@ dependencies = [
 
 [[package]]
 name = "animathio-text-layout"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "parley",
 ]
 
 [[package]]
 name = "animathio-transcribe"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-typeset"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "blake3",
  "kurbo",
@@ -2783,7 +2783,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3291,11 +3291,11 @@ dependencies = [
 
 [[package]]
 name = "fontconfig-parser"
-version = "0.5.8"
+version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbc773e24e02d4ddd8395fd30dc147524273a83e54e0f312d986ea30de5f5646"
+checksum = "371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd"
 dependencies = [
- "roxmltree 0.20.0",
+ "roxmltree",
 ]
 
 [[package]]
@@ -7776,7 +7776,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8361,12 +8361,6 @@ dependencies = [
 
 [[package]]
 name = "roxmltree"
-version = "0.20.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
-
-[[package]]
-name = "roxmltree"
 version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
@@ -8555,7 +8549,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8633,7 +8627,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8837,7 +8831,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8"
 dependencies = [
  "annotate-snippets",
- "base64 0.22.1",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -9019,9 +9013,9 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "signal-hook-registry"
-version = "1.4.8"
+version = "1.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
+checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
 dependencies = [
  "errno",
  "libc",
@@ -9766,9 +9760,9 @@ dependencies = [
 
 [[package]]
 name = "sync_wrapper"
-version = "1.0.2"
+version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
+checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 dependencies = [
  "futures-core",
 ]
@@ -9908,10 +9902,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10516,7 +10510,7 @@ dependencies = [
  "rayon",
  "regex",
  "regex-syntax 0.8.12",
- "roxmltree 0.21.2",
+ "roxmltree",
  "rust_decimal",
  "rustc-hash 2.1.4",
  "rustybuzz",
@@ -10880,7 +10874,7 @@ dependencies = [
  "kurbo",
  "log",
  "pico-args",
- "roxmltree 0.21.2",
+ "roxmltree",
  "rustybuzz",
  "simplecss",
  "siphasher",
@@ -10909,7 +10903,7 @@ dependencies = [
  "kurbo",
  "log",
  "pico-args",
- "roxmltree 0.21.2",
+ "roxmltree",
  "simplecss",
  "siphasher",
  "skrifa 0.44.0",
@@ -12160,7 +12154,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12745,7 +12739,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -13304,7 +13298,7 @@ version = "0.4.0-zed"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c0b46ed118eba34d9ba53d94ddc0b665e0e06a2cf874cfa2dd5dec278148642"
 dependencies = [
- "ahash 0.8.15",
+ "ahash 0.8.16",
  "hashbrown 0.14.5",
  "log",
  "x11rb",

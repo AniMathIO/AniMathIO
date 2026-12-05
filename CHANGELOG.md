@@ -4,6 +4,22 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.5.0](https://github.com/AniMathIO/AniMathIO/compare/v2.4.1...v2.5.0) - 2026-12-05
+
+
+### Added
+
+- *(import-manim)* Map ThreeDScene mobjects and camera onto math-3d ([#440](https://github.com/AniMathIO/AniMathIO/pull/440))
+- *(plugins)* Math-3d raster-source plugin with orbit camera ([#439](https://github.com/AniMathIO/AniMathIO/pull/439))
+- *(plugins)* Opt-in asset-read import and glTF viewer (ABI 1.5.0) ([#438](https://github.com/AniMathIO/AniMathIO/pull/438))
+
+### Fixed
+
+- Preserve browsed export paths with tabs ([#432](https://github.com/AniMathIO/AniMathIO/pull/432))
+- Keep remaining plugin calls off the UI thread ([#434](https://github.com/AniMathIO/AniMathIO/pull/434))
+- Retry temporary plugin failures with backoff ([#435](https://github.com/AniMathIO/AniMathIO/pull/435))
+
+
 ## [2.4.1](https://github.com/AniMathIO/AniMathIO/compare/v2.4.0...v2.4.1) - 2026-12-05
 
 
