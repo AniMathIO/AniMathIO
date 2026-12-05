@@ -8,7 +8,7 @@
   <developer id="com.animathio"><name>AniMathIO contributors</name></developer>
   <description>
     <p>AniMathIO combines a multi-track video editor with sandboxed plugins for text, LaTeX, graphs and animation. Arrange media, animate transforms with keyframes, mix audio, and export videos using the same rendering engine as the preview.</p>
-    <p>The desktop application includes the command-line renderer and eight first-party plugins.</p>
+    <p>The desktop application includes the command-line renderer and nine first-party plugins.</p>
   </description>
   <launchable type="desktop-id">com.animathio.AniMathIO.desktop</launchable>
   <url type="homepage">https://animathio.com</url>

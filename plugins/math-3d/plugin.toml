@@ -1,0 +1,7 @@
+api_version = "1.4.0"
+id = "org.animathio.math-3d"
+name = "Math 3D"
+version = "1.0.0"
+description = "3D math scenes: parametric surfaces and solids, 3D axes and vectors, keyframeable orbit camera"
+kinds = ["raster-source"]
+capabilities = []

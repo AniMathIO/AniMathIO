@@ -53,7 +53,7 @@ not docs-only, so a stale file fails there with the regeneration command rather
 than at the next Flatpak build. On Renovate and release-plz pull requests `.github/workflows/flatpak-sources.yml` regenerates the file automatically and pushes a bot commit. The source directory is the current
 checkout; Flathub submission must replace it with a pinned release source.
 
-The build installs both binaries and eight plugin bundles under
+The build installs both binaries and nine plugin bundles under
 `/app/lib/animathio/plugins`, which executable-relative discovery already trusts.
 This initial package omits the optional whisper engine. It includes the core
 subtitle import/editing functionality, but model-backed transcription is unavailable.

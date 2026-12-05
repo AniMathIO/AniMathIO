@@ -1367,6 +1367,16 @@ pub(super) fn plugin_param_visible(
     if plugin_id == "org.animathio.shapes" && param == "path" {
         return value_of("shape").as_deref() == Some("path");
     }
+    if plugin_id == "org.animathio.math-3d" {
+        // Object-specific fields only show for the objects that use them.
+        let object = value_of("object").unwrap_or_else(|| "sphere".into());
+        return match param {
+            "x_expr" | "y_expr" | "z_expr" | "u_range" | "v_range" => object == "parametric",
+            "height" => matches!(object.as_str(), "cylinder" | "cone"),
+            "tube_radius" => object == "torus",
+            _ => true,
+        };
+    }
     true
 }
 

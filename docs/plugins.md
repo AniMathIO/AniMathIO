@@ -880,6 +880,69 @@ Two examples use it. Neither is shipped as a bundle:
   uses it. A `.glb` without external references is kept byte for byte. The import is checked
   with the viewer's own loader, so its warnings list what the viewer will skip.
 
+## First-party 3D: `plugins/math-3d`
+
+`org.animathio.math-3d` (1.0.0, `api_version = "1.4.0"`) is the shipped raster-source plugin for
+3D math scenes: a solid or parametric surface, 3D axes and vectors from the origin, seen through a
+keyframeable orbit camera. It rasterizes z-buffered triangles in the sandbox (Gouraud lighting
+with manim's default light position, two-sided surfaces, 2x2 supersampling by default), so CPU
+preview, GPU preview and export get the same pixels and frames are a pure function of the
+parameters and time. Coordinates are world units in manim's conventions: z is up and the frame is
+8 units tall at `zoom = 1` (like manim's `frame_height`), so a manim scene maps onto the
+parameters without unit conversion.
+
+| Parameter | Type (default) | Meaning |
+| --- | --- | --- |
+| `phi` | number, deg (70) | Camera polar angle from +z, as in manim's `set_camera_orientation(phi=...)`. 0 looks straight down. |
+| `theta` | number, deg (-60) | Camera azimuth around z. manim's 2D-looking default is `phi = 0`, `theta = -90`. |
+| `spin` | number, deg/s (0) | Adds `spin * t` to `theta`: manim's `begin_ambient_camera_rotation(rate=...)` with the rate converted from rad/s. |
+| `zoom` | number (1) | Magnification; the visible frame height is `8 / zoom` units. |
+| `focal_distance` | number (20) | Camera distance for the perspective projection (manim's default is 20). |
+| `object` | enum (`sphere`) | `none`, `sphere`, `cube`, `torus`, `cylinder`, `cone` or `parametric`. |
+| `size` | number (1) | Sphere radius, cube side length, torus major radius, cylinder/cone base radius. |
+| `height` | number (2) | Cylinder and cone height, centred on `center_z`. |
+| `tube_radius` | number (0.35) | Torus minor radius. |
+| `center_x`, `center_y`, `center_z` | number (0) | Object centre. Axes and vectors stay at the origin. |
+| `color`, `color2` | color (manim BLUE_D / BLUE_E) | Fill colours; with `checkerboard` they alternate per grid cell (per face on a cube). |
+| `checkerboard` | bool (true) | Alternate `color` and `color2`, like manim's `Surface` checkerboard. |
+| `opacity` | number 0..1 (1) | Fill opacity. |
+| `resolution` | number 2..96 (24) | Grid cells per parameter direction (twice that around spheres, tori, cylinders and cones). |
+| `mesh` | bool (true) | Faint light-grey cell borders, like manim's surface strokes. |
+| `x_expr`, `y_expr`, `z_expr` | string (`u`, `v`, `0.5 sin(u) cos(v)`) | Parametric surface for `object = parametric`, in `u`, `v` and `t` (seconds). |
+| `u_range`, `v_range` | string (`-3, 3`) | Parameter ranges `min, max`. |
+| `axes` | bool (true) | Draw 3D axes with arrow tips and unit ticks (no number labels). |
+| `x_range`, `y_range`, `z_range` | string (`-4, 4, 1`; z `-3, 3, 1`) | Axis extent and tick step, `min, max[, step]`, as in manim's `ThreeDAxes(x_range=[...])`. |
+| `axis_color` | color (white) | Axis colour. |
+| `vectors` | string (empty) | `x, y, z [#rrggbb]` items separated by `;`, drawn as arrows from the origin; at most 16. |
+| `vector_color` | color (manim YELLOW) | Colour of vectors without their own `#rrggbb`. |
+| `vector_scale` | number 0..1 (1) | Scales every vector, so keyframing it 0 to 1 grows the arrows. |
+| `quality` | enum (`standard`) | `draft` (no supersampling), `standard` (2x2) or `high` (3x3 up to 1 Mpx, else 2x2). |
+
+All number, colour and bool parameters are keyframeable. Expressions accept `+ - * / ^`,
+parentheses, implicit multiplication (`2u`, `0.5 sin(u)`), the constants `pi` and `e` and the
+functions `sin cos tan asin acos atan exp ln log sqrt abs floor`; names must be separated
+(`u*v` or `u v`, not `uv`). Range and vector components are expressions too, so `0, 2pi` and
+`cos(t), sin(t), 1` work. A syntax error, a wrong component count or an unknown colour returns an
+`invalid-input` diagnostic naming the parameter, and the clip shows as an error clip.
+
+manim mapping, for the `import-manim` 3D subset:
+
+- `ThreeDAxes(x_range=[a, b, s], ...)` sets `axes = true` and `x_range = "a, b, s"` (likewise y, z).
+- `Sphere(radius=r)` sets `object = sphere`, `size = r`; `Cube(side_length=s)` sets
+  `object = cube`, `size = s`; `Torus(major_radius=R, minor_radius=r)` sets `object = torus`,
+  `size = R`, `tube_radius = r`. `move_to` / `shift` go to `center_x/y/z`.
+- `Surface(lambda u, v: ..., u_range=[...], v_range=[...])` sets `object = parametric` with
+  the three expressions and ranges.
+- `set_camera_orientation(phi=p * DEGREES, theta=q * DEGREES, zoom=z)` sets `phi = p`,
+  `theta = q`, `zoom = z`; `begin_ambient_camera_rotation(rate=r)` sets `spin = r` in deg/s.
+
+One clip holds one object; several manim mobjects become several clips with the same camera.
+
+Known limits: translucent surfaces show only their nearest layer (no depth sorting), axes have
+no number labels, and there is no `gamma` (camera roll) or lighting control. Cost scales with
+the canvas and `quality`: a 1920x1080 frame of a resolution-96 surface fits the default sandbox
+budget.
+
 ## Building an `.amplugin`
 
 Each first-party plugin is its own standalone Cargo workspace (it has an empty
@@ -1361,14 +1424,14 @@ scale with it. Normalized shapes remain static unless their parameters are keyfr
 
 All first-party components and the `hello` example are built against ABI 1.5.0 and declare
 `api_version = "1.2.0"` except the text plugin, which declares `"1.3.0"` (it imports the glyph
-layout). The `orbit-sphere` example declares `"1.4.0"` (the raster-source world), and the
+layout). The `orbit-sphere` example and `math-3d` declare `"1.4.0"` (the raster-source world), and the
 `gltf-viewer` example declares `"1.5.0"` with the `asset-read` capability. A package only needs the ABI of the newest world it uses: the host resolves a 1.x
 component's imports on the major version, so a plain source plugin built with the 1.4 WIT
 still declares the older minor and keeps loading on a 1.2 host. LaTeX selects
 `colored-source-plugin` and text `text-layout-source-plugin`; other source plugins retain
 `source-plugin`. Plugin versions: animations 1.2.0, audio-basic 1.2.0, effects-basic 1.1.0
 (the clipped slide), graph 1.5.0, import-manim 1.0.0, latex 1.3.0 (per-path inline color,
-normalized sizing, strict validation and preserved glyph holes), shapes 1.1.0, text 1.4.1
+normalized sizing, strict validation and preserved glyph holes), math-3d 1.0.0, shapes 1.1.0, text 1.4.1
 (per-character slide, weighted and Inter text, word highlight that keeps the spaces), trap 1.0.0
 and the examples 1.0.0. The frozen 1.0
 fixture and the explicit 0.2.x adapter retain older binaries; 0.1 packages are rejected.

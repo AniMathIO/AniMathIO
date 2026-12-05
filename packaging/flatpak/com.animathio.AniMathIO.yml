@@ -51,7 +51,7 @@ modules:
       - install -Dm755 target/release/animathio-cli /app/bin/animathio-cli
       - install -d /app/lib/animathio/plugins
       - install -m644 target/plugins/*.amplugin /app/lib/animathio/plugins/
-      - test "$(find /app/lib/animathio/plugins -name '*.amplugin' | wc -l)" = 8
+      - test "$(find /app/lib/animathio/plugins -name '*.amplugin' | wc -l)" = 9
       - install -Dm644 packaging/flatpak/com.animathio.AniMathIO.desktop /app/share/applications/com.animathio.AniMathIO.desktop
       - install -Dm644 packaging/flatpak/com.animathio.AniMathIO.metainfo.xml /app/share/metainfo/com.animathio.AniMathIO.metainfo.xml
       - for size in 32 64 128 256 512; do install -Dm644 apps/animathio/assets/icons/${size}x${size}.png /app/share/icons/hicolor/${size}x${size}/apps/com.animathio.AniMathIO.png; done

@@ -648,6 +648,7 @@ pub(super) fn kind_display(kind: &ClipKind) -> String {
             "org.animathio.shapes" => "Shape".into(),
             "org.animathio.latex" => "LaTeX".into(),
             "org.animathio.graph" => "Graph".into(),
+            "org.animathio.math-3d" => "Math 3D".into(),
             other => sentence_case(other.rsplit('.').next().unwrap_or(other)),
         },
         ClipKind::Vector(_) => "Vector".into(),
