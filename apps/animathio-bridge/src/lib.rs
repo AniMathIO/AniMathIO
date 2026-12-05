@@ -263,35 +263,39 @@ impl Bridge {
         &self,
         spec: RunSpec,
         output_dir: &Path,
-    ) -> Result<(RunOutput, RenderOutput), CallToolResult> {
+    ) -> Result<(RunOutput, RenderOutput), Box<CallToolResult>> {
         let program = spec.program.clone();
         let run = tokio::task::spawn_blocking(move || runner::run(&spec))
             .await
-            .map_err(|e| failure(&json!({"error": format!("renderer task failed: {e}")})))?
-            .map_err(|e| failure(&json!({"error": e.to_string()})))?;
+            .map_err(|e| {
+                Box::new(failure(
+                    &json!({"error": format!("renderer task failed: {e}")}),
+                ))
+            })?
+            .map_err(|e| Box::new(failure(&json!({"error": e.to_string()}))))?;
         if !run.success {
             let reason = if run.timed_out {
                 "the renderer timed out and was stopped".to_owned()
             } else {
                 format!("the renderer exited with {:?}", run.exit_code)
             };
-            return Err(failure(&json!({
+            return Err(Box::new(failure(&json!({
                 "error": reason,
                 "output_dir": output_dir,
                 "renderer": renderer_json(&program, &run, usize::MAX),
-            })));
+            }))));
         }
         let dir = output_dir.to_path_buf();
         let found = tokio::task::spawn_blocking(move || frames::find_output(&dir))
             .await
-            .map_err(|e| failure(&json!({"error": format!("scan task failed: {e}")})))?;
+            .map_err(|e| Box::new(failure(&json!({"error": format!("scan task failed: {e}")}))))?;
         match found {
             Ok(output) => Ok((run, output)),
-            Err(error) => Err(failure(&json!({
+            Err(error) => Err(Box::new(failure(&json!({
                 "error": error,
                 "output_dir": output_dir,
                 "renderer": renderer_json(&program, &run, usize::MAX),
-            }))),
+            })))),
         }
     }
 
@@ -490,7 +494,7 @@ impl Bridge {
         };
         let (run, output) = match self.render(spec, &output_dir).await {
             Ok(done) => done,
-            Err(result) => return Ok(result),
+            Err(result) => return Ok(*result),
         };
         let scene = renderers::parse_blender_marker(&run.markers);
         let source = script
@@ -552,7 +556,7 @@ impl Bridge {
         };
         let (run, output) = match self.render(spec, &output_dir).await {
             Ok(done) => done,
-            Err(result) => return Ok(result),
+            Err(result) => return Ok(*result),
         };
         let fps = renderers::manim_frame_rate(quality, p.fps);
         let frame_rate = FrameRate::new(fps, 1).ok();
