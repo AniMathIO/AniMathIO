@@ -1,0 +1,7 @@
+api_version = "1.1.0"
+id = "com.example.import-gltf"
+name = "glTF Import"
+version = "1.0.0"
+description = "Example importer: a glTF 2.0 model as a glTF Viewer clip"
+kinds = ["importer"]
+capabilities = []

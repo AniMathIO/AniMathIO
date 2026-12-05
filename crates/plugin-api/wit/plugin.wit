@@ -1,4 +1,4 @@
-package animathio:plugin@1.4.0;
+package animathio:plugin@1.5.0;
 
 /// Shared data types for vector graphics, parameter schemas and plugin manifests.
 interface types {
@@ -253,7 +253,8 @@ interface host {
     /// max-import-output-bytes, max-import-commands, max-sibling-file-bytes,
     /// max-sibling-total-bytes, max-sibling-files, max-preset-keys; since 1.4 also
     /// max-raster-pixels, raster-memory-bytes, raster-fuel-per-pixel,
-    /// raster-epoch-deadline-ticks.
+    /// raster-epoch-deadline-ticks; since 1.5 also max-asset-read-bytes,
+    /// max-asset-read-total-bytes, max-asset-reads, asset-read-fuel-per-byte.
     /// Keys and units are specified in docs/plugins.md; unknown keys are ignored.
     /// This reports policy, not remaining fuel or memory. Budgets reset per call.
     limits: func() -> list<tuple<string, u64>>;
@@ -684,4 +685,32 @@ world raster-source-plugin {
 
     /// The frame renderer itself.
     export raster-source;
+}
+
+/// ABI 1.5: opt-in, bounded reads of project assets.
+///
+/// Only components that declare the `asset-read` capability in `plugin.toml` may import
+/// this interface; the host refuses to load any other component that imports it. A call
+/// may read only assets that an `asset-ref` parameter of that same call names, so a
+/// plugin sees exactly the files the user picked for the clip. Each read must fit in
+/// `max-asset-read-bytes`; a call may read at most `max-asset-reads` assets and
+/// `max-asset-read-total-bytes` bytes. Every byte read adds `asset-read-fuel-per-byte`
+/// fuel and twice its size to the call's memory ceiling, so parsing a file gets a budget
+/// that scales with it.
+interface asset-read {
+    use types.{diagnostic};
+
+    /// The encoded bytes of the project asset `id` (64 lower-case hex digits of its
+    /// BLAKE3 hash, as in an `asset-ref` parameter value). Errors with `invalid-input`
+    /// when `id` is malformed, not named by an `asset-ref` parameter of this call or not
+    /// in the project, with `limit-exceeded` past a read cap and with `service-failed`
+    /// when the host cannot read the bytes.
+    read-asset: func(id: string) -> result<list<u8>, diagnostic>;
+}
+
+/// World for raster-source plugins that read project assets, API 1.5.0
+/// (`kinds = ["raster-source"]`, `capabilities = ["asset-read"]`).
+world asset-raster-source-plugin {
+    include raster-source-plugin;
+    import asset-read;
 }

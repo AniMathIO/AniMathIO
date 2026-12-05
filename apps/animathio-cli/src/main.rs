@@ -428,8 +428,9 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 time.ok_or("--frame or --time is required")?
             };
-            let mut ctx = context(bundle.assets)?;
             let mut plugins = plugin_host()?;
+            plugins.set_assets(bundle.assets.clone());
+            let mut ctx = context(bundle.assets)?;
             ctx.set_effect_processor(plugins.effect_processor());
             render(
                 &plugins.resolve(
@@ -496,6 +497,7 @@ fn run(cli: Cli) -> Result<()> {
                 overwrite,
             };
             let mut plugins = plugin_host()?;
+            plugins.set_assets(bundle.assets.clone());
             let started = std::time::Instant::now();
             let mut frames = 0;
             let prepare = animathio_core::timing::Timer::new("prepare-exporter");
@@ -577,8 +579,9 @@ fn run(cli: Cli) -> Result<()> {
             // Check both conversion extremes and dimensions before creating any output.
             let rate = bundle.project.frame_rate();
             rate.frame_to_time(to - 1, Rounding::Nearest)?;
-            let mut ctx = context(bundle.assets)?;
             let mut plugins = plugin_host()?;
+            plugins.set_assets(bundle.assets.clone());
+            let mut ctx = context(bundle.assets)?;
             ctx.set_effect_processor(plugins.effect_processor());
             let first = render(
                 &plugins.resolve(

@@ -52,9 +52,10 @@ impl ExportTask {
                     let mut exporter =
                         Exporter::new(&project, &assets).map_err(|e| e.to_string())?;
                     let (mut host, _, _) = crate::editor::load_plugins();
-                    if let Some(host) = &host {
+                    if let Some(host) = &mut host {
                         exporter.set_effect_processor(host.effect_processor());
                         exporter.set_audio_effect_processor(host.audio_effect_processor());
+                        host.set_assets((*assets).clone());
                     }
                     let destination = animathio_export::Destination {
                         path: output,

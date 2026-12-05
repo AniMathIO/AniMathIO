@@ -198,3 +198,24 @@ fn raster_source_kind_must_match_describe_and_the_abi() {
     assert!(host.unload_plugin(SPHERE));
     assert!(!host.is_raster_source(SPHERE));
 }
+
+/// The frozen ABI 1.4 build of the sphere and today's 1.5 build of the same source draw
+/// the same bytes: the 1.5 bump changed nothing a 1.4 raster source relies on.
+#[test]
+fn frozen_1_4_sphere_matches_the_current_build() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut frozen = PluginHost::new(cache.path()).unwrap();
+    let id = frozen
+        .load_plugin_package(
+            PluginPackage::from_bytes(include_bytes!("fixtures/orbit-sphere-1.0.0.amplugin"))
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(id, SPHERE);
+    let params = BTreeMap::from([("spin".to_owned(), ParamValue::Number(45.0))]);
+    let old = frozen
+        .render_raster_clip(SPHERE, &params, &json!({}), 705_600_000, (96, 64))
+        .unwrap();
+    let mut current = test_support::host();
+    assert_eq!(render(&mut current, &params, 705_600_000).unwrap(), old);
+}

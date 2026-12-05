@@ -1,0 +1,7 @@
+api_version = "1.5.0"
+id = "com.example.gltf-viewer"
+name = "glTF Viewer"
+version = "1.0.0"
+description = "Example raster-source plugin: a glTF 2.0 model with a keyframeable orbit camera"
+kinds = ["raster-source"]
+capabilities = ["asset-read"]

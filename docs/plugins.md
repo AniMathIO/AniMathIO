@@ -133,7 +133,7 @@ installing and enabling are deliberately not part of the control protocol.
 The contract is `crates/plugin-api/wit/plugin.wit`:
 
 ```wit
-package animathio:plugin@1.4.0;
+package animathio:plugin@1.5.0;
 
 interface types { /* shared vector + schema types, see below */ }
 
@@ -195,6 +195,13 @@ world raster-source-plugin {
     export describe: func() -> manifest;
     export raster-source;
 }
+
+// API 1.5: raster sources that read the project assets their parameters name
+// (see "Reading project assets" below).
+world asset-raster-source-plugin {
+    include raster-source-plugin;
+    import asset-read;
+}
 ```
 
 ABI 1.2 adds an opt-in source world:
@@ -222,7 +229,9 @@ curve hooks, without making them part of the frozen 1.0 contract.
 
 ### API versions and compatibility policy
 
-The current contract is `animathio:plugin@1.4.0`. ABI 1.4 adds the separate
+The current contract is `animathio:plugin@1.5.0`. ABI 1.5 adds the `asset-read` interface
+and the opt-in `asset-raster-source-plugin` world (raster sources that read project assets).
+ABI 1.4 added the separate
 `raster-source` interface and `raster-source-plugin` world (clip sources that return pixels).
 ABI 1.3 added the
 `text-layout` interface and opt-in `text-layout-source-plugin` world. ABI 1.2 added the
@@ -233,23 +242,24 @@ worlds (`animation-preset-plugin`, `importer-plugin`) and one new interface that
 the importer world imports (`import-files`). 1.1 changes no existing record, enum,
 variant, function or world, so every 1.0 component loads and runs unchanged (the
 checked-in frozen `hello-1.0.0` fixture and the 0.2.x fixtures are tested against this
-host, as are frozen 1.1 (`animations-1.0.0`), 1.2 (`latex-1.3.0`) and 1.3 (`glyphs-1.0.0`)
-components built from the revisions before ABI 1.1, 1.3 and 1.4; see `crates/plugin-host/tests/fixtures/README.md`). ABI semver is independent of the
+host, as are frozen 1.1 (`animations-1.0.0`), 1.2 (`latex-1.3.0`), 1.3 (`glyphs-1.0.0`) and
+1.4 (`orbit-sphere-1.0.0`) components built from the revisions before ABI 1.1, 1.3, 1.4 and 1.5; see `crates/plugin-host/tests/fixtures/README.md`). ABI semver is independent of the
 application's version and each plugin's own version. The Rust SDK crate keeps
 its workspace version; `API_VERSION` identifies the component ABI. Its
 host-side kind and error enums are non-exhaustive so SDK callers handle future
 host classifications/errors with a fallback. Package `api_version` is
 an exact stable semantic version naming the **minimum host ABI required**, not a
-Cargo-style range. This host supports `1.0.0` through `1.4.0` and explicitly adapts legacy
+Cargo-style range. This host supports `1.0.0` through `1.5.0` and explicitly adapts legacy
 `0.2.0`, `0.2.1`, `0.2.2`. It rejects malformed versions, prereleases, build
 metadata, unknown majors and requirements newer than its implemented ABI before
 compiling the component. Merely changing `plugin.toml` cannot upgrade a component.
 A 1.x component imports and exports interfaces at the minor its WIT came from; the
-host's linker satisfies `@1.0.0` through `@1.3.0` imports with its `@1.4.0` definitions (Wasmtime
+host's linker satisfies `@1.0.0` through `@1.4.0` imports with its `@1.5.0` definitions (Wasmtime
 semver matching) and looks up exports at every implemented 1.x minor, newest first.
 The `animation-preset` and `importer` kinds require `api_version = "1.1.0"`, the
 `raster-source` kind requires `"1.4.0"`, and, like `effect`/`audio-effect`, each must be a
-package's only kind.
+package's only kind. The `asset-read` capability requires `"1.5.0"` and the `raster-source`
+kind.
 The host checks the selected world's canonical types and versioned exports;
 for 1.x packages, known execution kinds, the plugin version and the parameter
 schema returned by `describe` must also agree with the package and be well formed;
@@ -331,6 +341,7 @@ To rebuild a legacy component against the current ABI:
 | `log` | `(message)` | Host logging for diagnostics. |
 | `limits` | `() -> list<tuple<string, u64>>` | Configured sandbox policy and tick frequency; unique keys, unknown keys ignored. |
 | `read-sibling` | `(relative-path) -> result<list<u8>, diagnostic>` | Importer world only (`import-files` interface): bounded read of a file below the directory the caller granted for this import. |
+| `read-asset` | `(id) -> result<list<u8>, diagnostic>` | ABI 1.5, `asset-read` interface in `asset-raster-source-plugin` only, with `capabilities = ["asset-read"]`: bounded read of a project asset that an `asset-ref` parameter of the current call names. See [Reading project assets](#reading-project-assets). |
 
 `typeset-result` is `{ paths: list<path>, bbox: bbox }`; each path contains a complete glyph or shape, including counter contours. Stroked math rules are returned as filled outlines. LaTeX rendering embeds the MiTeX 0.2.4 standard helpers offline, with STIX Two Math for both equations and upright text; cases insert a quad between columns. The original import retains its geometry-only result. The ABI 1.2
 `colored-source-plugin` world includes the unchanged `source-plugin` world plus
@@ -518,7 +529,9 @@ capabilities = []              # requested host grants; empty = sandbox only
 ```
 
 `api_version`, `id`, `name`, `version` and `kinds` are required; `description` and
-`capabilities` are optional. The `id` must be unique within a host.
+`capabilities` are optional. The only capability that grants anything is `"asset-read"`
+(API 1.5, raster sources only; see [Reading project assets](#reading-project-assets)).
+Other strings are advisory. The `id` must be unique within a host.
 
 ## Effect plugins
 
@@ -815,6 +828,58 @@ interface raster-source {
 grid and a keyframeable orbit camera (`yaw`, `pitch`, `spin` in degrees per second), rendered
 per pixel in the sandbox. The plugin-host, render and export tests use it.
 
+### Reading project assets
+
+A raster source built with ABI 1.5 may read the project assets its parameters point at. It
+declares `api_version = "1.5.0"`, `kinds = ["raster-source"]` and
+`capabilities = ["asset-read"]`, and implements `asset-raster-source-plugin`, which adds one
+import:
+
+```wit
+interface asset-read {
+    use types.{diagnostic};
+    read-asset: func(id: string) -> result<list<u8>, diagnostic>;
+}
+```
+
+- **Opt-in.** The host refuses to load any component that imports `asset-read` without
+  declaring the capability. The manifest check also rejects the capability on any other
+  kind or below 1.5.0.
+- **Scoped to the clip.** During `render-frame`, `read-asset` returns only assets that an
+  `asset-ref` parameter of that same call names (`id` is the 64-digit lower-case BLAKE3
+  hash in the parameter value), and only if the project holds them. Any other id fails
+  with `invalid-input`. Outside `render-frame` every read fails.
+- **Bounded.** One read returns at most 64 MiB (`max_asset_read_bytes`). One call may make
+  16 reads (`max_asset_reads`, failed reads included) returning 128 MiB in total
+  (`max_asset_read_total_bytes`). Past a cap the read fails with `limit-exceeded`; a
+  disk-backed asset that cannot be read fails with `service-failed`.
+- **Budgeted.** Every byte returned adds 1,024 fuel (`asset_read_fuel_per_byte`) and two
+  bytes of memory headroom (up to `raster_memory_bytes`) to the running call, so parsing
+  a large model is not limited by a small canvas.
+- Asset ids are content hashes, so the frame cache stays keyed on the parameters. It also
+  records which named assets were present, so a frame drawn while an asset was missing is
+  not reused after the asset arrives. Callers pass the project's assets with
+  `PluginHost::set_assets`; `animathio-cli`, the control server and the editor's preview and
+  export workers do.
+
+Two examples use it. Neither is shipped as a bundle:
+
+- `plugins/examples/gltf-viewer` (`com.example.gltf-viewer`, ABI 1.5) draws a glTF 2.0 model
+  (`.glb`, or `.gltf` with embedded `data:` buffers) from its `model` asset parameter. It uses
+  a depth-buffered, flat-shaded software rasterizer with 2x2 supersampling (`antialias`), so
+  its frames are deterministic. Parameters: `yaw`, `pitch`, `spin` (degrees per second) for
+  the orbit camera, `zoom` (0.25 to 2.5), `color` (fallback for primitives without a material)
+  and `antialias`. Each primitive is drawn in its material's `baseColorFactor` with two-sided
+  Lambert lighting. Textures, vertex colours, skins, morph targets, animations, sparse
+  accessors and non-triangle primitives are skipped. A model may have up to 1,000,000
+  triangles. The model is parsed again on every frame that is not cached.
+- `plugins/examples/import-gltf` (`com.example.import-gltf`, ABI 1.1 importer, format `gltf`,
+  extensions `glb` and `gltf`, options `duration` in seconds and `spin`) packs a `.gltf`, its
+  external buffers and its images (read with `read-sibling`) into one self-contained `.glb`.
+  It registers that file as a `model/gltf-binary` asset and adds one `gltf-viewer` clip that
+  uses it. A `.glb` without external references is kept byte for byte. The import is checked
+  with the viewer's own loader, so its warnings list what the viewer will skip.
+
 ## Building an `.amplugin`
 
 Each first-party plugin is its own standalone Cargo workspace (it has an empty
@@ -915,6 +980,7 @@ Raster-source calls (API 1.4) use a canvas-scaled budget (`SandboxLimits`):
 | Memory | 64 MiB + 48 bytes per requested pixel, capped at 1 GiB (`raster_memory_bytes`) |
 | Fuel | `fuel_per_call` + 4,096 per requested pixel (`raster_fuel_per_pixel`) |
 | Epoch deadline | 1,000 ticks → ~10 s backstop (`raster_epoch_deadline_ticks`) |
+| `read-asset` (1.5) | 64 MiB per asset (`max_asset_read_bytes`), 128 MiB in total (`max_asset_read_total_bytes`), 16 reads (`max_asset_reads`) per call; each byte read adds 1,024 fuel (`asset_read_fuel_per_byte`) and 2 bytes of memory headroom |
 
 A trap, limit violation, malformed frame or `Err` result resolves the clip to
 `ClipKind::Error`: preview shows the error placeholder and export fails naming the clip.
@@ -933,8 +999,10 @@ separately the most audio effects, one plugin may list; a longer listing is reje
 and since 1.1 `max-import-source-bytes`, `import-memory-bytes`,
 `import-fuel-per-byte`, `import-epoch-deadline-ticks`, `max-import-output-bytes`,
 `max-import-commands`, `max-sibling-file-bytes`, `max-sibling-total-bytes`,
-`max-sibling-files` and `max-preset-keys`, and since 1.4 `max-raster-pixels`,
-`raster-memory-bytes`, `raster-fuel-per-pixel` and `raster-epoch-deadline-ticks`.
+`max-sibling-files` and `max-preset-keys`, since 1.4 `max-raster-pixels`,
+`raster-memory-bytes`, `raster-fuel-per-pixel` and `raster-epoch-deadline-ticks`, and since
+1.5 `max-asset-read-bytes`, `max-asset-read-total-bytes`, `max-asset-reads` and
+`asset-read-fuel-per-byte`.
 `max-effects-per-plugin` was added after the 1.0.0 freeze as a minor-compatible key, so a
 host older than that omits it: treat any missing key as "not reported", never as unlimited.
 Limits may be lower in a custom host. Unknown keys must be ignored; a missing
@@ -1291,9 +1359,10 @@ scale with it. Normalized shapes remain static unless their parameters are keyfr
 `[{"MoveTo":[0,0]},{"QuadTo":[[0.5,1],[1,0]]},"Close"]`.
 `CurveTo` carries three points (two controls and endpoint).
 
-All first-party components and the `hello` example are built against ABI 1.4.0 and declare
+All first-party components and the `hello` example are built against ABI 1.5.0 and declare
 `api_version = "1.2.0"` except the text plugin, which declares `"1.3.0"` (it imports the glyph
-layout). The `orbit-sphere` example declares `"1.4.0"` (the raster-source world). A package only needs the ABI of the newest world it uses: the host resolves a 1.x
+layout). The `orbit-sphere` example declares `"1.4.0"` (the raster-source world), and the
+`gltf-viewer` example declares `"1.5.0"` with the `asset-read` capability. A package only needs the ABI of the newest world it uses: the host resolves a 1.x
 component's imports on the major version, so a plain source plugin built with the 1.4 WIT
 still declares the older minor and keeps loading on a 1.2 host. LaTeX selects
 `colored-source-plugin` and text `text-layout-source-plugin`; other source plugins retain

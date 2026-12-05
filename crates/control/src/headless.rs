@@ -281,7 +281,11 @@ impl HeadlessHandler {
     fn resolve_scene(&mut self, scene: Scene, size: (u32, u32)) -> Scene {
         self.ensure_plugins();
         match &mut self.plugins {
-            Some(host) => host.resolve(&scene, size),
+            Some(host) => {
+                // Raster plugins with the asset-read capability read project assets.
+                host.set_assets(self.assets.clone());
+                host.resolve(&scene, size)
+            }
             None => scene,
         }
     }
@@ -390,9 +394,10 @@ impl ControlHandler for HeadlessHandler {
                 let plugins = &mut self.plugins;
                 let mut exporter = animathio_export::Exporter::new(project, assets)
                     .map_err(|e| ControlError::Other(e.to_string()))?;
-                if let Some(host) = plugins.as_ref() {
+                if let Some(host) = plugins.as_mut() {
                     exporter.set_effect_processor(host.effect_processor());
                     exporter.set_audio_effect_processor(host.audio_effect_processor());
+                    host.set_assets(assets.clone());
                 }
                 let destination = animathio_export::Destination {
                     path: output,

@@ -1,0 +1,15 @@
+[package]
+name = "import-gltf"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+blake3 = { version = "1.8.9", features = ["pure"] }
+serde_json = "1.0.154"
+wit-bindgen = "0.63.0"
+
+[workspace]
