@@ -70,6 +70,48 @@ struct Mobject {
     opacity: f64,
 }
 
+/// One timed camera change in scene seconds.
+#[derive(Clone, Copy, Debug)]
+struct CameraEvent {
+    time: f64,
+    kind: CameraEventKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CameraEventKind {
+    SetOrientation {
+        phi: Option<f64>,
+        theta: Option<f64>,
+        zoom: Option<f64>,
+    },
+    SetSpin(f64),
+}
+
+/// One half-open scene-time interval `[start, end)` (in ticks) with constant
+/// `phi`, `zoom` and `spin` (deg/s) and linearly integrated `theta`.
+#[derive(Clone, Copy, Debug)]
+struct CameraSegment {
+    start: i64,
+    end: i64,
+    phi: f64,
+    theta_start: f64,
+    spin: f64,
+    zoom: f64,
+}
+
+/// Camera state projected onto one 3D clip's local time.
+struct ClipCamera {
+    initial: CameraState,
+    keyframes: Vec<(Target, Time, f64, Interpolation)>,
+    theta_wrap_overflow: bool,
+}
+
+/// Maximum number of 720-degree wrap splits emitted for one clip's `theta`
+/// track, preventing pathological spin rates from producing huge keyframe lists.
+const MAX_THETA_WRAPS: usize = 256;
+/// `math-3d` clamps `theta` to `[-720, 720]` degrees.
+const THETA_LIMIT: f64 = 720.0;
+
 /// Scene-wide `ThreeDScene` camera state, as `math-3d` degrees. Manim's
 /// `ThreeDCamera` starts looking straight down (`phi = 0`, `theta = -90`).
 #[derive(Clone, Copy, Debug)]
@@ -186,7 +228,7 @@ struct State {
     last_end: BTreeMap<String, f64>,
     events: Vec<KeyEvent>,
     cursor: f64,
-    camera: CameraState,
+    camera_events: Vec<CameraEvent>,
 }
 
 pub(crate) fn translate(
@@ -290,14 +332,15 @@ fn interpret(stmt: &Stmt, state: &mut State, report: &mut Report) {
             zoom,
             unsupported,
         } => {
-            if let Some(phi) = phi {
-                state.camera.phi = *phi;
-            }
-            if let Some(theta) = theta {
-                state.camera.theta = *theta;
-            }
-            if let Some(zoom) = zoom {
-                state.camera.zoom = *zoom;
+            if phi.is_some() || theta.is_some() || zoom.is_some() {
+                state.camera_events.push(CameraEvent {
+                    time: state.cursor,
+                    kind: CameraEventKind::SetOrientation {
+                        phi: *phi,
+                        theta: *theta,
+                        zoom: *zoom,
+                    },
+                });
             }
             if !unsupported.is_empty() {
                 report.warn(
@@ -314,7 +357,10 @@ fn interpret(stmt: &Stmt, state: &mut State, report: &mut Report) {
             }
         }
         StmtKind::BeginCameraRotation { rate } => {
-            state.camera.spin = *rate;
+            state.camera_events.push(CameraEvent {
+                time: state.cursor,
+                kind: CameraEventKind::SetSpin(*rate),
+            });
         }
         StmtKind::Mutate {
             target,
@@ -1542,15 +1588,18 @@ fn build_project(
     mut report: Report,
 ) -> Result<(Project, Vec<Asset>, Report), ImportError> {
     let mut project = Project::new(FrameRate::new(DEFAULT_FPS, 1)?);
+    let scene_end_ticks = secs_to_ticks(scene_end);
     Command::SetSettings {
         width: CANVAS_WIDTH,
         height: CANVAS_HEIGHT,
         frame_rate: project.frame_rate(),
         background: [0, 0, 0, 255],
-        duration: secs_to_ticks(scene_end),
+        duration: scene_end_ticks,
     }
     .apply(&mut project)?;
 
+    let camera_segments = build_camera_segments(&state.camera_events, scene_end_ticks);
+    let mut warned_theta_wrap = false;
     let mut assets: BTreeMap<AssetId, Asset> = BTreeMap::new();
     let mut track_index = 0_u64;
     let mut clip_index = 0_u64;
@@ -1592,7 +1641,29 @@ fn build_project(
             // mobject was declared; nothing reaches the timeline.
             continue;
         }
-        let (kind, params) = build_clip_kind(mob, image.as_ref(), &state.camera, &mut report, pos);
+        let clip_camera = if matches!(mob.kind, Kind::ThreeD { .. }) {
+            let projected = project_camera_for_clip(&camera_segments, start_ticks, end_ticks);
+            if projected.theta_wrap_overflow && !warned_theta_wrap {
+                warned_theta_wrap = true;
+                report.warn(
+                    pos.map_or(0, |p| p.0),
+                    pos.map_or(0, |p| p.1),
+                    format!(
+                        "ambient camera rotation exceeds {MAX_THETA_WRAPS} wrap intervals; \
+                         clamped for the remainder of the scene"
+                    ),
+                    pos.map_or("", |p| p.2.as_str()),
+                );
+            }
+            Some(projected)
+        } else {
+            None
+        };
+        let initial_camera = clip_camera
+            .as_ref()
+            .map_or_else(CameraState::default, |c| c.initial);
+        let (kind, params) =
+            build_clip_kind(mob, image.as_ref(), &initial_camera, &mut report, pos);
         if let Some(Ok((asset_name, media_type, bytes))) = &image {
             let id = AssetId::of(bytes);
             if !assets.contains_key(&id) {
@@ -1657,6 +1728,21 @@ fn build_project(
             clip,
         }
         .apply(&mut project)?;
+
+        if let Some(clip_camera) = clip_camera {
+            for (target, time, value, interpolation) in clip_camera.keyframes {
+                Command::AddKeyframe {
+                    id: clip_id,
+                    target,
+                    time,
+                    keyframe: Keyframe {
+                        value: value.into(),
+                        interpolation,
+                    },
+                }
+                .apply(&mut project)?;
+            }
+        }
 
         for event in state.events.iter().filter(|e| e.clip == *name) {
             let local_seconds = (event.time - appear).max(0.0);
@@ -2082,4 +2168,299 @@ fn hex([r, g, b, _]: Rgba) -> String {
 fn secs_to_ticks(seconds: f64) -> Time {
     let ticks = (seconds * TICKS_PER_SECOND as f64).round();
     Time(ticks.clamp(i64::MIN as f64, i64::MAX as f64) as i64)
+}
+
+fn ticks_to_secs(ticks: i64) -> f64 {
+    ticks as f64 / TICKS_PER_SECOND as f64
+}
+
+// ---------- timed 3D camera projection ----------
+
+/// One clip-local slice of `theta` after wrapping into `math-3d`'s `[-720, 720]`
+/// parameter range.
+#[derive(Clone, Copy, Debug)]
+struct ThetaSlice {
+    local_start: i64,
+    local_end: i64,
+    theta_start: f64,
+    theta_end: f64,
+    spin: f64,
+}
+
+fn build_camera_segments(events: &[CameraEvent], scene_end: Time) -> Vec<CameraSegment> {
+    let mut segments = Vec::new();
+    let mut state = CameraState::default();
+    let mut prev = 0_i64;
+    for event in events {
+        let at = secs_to_ticks(event.time).0;
+        if at > prev {
+            segments.push(CameraSegment {
+                start: prev,
+                end: at,
+                phi: state.phi,
+                theta_start: state.theta,
+                spin: state.spin,
+                zoom: state.zoom,
+            });
+            state.theta += state.spin * ticks_to_secs(at - prev);
+            prev = at;
+        }
+        match event.kind {
+            CameraEventKind::SetOrientation { phi, theta, zoom } => {
+                if let Some(phi) = phi {
+                    state.phi = phi;
+                }
+                if let Some(theta) = theta {
+                    state.theta = theta;
+                }
+                if let Some(zoom) = zoom {
+                    state.zoom = zoom;
+                }
+            }
+            CameraEventKind::SetSpin(rate) => {
+                state.spin = rate;
+            }
+        }
+    }
+    let end = scene_end.0.max(prev);
+    segments.push(CameraSegment {
+        start: prev,
+        end,
+        phi: state.phi,
+        theta_start: state.theta,
+        spin: state.spin,
+        zoom: state.zoom,
+    });
+    segments
+}
+
+fn wrap_theta_for_plugin(theta: f64) -> f64 {
+    if (-THETA_LIMIT..=THETA_LIMIT).contains(&theta) {
+        theta
+    } else {
+        (theta + 360.0).rem_euclid(THETA_LIMIT) - 360.0
+    }
+}
+
+fn push_wrapped_theta_slices(
+    local_range: (i64, i64),
+    theta_start: f64,
+    spin: f64,
+    out: &mut Vec<ThetaSlice>,
+    wraps: &mut usize,
+) -> bool {
+    let (local_start, local_end) = local_range;
+    let mut cur_t = local_start;
+    let mut cur_theta = wrap_theta_for_plugin(theta_start);
+    if spin.abs() <= 1e-12 {
+        out.push(ThetaSlice {
+            local_start,
+            local_end,
+            theta_start: cur_theta,
+            theta_end: cur_theta,
+            spin: 0.0,
+        });
+        return false;
+    }
+    if cur_theta >= THETA_LIMIT && spin > 0.0 {
+        cur_theta -= THETA_LIMIT;
+    } else if cur_theta <= -THETA_LIMIT && spin < 0.0 {
+        cur_theta += THETA_LIMIT;
+    }
+    loop {
+        let end_theta = cur_theta + spin * ticks_to_secs(local_end - cur_t);
+        if (-THETA_LIMIT..=THETA_LIMIT).contains(&end_theta) {
+            out.push(ThetaSlice {
+                local_start: cur_t,
+                local_end,
+                theta_start: cur_theta,
+                theta_end: end_theta,
+                spin,
+            });
+            return false;
+        }
+        let limit = if spin > 0.0 {
+            THETA_LIMIT
+        } else {
+            -THETA_LIMIT
+        };
+        let dt_to_limit = (limit - cur_theta) / spin;
+        let ticks_to_limit = (dt_to_limit * TICKS_PER_SECOND as f64).round() as i64;
+        let hit_t = (cur_t + ticks_to_limit.max(1)).min(local_end);
+        let hit_theta =
+            (cur_theta + spin * ticks_to_secs(hit_t - cur_t)).clamp(-THETA_LIMIT, THETA_LIMIT);
+        out.push(ThetaSlice {
+            local_start: cur_t,
+            local_end: hit_t,
+            theta_start: cur_theta,
+            theta_end: hit_theta,
+            spin,
+        });
+        if hit_t >= local_end {
+            return false;
+        }
+        if *wraps >= MAX_THETA_WRAPS {
+            out.push(ThetaSlice {
+                local_start: hit_t,
+                local_end,
+                theta_start: limit,
+                theta_end: limit,
+                spin: 0.0,
+            });
+            return true;
+        }
+        *wraps += 1;
+        cur_t = hit_t;
+        // `limit` is ±720 (two full turns), so subtracting it keeps the angle
+        // congruent mod 360 while resetting near 0.
+        cur_theta = hit_theta - limit;
+    }
+}
+
+fn emit_step_param(
+    target_name: &str,
+    points: &[(i64, f64)],
+    keyframes: &mut Vec<(Target, Time, f64, Interpolation)>,
+) {
+    let Some(&(_, first)) = points.first() else {
+        return;
+    };
+    let mut changes = vec![(0_i64, first)];
+    let mut last = first;
+    for &(local_t, value) in points.iter().skip(1) {
+        if (value - last).abs() > 1e-9 {
+            changes.push((local_t, value));
+            last = value;
+        }
+    }
+    if changes.len() > 1 {
+        let target = Target::Param(target_name.to_owned());
+        for (local_t, value) in changes {
+            keyframes.push((target.clone(), Time(local_t), value, Interpolation::Hold));
+        }
+    }
+}
+
+fn emit_theta_keyframes(
+    slices: &[ThetaSlice],
+    keyframes: &mut Vec<(Target, Time, f64, Interpolation)>,
+) {
+    let Some(first) = slices.first() else {
+        return;
+    };
+    let constant = slices
+        .iter()
+        .all(|s| s.spin.abs() <= 1e-12 && (s.theta_start - first.theta_start).abs() <= 1e-9);
+    if constant {
+        return;
+    }
+    let target = Target::Param("theta".to_owned());
+    let mut last_hold: Option<f64> = None;
+    for (idx, slice) in slices.iter().enumerate() {
+        let next = slices.get(idx + 1);
+        if slice.spin.abs() <= 1e-12 {
+            if last_hold.is_some_and(|v| (v - slice.theta_start).abs() <= 1e-9) {
+                continue;
+            }
+            keyframes.push((
+                target.clone(),
+                Time(slice.local_start),
+                slice.theta_start,
+                Interpolation::Hold,
+            ));
+            last_hold = Some(slice.theta_start);
+            continue;
+        }
+        last_hold = None;
+        let jumps_at_end = next.is_some_and(|n| (n.theta_start - slice.theta_end).abs() > 1e-9);
+        if jumps_at_end {
+            if slice.local_end > slice.local_start + 1 {
+                keyframes.push((
+                    target.clone(),
+                    Time(slice.local_start),
+                    slice.theta_start,
+                    Interpolation::Linear,
+                ));
+                let pre_t = slice.local_end - 1;
+                let pre_theta =
+                    slice.theta_start + slice.spin * ticks_to_secs(pre_t - slice.local_start);
+                keyframes.push((target.clone(), Time(pre_t), pre_theta, Interpolation::Hold));
+            } else {
+                keyframes.push((
+                    target.clone(),
+                    Time(slice.local_start),
+                    slice.theta_start,
+                    Interpolation::Hold,
+                ));
+            }
+        } else {
+            keyframes.push((
+                target.clone(),
+                Time(slice.local_start),
+                slice.theta_start,
+                Interpolation::Linear,
+            ));
+            if next.is_none() {
+                keyframes.push((
+                    target.clone(),
+                    Time(slice.local_end),
+                    slice.theta_end,
+                    Interpolation::Hold,
+                ));
+            }
+        }
+    }
+}
+
+fn project_camera_for_clip(segments: &[CameraSegment], start: Time, end: Time) -> ClipCamera {
+    let mut phi_points = Vec::new();
+    let mut zoom_points = Vec::new();
+    let mut theta_slices = Vec::new();
+    let mut wraps = 0_usize;
+    let mut theta_wrap_overflow = false;
+
+    for seg in segments {
+        if seg.end <= start.0 || seg.start >= end.0 {
+            continue;
+        }
+        let s = seg.start.max(start.0);
+        let e = seg.end.min(end.0);
+        let local_start = s - start.0;
+        let local_end = e - start.0;
+        let theta_start = seg.theta_start + seg.spin * ticks_to_secs(s - seg.start);
+        phi_points.push((local_start, seg.phi));
+        zoom_points.push((local_start, seg.zoom));
+        theta_wrap_overflow |= push_wrapped_theta_slices(
+            (local_start, local_end),
+            theta_start,
+            seg.spin,
+            &mut theta_slices,
+            &mut wraps,
+        );
+    }
+
+    let initial = match (
+        phi_points.first(),
+        theta_slices.first(),
+        zoom_points.first(),
+    ) {
+        (Some(&(_, phi)), Some(theta), Some(&(_, zoom))) => CameraState {
+            phi,
+            theta: theta.theta_start,
+            zoom,
+            spin: 0.0,
+        },
+        _ => CameraState::default(),
+    };
+
+    let mut keyframes = Vec::new();
+    emit_step_param("phi", &phi_points, &mut keyframes);
+    emit_theta_keyframes(&theta_slices, &mut keyframes);
+    emit_step_param("zoom", &zoom_points, &mut keyframes);
+
+    ClipCamera {
+        initial,
+        keyframes,
+        theta_wrap_overflow,
+    }
 }

@@ -937,18 +937,21 @@ mobjects (`self.add`, `self.play(Create(...))`, `self.wait`).
   `shift` go to `center_x/y/z` (including depth: `OUT` and `IN` shift z), and a static `scale`
   multiplies the mapped sizes. An animated `shift`/`move_to` keyframes `center_x/y/z`.
 - `Surface(lambda u, v: ..., u_range=[...], v_range=[...])` sets `object = parametric` with
-  the three expressions and ranges. The lambda body is translated mechanically: `**` becomes
-  `^`, NumPy and `math` function calls lose the module prefix (`sin(u)`), `pow(a, b)` becomes
-  `a ^ b`, `PI` and `np.pi` become `pi`, and the lambda's parameters map to `u` and `v`
-  positionally. A construct the expression language cannot express (unknown functions such as
-  `maximum`, conditionals, unknown names) warns clearly and skips that mobject.
-- `set_camera_orientation(phi=p * DEGREES, theta=q * DEGREES, zoom=z)` sets `phi = p`,
-  `theta = q`, `zoom = z`; `begin_ambient_camera_rotation(rate=r)` sets `spin = r` in deg/s and
-  `stop_ambient_camera_rotation()` sets it back to 0. Angles arrive in radians and are converted
-  to degrees. Every imported 3D clip carries the camera explicitly, starting from manim's
-  `ThreeDCamera` default (`phi = 0`, `theta = -90`), so the result never depends on plugin
-  defaults. The last camera call in `construct` wins; animating the camera mid-scene is not
-  attempted.
+  the three expressions and ranges (3-element `[min, max, step]` ranges are accepted with the
+  step ignored; an unparseable range warns and skips the surface). The lambda body is translated
+  mechanically: `**` becomes `^`, NumPy and `math` function calls lose the module prefix
+  (`sin(u)`), `pow(a, b)` becomes `(a ^ b)`, `PI` and `np.pi` become `pi`, and the lambda's
+  parameters map to `u` and `v` positionally. A construct the expression language cannot express
+  (unknown functions such as `maximum`, conditionals, unknown names, non-finite literals) warns
+  clearly and skips that mobject.
+- `set_camera_orientation(phi=p * DEGREES, theta=q * DEGREES, zoom=z)`,
+  `begin_ambient_camera_rotation(rate=r)` and `stop_ambient_camera_rotation()` are recorded as
+  timed camera events at the scene cursor (angles converted from radians to degrees). Every
+  imported 3D clip starts from the camera state at its entry time (beginning from manim's
+  `ThreeDCamera` default `phi = 0`, `theta = -90`, `zoom = 1`) with `spin = 0`; mid-clip
+  orientation changes become hold keyframes on `phi`, `theta` and `zoom`, and ambient rotation
+  intervals are integrated linearly into `theta` keyframes in each clip's local time so clips
+  that appear at different times stay in phase.
 
 Other 3D mobjects (`Cylinder`, `Cone`, `Prism`, `ParametricFunction`, `Dot3D`, `Line3D`,
 `Arrow3D`, ...) and camera options (`gamma` roll, `focal_distance`, focus position,
