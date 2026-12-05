@@ -172,6 +172,35 @@ pub enum HostError {
     InvalidOutput(String),
 }
 
+impl HostError {
+    /// Whether the failure may go away if the same call is made again later: a sandbox
+    /// backstop or resource limit, a busy or reloading plugin, an engine or IO error, or a
+    /// timed-out or failed host typesetter. Callers that cache failures retry these after a
+    /// delay and keep the others, which describe the input itself (such as invalid LaTeX),
+    /// until the input changes.
+    ///
+    /// A plugin trap counts as temporary: a fuel or epoch backstop is reported the same way
+    /// as a guest bug, and retrying a deterministic trap later only costs one more call.
+    #[must_use]
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Self::Wasmtime(_) | Self::Io(_) | Self::NotFound(_) | Self::Trapped(_) => true,
+            // A plugin passes host typesetter failures on as its own error output. A timeout
+            // or an internal error (such as no thread for the typesetter) is not about the
+            // input.
+            Self::InvalidOutput(message) => {
+                let timeout = animathio_typeset::TypesetError::Timeout.to_string();
+                let internal = animathio_typeset::TypesetError::Internal(String::new()).to_string();
+                message.contains(&timeout) || message.contains(&internal)
+            }
+            Self::Package(_)
+            | Self::CompilationFailed(_)
+            | Self::DuplicateId(_)
+            | Self::ReservedId(_) => false,
+        }
+    }
+}
+
 /// Maximum characters accepted by the host `shape_text` import.
 const MAX_SHAPE_TEXT_CHARS: usize = 10_000;
 /// Maximum total path verbs returned by the host `shape_text` import.
@@ -1281,6 +1310,11 @@ impl PluginHost {
         self.generation
     }
 
+    /// The sandbox limits this host applies to plugin calls.
+    pub fn limits(&self) -> SandboxLimits {
+        self.limits
+    }
+
     /// Get inspector schema for a loaded plugin.
     pub fn get_inspector_schema(&self, plugin_id: &str) -> Option<&InspectorSchema> {
         self.plugins.get(plugin_id).map(|p| &p.inspector_schema)
@@ -2344,6 +2378,52 @@ mod tests {
     use wasmtime::{Instance, Module};
 
     #[test]
+    fn temporary_errors_are_told_apart_from_input_errors() {
+        use animathio_typeset::TypesetError;
+        for temporary in [
+            HostError::Trapped("all fuel consumed".into()),
+            HostError::NotFound("org.example".into()),
+            HostError::Io(std::io::Error::other("busy")),
+            HostError::Wasmtime(wasmtime::Error::msg("engine")),
+            HostError::InvalidOutput(format!("service-failed: {}", TypesetError::Timeout)),
+            HostError::InvalidOutput(format!(
+                "service-failed: {}",
+                TypesetError::Internal("no thread".into())
+            )),
+        ] {
+            assert!(temporary.is_temporary(), "{temporary}");
+        }
+        for permanent in [
+            HostError::InvalidOutput(format!(
+                "service-failed: {}",
+                TypesetError::InvalidLatex("missing }".into())
+            )),
+            HostError::InvalidOutput("scene has a NaN point".into()),
+            HostError::CompilationFailed("bad wasm".into()),
+        ] {
+            assert!(!permanent.is_temporary(), "{permanent}");
+        }
+    }
+
+    #[test]
+    fn the_source_render_backstop_follows_the_epoch_limits() {
+        let defaults = SandboxLimits::default();
+        // Raster sources have the longest epoch deadline by default.
+        assert_eq!(
+            defaults.source_render_backstop(),
+            EPOCH_TICK_INTERVAL * 1000 + animathio_typeset::TYPESET_TIMEOUT
+        );
+        let longer = SandboxLimits {
+            epoch_deadline_ticks: 5_000,
+            ..defaults
+        };
+        assert_eq!(
+            longer.source_render_backstop(),
+            EPOCH_TICK_INTERVAL * 5_000 + animathio_typeset::TYPESET_TIMEOUT
+        );
+    }
+
+    #[test]
     #[allow(clippy::float_cmp)]
     fn typed_parameters_map_through_every_schema_kind() {
         use animathio_core::ParamValue as CoreValue;
@@ -2768,6 +2848,21 @@ mod tests {
 pub mod test_support;
 
 impl SandboxLimits {
+    /// The longest wall time one source-plugin render may take before the sandbox stops it:
+    /// the larger epoch backstop of vector and raster sources, plus one host typesetter call,
+    /// which runs outside the guest and so can finish past the epoch deadline.
+    ///
+    /// The epoch ticker can run late on a loaded machine, so callers that watch for a stuck
+    /// worker should allow a margin on top of this.
+    #[must_use]
+    pub fn source_render_backstop(&self) -> Duration {
+        let ticks = self
+            .epoch_deadline_ticks
+            .max(self.raster_epoch_deadline_ticks);
+        EPOCH_TICK_INTERVAL.saturating_mul(u32::try_from(ticks).unwrap_or(u32::MAX))
+            + animathio_typeset::TYPESET_TIMEOUT
+    }
+
     /// Stable advisory keys exposed to guests. Unknown future keys are ignored.
     fn wire_limits(self) -> Vec<(String, u64)> {
         vec![

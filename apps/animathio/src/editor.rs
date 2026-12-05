@@ -58,6 +58,7 @@ mod math;
 mod media_pool;
 mod menus;
 mod playback_glue;
+mod plugin_retry;
 mod project_io;
 mod recording;
 mod reframe;
