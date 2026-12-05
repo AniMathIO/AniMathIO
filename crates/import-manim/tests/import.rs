@@ -1231,8 +1231,8 @@ class S(ThreeDScene):
     assert!(report.is_empty(), "{:?}", report.warnings());
     project.validate().unwrap();
 
-    let theta = animation(&project, "ball", &Target::Param("theta".to_owned()))
-        .expect("theta keyframes");
+    let theta =
+        animation(&project, "ball", &Target::Param("theta".to_owned())).expect("theta keyframes");
     let at = |t: Time| theta.keys.sample(t).and_then(|v| v.as_number()).unwrap();
     assert_close(at(Time(0)), 0.0);
     assert_close(at(Time(ticks(1.0))), 90.0);

@@ -2279,7 +2279,11 @@ fn push_wrapped_theta_slices(
             });
             return false;
         }
-        let limit = if spin > 0.0 { THETA_LIMIT } else { -THETA_LIMIT };
+        let limit = if spin > 0.0 {
+            THETA_LIMIT
+        } else {
+            -THETA_LIMIT
+        };
         let dt_to_limit = (limit - cur_theta) / spin;
         let ticks_to_limit = (dt_to_limit * TICKS_PER_SECOND as f64).round() as i64;
         let hit_t = (cur_t + ticks_to_limit.max(1)).min(local_end);
