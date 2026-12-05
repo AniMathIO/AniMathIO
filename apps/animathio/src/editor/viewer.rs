@@ -13,6 +13,12 @@ use std::time::{Duration, Instant};
 /// Total time a viewer action may wait for plugin ink, even with multiple overlapping clips.
 const INK_QUERY_TIMEOUT: Duration = Duration::from_millis(50);
 
+/// How long an ink worker may run before the viewer gives up on it. The sandbox stops
+/// plugins after about 1 s (10 s for raster sources, 2 s for LaTeX), so a worker still
+/// running after three times the longest limit is wedged by a host bug. It is abandoned:
+/// its slot frees, and its inputs are cached as the fallback so they are not retried.
+pub(super) const WORKER_WEDGED_AFTER: Duration = Duration::from_secs(30);
+
 pub(super) struct ViewerState {
     bounds: Bounds<Pixels>,
     source_sizes: BTreeMap<AssetId, Option<(u32, u32)>>,
@@ -90,6 +96,11 @@ struct PendingInk {
     receiver: Receiver<Option<Frame>>,
     /// A query for other inputs is waiting for the worker slot.
     deferred: bool,
+    /// When the worker started, to detect a wedged worker.
+    started: Instant,
+    /// An action already spent its budget waiting for this job. Later actions do not wait
+    /// again: they show the fallback and the pump redraws when the job finishes.
+    timed_out: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +165,8 @@ impl InkQueries {
         let frame = match pending.receiver.try_recv() {
             Ok(frame) => frame,
             Err(TryRecvError::Disconnected) => None,
+            // A wedged worker is abandoned; its inputs are cached as the fallback.
+            Err(TryRecvError::Empty) if pending.started.elapsed() >= WORKER_WEDGED_AFTER => None,
             Err(TryRecvError::Empty) => return,
         };
         self.finish(frame);
@@ -167,10 +180,10 @@ impl InkQueries {
 
     /// Wait up to `budget` for the outstanding job.
     fn wait(&mut self, budget: Duration) -> Result<Arc<Frame>, InkQueryError> {
-        let Some(pending) = &self.pending else {
+        let Some(pending) = &mut self.pending else {
             return Err(InkQueryError::Fallback);
         };
-        if budget.is_zero() {
+        if budget.is_zero() || pending.timed_out {
             return Err(InkQueryError::Pending);
         }
         #[cfg(test)]
@@ -180,7 +193,10 @@ impl InkQueries {
         let frame = match pending.receiver.recv_timeout(budget) {
             Ok(frame) => frame,
             Err(RecvTimeoutError::Disconnected) => None,
-            Err(RecvTimeoutError::Timeout) => return Err(InkQueryError::Pending),
+            Err(RecvTimeoutError::Timeout) => {
+                pending.timed_out = true;
+                return Err(InkQueryError::Pending);
+            }
         };
         self.finish(frame).ok_or(InkQueryError::Fallback)
     }
@@ -243,6 +259,8 @@ impl InkQueries {
             key: Some(key),
             receiver,
             deferred: false,
+            started: Instant::now(),
+            timed_out: false,
         });
         self.wait(budget)
     }
@@ -1418,6 +1436,8 @@ mod tests {
                 key: Some(1),
                 receiver,
                 deferred: false,
+                started: Instant::now(),
+                timed_out: false,
             }),
             ..InkQueries::default()
         };
@@ -1430,6 +1450,98 @@ mod tests {
         assert!(!queries.poll());
         assert!(queries.pending.is_none());
         assert!(queries.done.is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn a_wedged_ink_worker_is_replaced_and_its_input_not_retried() {
+        let (_cache, host, clip) = hello_host();
+        let size = (480, 480);
+        let mut single = clip.clone();
+        single.effects.clear();
+        single.transition = None;
+        single.transform = Transform::default();
+        let key = hash_query_inputs(&(&single, size, host.generation()));
+        // A worker that never answers: the test keeps its sender alive.
+        let (_send, receiver) = mpsc::channel();
+        let mut queries = InkQueries {
+            pending: Some(PendingInk {
+                key: Some(key),
+                receiver,
+                deferred: false,
+                started: Instant::now()
+                    .checked_sub(WORKER_WEDGED_AFTER)
+                    .expect("the clock is past the wedge limit"),
+                timed_out: true,
+            }),
+            ..InkQueries::default()
+        };
+        assert!(queries.poll(), "abandoning the worker redraws");
+        assert!(queries.pending.is_none(), "the worker slot is free again");
+        // The wedged input is cached as the fallback: no wait, no new worker.
+        assert_eq!(
+            content_rect_of(
+                &mut queries,
+                Some(&host),
+                &clip,
+                size,
+                Instant::now() + Duration::from_secs(30)
+            ),
+            Err(InkQueryError::Fallback)
+        );
+        assert!(queries.pending.is_none());
+        assert_eq!(queries.blocking_waits, 0);
+        // Other inputs get a fresh worker.
+        let mut other = clip.clone();
+        other.source_time = Time(other.source_time.0 + 1);
+        assert!(
+            content_rect_of(
+                &mut queries,
+                Some(&host),
+                &other,
+                size,
+                Instant::now() + Duration::from_secs(30)
+            )
+            .is_ok()
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn a_running_job_that_outlived_one_budget_is_not_waited_on_again() {
+        let (send, receiver) = mpsc::channel();
+        let mut queries = InkQueries {
+            pending: Some(PendingInk {
+                key: Some(1),
+                receiver,
+                deferred: false,
+                started: Instant::now(),
+                timed_out: false,
+            }),
+            ..InkQueries::default()
+        };
+        assert_eq!(
+            queries.wait(Duration::from_millis(10)).err(),
+            Some(InkQueryError::Pending)
+        );
+        assert_eq!(queries.blocking_waits, 1);
+        let start = Instant::now();
+        assert_eq!(
+            queries.wait(Duration::from_secs(30)).err(),
+            Some(InkQueryError::Pending)
+        );
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(queries.blocking_waits, 1, "the second action did not block");
+        send.send(Some(Frame {
+            size: (1, 1),
+            pixels: vec![255; 4],
+        }))
+        .unwrap();
+        assert!(queries.poll());
+        assert!(
+            queries
+                .done
+                .iter()
+                .any(|(key, frame)| *key == 1 && frame.is_some())
+        );
     }
 
     #[core::prelude::v1::test]

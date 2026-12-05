@@ -126,7 +126,14 @@ for that clip as the playhead advances. After a timeout, the worker continues an
 editor's 25 ms pump collects the result, caches it and redraws. Paused queries look up
 thumbnails by evaluated clip, canvas size and loaded plugin set. A project change
 discards in-flight results. A trap or host error is cached as the full-rectangle
-fallback for those inputs. Preview and export keep their render budgets. `editing.rs` holds pure
+fallback for those inputs. Once an action has spent its budget on a running job, later
+actions do not wait on that job again. A worker still running after 30 s (three times the
+longest sandbox limit, so only a host bug) is abandoned: its slot frees and its inputs are
+cached as the fallback. The inspector's strict typeset check of formula and graph clips
+(`typeset_checks`)
+works the same way on its own worker: drawing waits up to 50 ms, and a slower check keeps
+the clip's previous answer until the pump collects the new one. Control `render.frame`
+renders on a headless worker. Preview and export keep their render budgets. `editing.rs` holds pure
 shuttle, in/out, blade and ripple command planning. In/out points and tool mode stay
 in view state. Ripple trim uses one `Command::Batch` on the source track;
 Shift+Delete uses `RippleDelete`. The ruler and export range share half-open bounds.

@@ -24,7 +24,6 @@ animathio-render = { path = "../../crates/render", features = ["gpu"] }
 animathio-audio = { path = "../../crates/audio" }
 animathio-plugin-api = { path = "../../crates/plugin-api" }
 animathio-plugin-host = { path = "../../crates/plugin-host" }
-base64 = "0.23"
 directories = "6"
 log = "0.4"
 semver = "1"

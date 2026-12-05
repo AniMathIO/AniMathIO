@@ -498,8 +498,12 @@ impl Editor {
                 }
                 serde_json::to_value(redone)?
             }
-            Call::RenderFrame { params } => {
-                serde_json::to_value(self.render_control_frame(params)?)?
+            // `drain_control` answers frame renders on a worker with a headless handler, so
+            // plugins never run on the interface thread for them.
+            Call::RenderFrame { .. } => {
+                return Err(ControlError::Other(
+                    "render.frame is rendered off the interface thread".into(),
+                ));
             }
             Call::PlaybackSeek { time } => {
                 self.seek_to(time, cx);
@@ -710,39 +714,6 @@ impl Editor {
                 result
             }
         })
-    }
-
-    pub(super) fn render_control_frame(
-        &mut self,
-        params: RenderFrameParams,
-    ) -> Result<RenderFrameResult, ControlError> {
-        let mut ctx = animathio_render::RenderCtx::from_assets((*self.assets).clone())?;
-        let scene = animathio_core::evaluate(&self.project, params.time);
-        let scene = self.resolve_scene(scene, (params.width, params.height));
-        if let Some(host) = &self.plugin_host {
-            ctx.set_effect_processor(host.effect_processor());
-        }
-        let frame = animathio_render::render(&scene, &mut ctx, (params.width, params.height))?;
-        if let Some(output) = params.output {
-            let canonical = validate_output_file(&output)?;
-            if let Some(project) = &self.path {
-                animathio_control::ensure_distinct_from_project(&canonical, project)?;
-            }
-            frame.save_png(&canonical)?;
-            Ok(RenderFrameResult {
-                size: frame.size,
-                base64: None,
-                path: Some(canonical.display().to_string()),
-            })
-        } else {
-            let mut encoded = Vec::new();
-            frame.write_png(&mut encoded)?;
-            Ok(RenderFrameResult {
-                size: frame.size,
-                base64: Some(base64::engine::general_purpose::STANDARD.encode(encoded)),
-                path: None,
-            })
-        }
     }
 
     pub(super) fn import_control_asset(&mut self, path: &Path) -> Result<AssetInfo, ControlError> {

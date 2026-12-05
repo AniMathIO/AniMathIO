@@ -6,9 +6,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use animathio_audio::{AudioPool, Pcm, Speed, SymphoniaSource, Waveform};
 use animathio_control::{
-    AssetInfo, Call, ControlError, ProjectState, RenderFrameParams, RenderFrameResult,
-    media_type_of, read_bounded, read_bounded_canonical, timeline_of, validate_existing_file,
-    validate_output_file,
+    AssetInfo, Call, ControlError, ProjectState, media_type_of, read_bounded,
+    read_bounded_canonical, timeline_of, validate_existing_file, validate_output_file,
 };
 use animathio_core::{
     Asset, AssetId, AudioChain, Clip, ClipId, ClipKind, Command, EffectId, Fit, FrameRate, History,
@@ -17,7 +16,6 @@ use animathio_core::{
 };
 use animathio_plugin_api::PluginKind;
 use animathio_plugin_host::{PluginDirectory, PluginHost};
-use base64::Engine as _;
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Selectable, Sizable};
@@ -74,6 +72,7 @@ mod timeline_view;
 mod titles;
 mod tool_panel;
 mod transport;
+mod typeset_checks;
 #[cfg(test)]
 mod ui_tests;
 mod update_check;
@@ -1207,6 +1206,9 @@ impl Editor {
                             cx.notify();
                         }
                         if this.viewer_state.poll_ink_queries() {
+                            cx.notify();
+                        }
+                        if this.fields.poll_typeset() {
                             cx.notify();
                         }
                         this.drain_control(cx);

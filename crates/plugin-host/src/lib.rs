@@ -1459,13 +1459,40 @@ impl PluginHost {
         mut clip: SceneClip,
         size: (u32, u32),
     ) -> Result<impl FnOnce() -> Result<SceneClip, HostError> + Send + use<>, HostError> {
-        let ClipKind::Plugin { plugin_id, .. } = &clip.kind else {
+        let ClipKind::Plugin { plugin_id, params } = &clip.kind else {
             return Err(HostError::InvalidOutput("expected a plugin clip".into()));
         };
+        let job = self.prepare_source_render(
+            plugin_id,
+            clip.params.clone(),
+            params.clone(),
+            clip.source_time.0,
+            size,
+        )?;
+        Ok(move || {
+            clip.kind = job()?;
+            Ok(clip)
+        })
+    }
+
+    /// Prepare one render of a source plugin against the currently loaded component, for
+    /// callers that must not block the UI thread (inspector checks, viewer ink queries).
+    ///
+    /// Run the returned job on another thread. It uses fresh stores under the normal sandbox
+    /// limits, leaves the render caches alone, and keeps working if the host is dropped. It
+    /// returns the clip kind the plugin produced: a raster frame or a vector scene.
+    pub fn prepare_source_render(
+        &self,
+        plugin_id: &str,
+        params: BTreeMap<String, animathio_core::ParamValue>,
+        opaque_params: serde_json::Value,
+        time_ticks: i64,
+        size: (u32, u32),
+    ) -> Result<impl FnOnce() -> Result<ClipKind, HostError> + Send + use<>, HostError> {
         let plugin = self
             .plugins
             .get(plugin_id)
-            .ok_or_else(|| HostError::NotFound(plugin_id.clone()))?;
+            .ok_or_else(|| HostError::NotFound(plugin_id.to_owned()))?;
         let raster = self.rasters.get(plugin_id).cloned();
         let component = plugin.component.clone();
         let legacy = plugin.manifest.api_version.starts_with("0.");
@@ -1479,13 +1506,11 @@ impl PluginHost {
         Ok(move || {
             // Keep the ticker running even if the editor closes during the call.
             let _ticker = ticker;
-            let ClipKind::Plugin { params, .. } = &clip.kind else {
-                unreachable!("only plugin clips can prepare an ink query");
-            };
-            let params = build_wit_params(&manifest, &clip.params, params);
-            let time = clip.source_time.0;
-            clip.kind = if let Some(raster) = raster {
-                ClipKind::Raster(raster.render(&engine, &typeset, limits, &params, time, size)?)
+            let params = build_wit_params(&manifest, &params, &opaque_params);
+            Ok(if let Some(raster) = raster {
+                ClipKind::Raster(
+                    raster.render(&engine, &typeset, limits, &params, time_ticks, size)?,
+                )
             } else {
                 let pre = compat::Pre::new(linker.instantiate_pre(&component)?, legacy);
                 let store = build_store(
@@ -1497,9 +1522,10 @@ impl PluginHost {
                     (limits.fuel_per_call, limits.epoch_deadline_ticks),
                     limits,
                 );
-                ClipKind::Vector(render_vector_source(&pre, store, &params, time, size)?)
-            };
-            Ok(clip)
+                ClipKind::Vector(render_vector_source(
+                    &pre, store, &params, time_ticks, size,
+                )?)
+            })
         })
     }
 
