@@ -3294,20 +3294,33 @@ impl Editor {
         let key = params.to_string();
         let size = project_size(&self.project);
         let host = self.plugin_host.as_ref();
+        let wedged_after = super::plugin_retry::worker_wedged_after(
+            &host.map_or_else(Default::default, PluginHost::limits),
+        );
         // The plugin runs on a worker; a slow one keeps the previous answer on screen until
-        // the editor pump collects the new one.
-        self.fields
-            .typeset
-            .check(id, key, super::typeset_checks::TYPESET_CHECK_BUDGET, || {
-                let plain = |error: animathio_plugin_host::HostError| {
-                    super::math::plain_plugin_error(&error.to_string())
+        // the editor pump collects the new one. A temporary failure is shown until it is
+        // checked again after a backoff.
+        self.fields.typeset.check(
+            id,
+            key,
+            super::typeset_checks::TYPESET_CHECK_BUDGET,
+            wedged_after,
+            || {
+                use super::plugin_retry::Outcome;
+                let failed = |error: animathio_plugin_host::HostError| {
+                    let message = super::math::plain_plugin_error(&error.to_string());
+                    Outcome::from_error(&error, Some(message))
                 };
                 let job = host
-                    .ok_or(None)?
+                    .ok_or(Outcome::Final(None))?
                     .prepare_source_render(&plugin_id, BTreeMap::new(), params, 0, size)
-                    .map_err(|error| Some(plain(error)))?;
-                Ok(move || job().err().map(plain))
-            })
+                    .map_err(failed)?;
+                Ok(move || match job() {
+                    Ok(_) => Outcome::Final(None),
+                    Err(error) => failed(error),
+                })
+            },
+        )
     }
 
     /// Insert a snippet at the LaTeX source editor's caret; the editor's

@@ -127,9 +127,15 @@ editor's 25 ms pump collects the result, caches it and redraws. Paused queries l
 thumbnails by evaluated clip, canvas size and loaded plugin set. A project change
 discards in-flight results. A trap or host error is cached as the full-rectangle
 fallback for those inputs. Once an action has spent its budget on a running job, later
-actions do not wait on that job again. A worker still running after 30 s (three times the
-longest sandbox limit, so only a host bug) is abandoned: its slot frees and its inputs are
-cached as the fallback. The inspector's strict typeset check of formula and graph clips
+actions do not wait on that job again. A worker still running after three times the
+longest time the sandbox lets one source render run (`SandboxLimits::source_render_backstop`,
+36 s with the default limits; at least 10 s), which only a host bug causes, is abandoned:
+its slot frees and its inputs are cached as the fallback. `plugin_retry` sets how long a
+cached failure stands. A failure caused by the input (`HostError::is_temporary` is false,
+such as invalid LaTeX) stays cached until the input changes. A temporary one (a trap or
+backstop, a missing or reloading plugin, an engine or IO error, a typesetter timeout, a
+wedged or dead worker) is retried after 2 s, then after twice as long each time it fails
+again, up to 60 s; a success ends the backoff. The inspector's strict typeset check of formula and graph clips
 (`typeset_checks`)
 works the same way on its own worker: drawing waits up to 50 ms, and a slower check keeps
 the clip's previous answer until the pump collects the new one. Control `render.frame`
