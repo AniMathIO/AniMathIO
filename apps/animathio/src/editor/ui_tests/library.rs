@@ -142,10 +142,12 @@ fn library_tabs_have_distinct_contents_and_scoped_search(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn library_plugins_lists_all_eight_kinds_without_duplicate_element_sources(
+fn library_plugins_lists_every_first_party_plugin_without_duplicate_element_sources(
     cx: &mut TestAppContext,
 ) {
-    if !require_plugins("library_plugins_lists_all_eight_kinds_without_duplicate_element_sources") {
+    if !require_plugins(
+        "library_plugins_lists_every_first_party_plugin_without_duplicate_element_sources",
+    ) {
         return;
     }
     let (project, assets) = sample();
@@ -160,6 +162,7 @@ fn library_plugins_lists_all_eight_kinds_without_duplicate_element_sources(
         "graph",
         "import-manim",
         "latex",
+        "math-3d",
         "shapes",
         "text",
     ]
@@ -191,7 +194,8 @@ fn library_plugins_lists_all_eight_kinds_without_duplicate_element_sources(
             .iter()
             .map(|p| p.id.as_str())
             .collect();
-        assert_eq!(sources, ["org.animathio.shapes"]);
+        // Math 3D has no dedicated element card, so its plugin card is how it is inserted.
+        assert_eq!(sources, ["org.animathio.math-3d", "org.animathio.shapes"]);
     });
     for id in ["text", "latex", "graph"] {
         assert!(bounds_of(&mut ui, format!("element-plugin-org.animathio.{id}")).is_none());

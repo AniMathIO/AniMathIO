@@ -1,0 +1,332 @@
+//! A small deterministic software rasterizer: perspective orbit camera, z-buffered
+//! triangles with Gouraud lighting, depth-tested lines, supersampled and resolved to
+//! straight-alpha RGBA8. Everything is `f32` arithmetic inside the sandbox, so the
+//! same parameters give the same bytes on every host.
+
+use std::ops::{Add, Mul, Sub};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+pub const fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+impl Vec3 {
+    pub fn dot(self, o: Vec3) -> f32 {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+    pub fn cross(self, o: Vec3) -> Vec3 {
+        vec3(
+            self.y * o.z - self.z * o.y,
+            self.z * o.x - self.x * o.z,
+            self.x * o.y - self.y * o.x,
+        )
+    }
+    pub fn length(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+    pub fn normalized(self) -> Vec3 {
+        let len = self.length();
+        if len > 1e-12 {
+            self * (1.0 / len)
+        } else {
+            Vec3::default()
+        }
+    }
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
+}
+
+impl Add for Vec3 {
+    type Output = Vec3;
+    fn add(self, o: Vec3) -> Vec3 {
+        vec3(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+}
+
+impl Sub for Vec3 {
+    type Output = Vec3;
+    fn sub(self, o: Vec3) -> Vec3 {
+        vec3(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+}
+
+impl Mul<f32> for Vec3 {
+    type Output = Vec3;
+    fn mul(self, s: f32) -> Vec3 {
+        vec3(self.x * s, self.y * s, self.z * s)
+    }
+}
+
+/// Straight-alpha color with channels in 0..=1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgba {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+/// The orbit camera, in manim's `ThreeDCamera` conventions: world z is up, `phi` is the
+/// polar angle from +z and `theta` the azimuth around z, both in radians. At `phi = 0`,
+/// `theta = -90°` the camera looks straight down and the xy-plane appears like a 2D scene.
+pub struct Camera {
+    right: Vec3,
+    up: Vec3,
+    toward: Vec3,
+    focal_distance: f32,
+    /// Pixels per world unit at the focal plane (supersampled pixels).
+    scale: f32,
+    cx: f32,
+    cy: f32,
+}
+
+/// A projected point: supersampled pixel position and `key = 1 / (f - z)`, which is linear
+/// in screen space and larger for nearer points.
+#[derive(Clone, Copy, Debug)]
+pub struct Projected {
+    pub x: f32,
+    pub y: f32,
+    pub key: f32,
+}
+
+/// Points closer to the camera than this (world units) are not drawn.
+const NEAR: f32 = 0.05;
+
+impl Camera {
+    pub fn new(
+        phi: f32,
+        theta: f32,
+        focal_distance: f32,
+        frame_height: f32,
+        width: f32,
+        height: f32,
+    ) -> Camera {
+        let (sin_phi, cos_phi) = phi.sin_cos();
+        let (sin_theta, cos_theta) = theta.sin_cos();
+        let toward = vec3(sin_phi * cos_theta, sin_phi * sin_theta, cos_phi);
+        let right = vec3(-sin_theta, cos_theta, 0.0);
+        let up = toward.cross(right);
+        Camera {
+            right,
+            up,
+            toward,
+            focal_distance,
+            scale: height / frame_height,
+            cx: width / 2.0,
+            cy: height / 2.0,
+        }
+    }
+
+    /// Unit vector from the scene towards the camera.
+    pub fn toward(&self) -> Vec3 {
+        self.toward
+    }
+
+    pub fn project(&self, p: Vec3) -> Option<Projected> {
+        let depth = self.focal_distance - p.dot(self.toward);
+        if !(depth > NEAR) || !p.is_finite() {
+            return None;
+        }
+        let perspective = self.focal_distance / depth;
+        let x = self.cx + p.dot(self.right) * perspective * self.scale;
+        let y = self.cy - p.dot(self.up) * perspective * self.scale;
+        // Keep far-away garbage out of the fixed-point-free edge functions.
+        if x.abs() > 1e6 || y.abs() > 1e6 {
+            return None;
+        }
+        Some(Projected {
+            x,
+            y,
+            key: 1.0 / depth,
+        })
+    }
+}
+
+/// A supersampled color + depth buffer.
+pub struct Canvas {
+    width: usize,
+    height: usize,
+    samples: usize,
+    color: Vec<[u8; 4]>,
+    depth: Vec<f32>,
+}
+
+/// A vertex ready to rasterize: projected position plus its lit color.
+#[derive(Clone, Copy)]
+pub struct Vertex {
+    pub p: Projected,
+    pub color: Rgba,
+}
+
+impl Canvas {
+    pub fn new(width: u32, height: u32, samples: u32) -> Canvas {
+        let (w, h) = ((width * samples) as usize, (height * samples) as usize);
+        Canvas {
+            width: w,
+            height: h,
+            samples: samples as usize,
+            color: vec![[0; 4]; w * h],
+            depth: vec![0.0; w * h],
+        }
+    }
+
+    pub fn width(&self) -> f32 {
+        self.width as f32
+    }
+
+    pub fn height(&self) -> f32 {
+        self.height as f32
+    }
+
+    /// Fill a triangle, interpolating vertex colors; `bias` pulls it towards the camera
+    /// in the depth test (used by lines lying on surfaces).
+    pub fn triangle(&mut self, a: Vertex, b: Vertex, c: Vertex, bias: f32) {
+        let area = edge(a.p, b.p, c.p.x, c.p.y);
+        if !(area.abs() > 1e-6) {
+            return;
+        }
+        let min_x = a.p.x.min(b.p.x).min(c.p.x).floor().max(0.0) as usize;
+        let max_x = (a.p.x.max(b.p.x).max(c.p.x).ceil().min(self.width as f32)) as usize;
+        let min_y = a.p.y.min(b.p.y).min(c.p.y).floor().max(0.0) as usize;
+        let max_y = (a.p.y.max(b.p.y).max(c.p.y).ceil().min(self.height as f32)) as usize;
+        let inv = 1.0 / area;
+        // Top-left fill rule, so shared edges are drawn exactly once.
+        let bias_of = |p: Projected, q: Projected| {
+            let (dx, dy) = (q.x - p.x, q.y - p.y);
+            let top_left = if area > 0.0 {
+                dy < 0.0 || (dy == 0.0 && dx > 0.0)
+            } else {
+                dy > 0.0 || (dy == 0.0 && dx < 0.0)
+            };
+            if top_left {
+                0.0
+            } else {
+                -f32::EPSILON
+            }
+        };
+        let (bias_a, bias_b, bias_c) = (bias_of(b.p, c.p), bias_of(c.p, a.p), bias_of(a.p, b.p));
+        for y in min_y..max_y {
+            let sy = y as f32 + 0.5;
+            for x in min_x..max_x {
+                let sx = x as f32 + 0.5;
+                let wa = edge(b.p, c.p, sx, sy) * inv;
+                let wb = edge(c.p, a.p, sx, sy) * inv;
+                let wc = edge(a.p, b.p, sx, sy) * inv;
+                if wa + bias_a < 0.0 || wb + bias_b < 0.0 || wc + bias_c < 0.0 {
+                    continue;
+                }
+                let key = (wa * a.p.key + wb * b.p.key + wc * c.p.key) * (1.0 + bias);
+                let index = y * self.width + x;
+                if key <= self.depth[index] {
+                    continue;
+                }
+                self.depth[index] = key;
+                let mix =
+                    |f: fn(&Rgba) -> f32| wa * f(&a.color) + wb * f(&b.color) + wc * f(&c.color);
+                let src = Rgba {
+                    r: mix(|c| c.r),
+                    g: mix(|c| c.g),
+                    b: mix(|c| c.b),
+                    a: mix(|c| c.a).clamp(0.0, 1.0),
+                };
+                self.color[index] = over(src, self.color[index]);
+            }
+        }
+    }
+
+    /// A depth-tested line `width` supersampled pixels wide, as a screen-aligned quad.
+    pub fn line(&mut self, a: Projected, b: Projected, width: f32, color: Rgba, bias: f32) {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len = (dx * dx + dy * dy).sqrt();
+        if !(len > 1e-3) {
+            return;
+        }
+        let (nx, ny) = (-dy / len * width / 2.0, dx / len * width / 2.0);
+        let at = |p: Projected, sx: f32, sy: f32| Vertex {
+            p: Projected {
+                x: p.x + sx,
+                y: p.y + sy,
+                key: p.key,
+            },
+            color,
+        };
+        let (a0, a1, b0, b1) = (
+            at(a, nx, ny),
+            at(a, -nx, -ny),
+            at(b, nx, ny),
+            at(b, -nx, -ny),
+        );
+        self.triangle(a0, a1, b1, bias);
+        self.triangle(a0, b1, b0, bias);
+    }
+
+    /// Average each `samples x samples` block into one straight-alpha RGBA8 pixel.
+    pub fn resolve(&self) -> Vec<u8> {
+        let s = self.samples;
+        let (w, h) = (self.width / s, self.height / s);
+        let n = (s * s) as u32;
+        let mut out = vec![0_u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let (mut r, mut g, mut b, mut a) = (0_u32, 0_u32, 0_u32, 0_u32);
+                for sy in 0..s {
+                    for sx in 0..s {
+                        let [cr, cg, cb, ca] = self.color[(y * s + sy) * self.width + x * s + sx];
+                        let alpha = u32::from(ca);
+                        r += u32::from(cr) * alpha;
+                        g += u32::from(cg) * alpha;
+                        b += u32::from(cb) * alpha;
+                        a += alpha;
+                    }
+                }
+                let offset = (y * w + x) * 4;
+                let average = |sum: u32| (sum + a / 2).checked_div(a).unwrap_or(0) as u8;
+                out[offset] = average(r);
+                out[offset + 1] = average(g);
+                out[offset + 2] = average(b);
+                out[offset + 3] = ((a + n / 2) / n) as u8;
+            }
+        }
+        out
+    }
+}
+
+fn edge(a: Projected, b: Projected, x: f32, y: f32) -> f32 {
+    (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+}
+
+/// Straight-alpha source-over: whatever was drawn earlier (and lies behind, or was
+/// accepted by the depth test) shows through translucent fragments.
+fn over(src: Rgba, dst: [u8; 4]) -> [u8; 4] {
+    if src.a >= 1.0 || dst[3] == 0 {
+        return [
+            to_byte(src.r),
+            to_byte(src.g),
+            to_byte(src.b),
+            to_byte(src.a),
+        ];
+    }
+    let da = f32::from(dst[3]) / 255.0 * (1.0 - src.a);
+    let a = src.a + da;
+    if !(a > 0.0) {
+        return [0; 4];
+    }
+    let blend = |s: f32, d: u8| (s * src.a + f32::from(d) / 255.0 * da) / a;
+    [
+        to_byte(blend(src.r, dst[0])),
+        to_byte(blend(src.g, dst[1])),
+        to_byte(blend(src.b, dst[2])),
+        to_byte(a),
+    ]
+}
+
+fn to_byte(value: f32) -> u8 {
+    (value * 255.0).round().clamp(0.0, 255.0) as u8
+}

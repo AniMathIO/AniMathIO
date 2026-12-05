@@ -1279,6 +1279,21 @@ fn webm_export_decodes_cleanly_with_libvpx_and_libopus_when_ffmpeg_is_installed(
 
 #[test]
 fn raster_source_clips_export_exactly_the_preview_pixels() {
+    raster_export_matches_preview(
+        "com.example.orbit-sphere",
+        serde_json::json!({ "spin": 120.0 }),
+    );
+}
+
+#[test]
+fn math_3d_clips_export_exactly_the_preview_pixels() {
+    raster_export_matches_preview(
+        "org.animathio.math-3d",
+        serde_json::json!({ "spin": 120.0, "object": "torus", "vectors": "1, 1, 2" }),
+    );
+}
+
+fn raster_export_matches_preview(plugin_id: &str, params: serde_json::Value) {
     let mut project = Project::default();
     Command::SetSettings {
         width: 160,
@@ -1300,8 +1315,8 @@ fn raster_source_clips_export_exactly_the_preview_pixels() {
         clip: Clip::new(
             ClipId(1),
             ClipKind::Plugin {
-                plugin_id: "com.example.orbit-sphere".into(),
-                params: serde_json::json!({ "spin": 120.0 }),
+                plugin_id: plugin_id.into(),
+                params,
             },
             TimeRange::new(Time(0), Time(TICKS_PER_SECOND)).unwrap(),
         ),
@@ -1325,6 +1340,6 @@ fn raster_source_clips_export_exactly_the_preview_pixels() {
         assert_eq!(exported, render(&scene, &mut ctx, size).unwrap());
         frames.push(exported);
     }
-    // The spin animates the sphere between the two frames.
+    // The spin animates the camera between the two frames.
     assert_ne!(frames[0], frames[1]);
 }

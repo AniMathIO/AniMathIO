@@ -62,6 +62,7 @@ fn packages() -> &'static (tempfile::TempDir, Vec<PluginPackage>) {
             "audio-basic",
             "animations",
             "import-manim",
+            "math-3d",
             "examples/hello",
             "examples/orbit-sphere",
         ]
@@ -89,8 +90,8 @@ pub fn packages_for_tests() -> &'static [PluginPackage] {
     &packages().1
 }
 
-/// A host with the first-party text, shapes, LaTeX, graph, effects, animations and importer
-/// plugins plus the `hello` and `orbit-sphere` (raster-source) examples, built once per test process.
+/// A host with the first-party text, shapes, LaTeX, graph, effects, animations, importer and
+/// math-3d plugins plus the `hello` and `orbit-sphere` (raster-source) examples, built once per test process.
 pub fn host() -> PluginHost {
     let (cache, packages) = packages();
     let mut host = PluginHost::new(cache.path()).unwrap();

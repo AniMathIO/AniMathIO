@@ -60,9 +60,10 @@ build_plugin effects-basic
 build_plugin audio-basic
 build_plugin animations
 build_plugin import-manim
+build_plugin math-3d
 
 # Compile the documented SDK example too. It is not a shipped plugin bundle, so
-# packaging still contains exactly the eight first-party plugins above.
+# packaging still contains exactly the nine first-party plugins above.
 CARGO_BUILD_JOBS=3 CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}" "${cargo_command[@]}" build \
     --manifest-path plugins/examples/hello/Cargo.toml \
     --target wasm32-wasip2 \
