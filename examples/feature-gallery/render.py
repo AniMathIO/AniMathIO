@@ -33,7 +33,7 @@ def build_project(card, project):
         work = Path(folder)
         draft = work / project.name
         if card.get("manim"):
-            run("import-manim", HERE / "manim" / "scene.py", "-o", draft)
+            run("import-manim", HERE / "manim" / card["manim"], "-o", draft)
             with contextlib.closing(Session(draft)) as session:
                 data = session.tool("get_project_state")["project"]
                 session.batch([{"SetSettings": {
@@ -57,10 +57,10 @@ def project_data(project):
         return json.loads(archive.read("project.json"))
 
 
-def export_videos(project, mp4, webm):
+def export_videos(project, mp4, webm, *, mp4_crf=27, webm_crf=31):
     """Use the CLI encoders' 128 kb/s audio setting in both delivery formats."""
-    run("export", project, "-o", mp4, "--crf", 27, "--fps", FPS, "--overwrite")
-    run("export", project, "-o", webm, "--crf", 31, "--fps", FPS, "--overwrite")
+    run("export", project, "-o", mp4, "--crf", mp4_crf, "--fps", FPS, "--overwrite")
+    run("export", project, "-o", webm, "--crf", webm_crf, "--fps", FPS, "--overwrite")
 
 
 def render_card(card, project, output):
@@ -71,7 +71,8 @@ def render_card(card, project, output):
     images.mkdir(exist_ok=True)
     mp4 = videos / f"{slug}.mp4"
     webm = videos / f"{slug}.webm"
-    export_videos(project, mp4, webm)
+    export_videos(project, mp4, webm, mp4_crf=card.get("mp4_crf", 27),
+                  webm_crf=card.get("webm_crf", 31))
 
     seconds = project_data(project)["duration"] / TICKS
     at = card.get("poster_time", seconds / 2)

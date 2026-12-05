@@ -469,6 +469,68 @@ def build_chapters(b, output):
             animations=[curve({"Transform": "X"}, [(0, 0.09), (6, 0.91)])])
 
 
+def build_3d_wave(b, output):
+    """An animated radial wave surface on 3D axes under an orbiting camera."""
+    b.heading("Parametric surfaces", "Math 3D · Radial wave")
+    b.clip(
+        "Radial wave", "math-3d",
+        {
+            "object": "parametric",
+            "x_expr": "u",
+            "y_expr": "v",
+            "z_expr": "0.6 sin(sqrt(u^2+v^2) - t)",
+            "u_range": "-3.2, 3.2",
+            "v_range": "-3.2, 3.2",
+            "phi": 68,
+            "theta": -60,
+            "spin": 10,
+            "zoom": 1.05,
+            "resolution": 24,
+            "checkerboard": False,
+            "color": [64, 148, 208, 255],
+            "color2": [36, 88, 136, 255],
+        },
+    )
+    b.label("z = 0.6 sin(r - t)", 0.5, 0.9, 0.028)
+
+
+def build_3d_orbit(b, output):
+    """A sphere inside a torus ring with growing vectors, under one orbit."""
+    b.heading("3D solids and vectors", "Math 3D · Orbit camera")
+    b.clip(
+        "Sphere and vectors", "math-3d",
+        {
+            "object": "sphere",
+            "size": 1.0,
+            "axes": True,
+            "vectors": "2, 2, 2.4 #5ee4bb; 2.6, -1.8, 1.1 #f084b7",
+            "vector_scale": 1.0,
+            "phi": 70,
+            "theta": -60,
+            "spin": 22,
+            "zoom": 0.95,
+        },
+        animations=[curve({"Param": "vector_scale"}, [(0.2, 0), (1.8, 1)])],
+    )
+    b.clip(
+        "Torus ring", "math-3d",
+        {
+            "object": "torus",
+            "size": 1.9,
+            "tube_radius": 0.28,
+            "color": [222, 168, 74, 255],
+            "color2": [166, 116, 40, 255],
+            "checkerboard": False,
+            "axes": False,
+            "phi": 70,
+            "theta": -60,
+            "spin": 22,
+            "zoom": 0.95,
+        },
+    )
+    b.label("vector_scale keyframes 0 to 1", 0.5, 0.9, 0.028)
+
+
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
@@ -524,7 +586,7 @@ def registry():
             "sandboxed importer plugin.",
             5.0,
             None,
-            manim=True,
+            manim="scene.py",
             poster_time=4.45,
         ),
         _card(
@@ -537,6 +599,40 @@ def registry():
             "normalized coordinates.",
             4.0,
             build_shapes,
+        ),
+        _card(
+            "3d-radial-wave", "3D radial wave", ["3d"],
+            "org.animathio.math-3d", f"{DOCS}/plugins",
+            "A parametric surface z = 0.6 sin(r - t) rides a wave over u, v "
+            "and t on 3D axes while the orbit camera circles the scene.",
+            5.0,
+            build_3d_wave,
+            poster_time=4.3,
+            mp4_crf=30,
+            webm_crf=35,
+        ),
+        _card(
+            "3d-sphere-torus", "3D solids and vectors", ["3d"],
+            "org.animathio.math-3d", f"{DOCS}/plugins",
+            "A sphere inside a torus ring with two vectors growing from the "
+            "origin, filmed by the keyframeable orbit camera.",
+            5.0,
+            build_3d_orbit,
+            poster_time=3.6,
+            mp4_crf=30,
+            webm_crf=35,
+        ),
+        _card(
+            "3d-manim-import", "3D Manim import", ["3d"],
+            "org.animathio.import-manim", f"{DOCS}/cli",
+            "A Manim Community ThreeDScene with axes and a saddle surface "
+            "converts to one editable project, ambient rotation included.",
+            6.0,
+            None,
+            manim="three_d.py",
+            poster_time=4.6,
+            mp4_crf=30,
+            webm_crf=35,
         ),
         _card(
             "text-styling",
