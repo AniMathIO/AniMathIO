@@ -130,6 +130,7 @@ fallback for those inputs. Once an action has spent its budget on a running job,
 actions do not wait on that job again. A worker still running after 30 s (three times the
 longest sandbox limit, so only a host bug) is abandoned: its slot frees and its inputs are
 cached as the fallback. The inspector's strict typeset check of formula and graph clips
+(`typeset_checks`)
 works the same way on its own worker: drawing waits up to 50 ms, and a slower check keeps
 the clip's previous answer until the pump collects the new one. Control `render.frame`
 renders on a headless worker. Preview and export keep their render budgets. `editing.rs` holds pure
