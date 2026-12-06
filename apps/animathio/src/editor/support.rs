@@ -1379,6 +1379,22 @@ const MATH_3D_SINGLE_OBJECT_FIELDS: [&str; 18] = [
     "v_range",
 ];
 
+/// Whether a math-3d `objects` value lists at least one object. The plugin falls back to
+/// the flat single-object parameters unless an entry is present, so an empty list (`[]`,
+/// whitespace included) must keep the flat fields visible; anything else that is not blank
+/// counts as listed, and a malformed value does too (the clip surfaces the parse error).
+fn math_3d_lists_objects(value: Option<String>) -> bool {
+    let Some(list) = value else {
+        return false;
+    };
+    let list = list.trim();
+    if list.is_empty() {
+        return false;
+    }
+    // Cheap empty-array check: `[`, whitespace, `]`.
+    !(list.starts_with('[') && list.ends_with(']') && list[1..list.len() - 1].trim().is_empty())
+}
+
 /// Whether the inspector shows plugin parameter `param`. The schema has no conditional
 /// visibility, so the editor hides the shapes plugin's raw `path` verbs unless `shape` is
 /// `path`; `value_of` reads another parameter's current text value.
@@ -1391,8 +1407,9 @@ pub(super) fn plugin_param_visible(
         return value_of("shape").as_deref() == Some("path");
     }
     if plugin_id == "org.animathio.math-3d" {
-        // A non-empty `objects` list replaces the single-object fields.
-        let listed = value_of("objects").is_some_and(|list| !list.trim().is_empty());
+        // A list with at least one entry replaces the single-object fields; an empty
+        // list still renders them, so they stay visible.
+        let listed = math_3d_lists_objects(value_of("objects"));
         if listed && MATH_3D_SINGLE_OBJECT_FIELDS.contains(&param) {
             return false;
         }

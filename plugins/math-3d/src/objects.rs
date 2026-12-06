@@ -178,15 +178,22 @@ fn color_field(json: &Json, key: &str, default: Color, id: &str) -> Result<Color
     match json.get(key) {
         None | Some(Json::Null) => Ok(default),
         Some(Json::Arr(items)) if items.len() == 4 => {
-            let channel = |v: &Json| match v {
-                Json::Num(n) if *n >= 0.0 => n.round().min(255.0) as u8,
-                _ => 0,
+            // A channel is a non-negative number, rounded and clamped to 255 like the
+            // flat parameters; anything else is the same diagnostic as a bad colour.
+            let channel = |v: &Json| -> Result<u8, Diagnostic> {
+                match v {
+                    Json::Num(n) if *n >= 0.0 => Ok(n.round().min(255.0) as u8),
+                    _ => Err(fail(
+                        "invalid-input",
+                        format!("{id}: expected `[r, g, b, a]` or `#rrggbb`"),
+                    )),
+                }
             };
             Ok(Color {
-                r: channel(&items[0]),
-                g: channel(&items[1]),
-                b: channel(&items[2]),
-                a: channel(&items[3]),
+                r: channel(&items[0])?,
+                g: channel(&items[1])?,
+                b: channel(&items[2])?,
+                a: channel(&items[3])?,
             })
         }
         Some(Json::Str(hex)) => parse_hex_color(hex)
@@ -618,12 +625,54 @@ mod tests {
     }
 
     #[test]
+    fn colour_channels_must_be_numbers() {
+        // A non-number or negative channel is the same diagnostic as a bad colour.
+        for (text, field) in [
+            (r#"[{ "color": [1, 2, 3, "x"] }]"#, "color"),
+            (r#"[{ "color": [1, 2, 3, null] }]"#, "color"),
+            (r#"[{ "color": [1, -2, 3, 4] }]"#, "color"),
+            (r#"[{ "color2": [true, false, true, true] }]"#, "color2"),
+        ] {
+            let d = error(text);
+            assert_eq!(d.code, "invalid-input", "{text}: {}", d.message);
+            assert!(
+                d.message.contains(&format!("objects[0].{field}")),
+                "{text}: {}",
+                d.message
+            );
+        }
+        // High channels still clamp like the flat parameters instead of failing.
+        let spec = one(r#"[{ "color": [300, 98, 85, 255] }]"#);
+        assert_eq!(
+            spec.color,
+            Rgba {
+                r: 1.0,
+                g: 98.0 / 255.0,
+                b: 85.0 / 255.0,
+                a: 1.0
+            }
+        );
+    }
+
+    #[test]
     fn the_list_is_capped() {
         let list = format!("[{}]", vec!["{}"; MAX_OBJECTS + 1].join(","));
         let d = error(&list);
         assert_eq!(d.code, "limit-exceeded");
         let d = error(&format!("[{}]", vec!["\"x\""; 3].join(",")));
         assert!(d.message.contains("objects[0]"), "{}", d.message);
+    }
+
+    #[test]
+    fn the_list_is_capped_at_64_kib_of_json() {
+        // Exactly 64 KiB still parses; the padding is whitespace inside the array.
+        let exact = format!("[{}{}]", " ".repeat(MAX_LEN - 4), "{}");
+        assert_eq!(exact.len(), MAX_LEN);
+        assert!(parse(&exact, 0.0).is_ok());
+        // One byte more is a limit-exceeded diagnostic.
+        let d = error(&format!("[{}{}]", " ".repeat(MAX_LEN - 3), "{}"));
+        assert_eq!(d.code, "limit-exceeded", "{}", d.message);
+        assert!(d.message.contains(&MAX_LEN.to_string()), "{}", d.message);
     }
 
     #[test]

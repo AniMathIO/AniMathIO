@@ -488,7 +488,11 @@ The host bounds what `describe` returns after validating it: at most 8 kinds, 64
 metadata entries (keys up to 128 bytes, values up to 256), 64 parameters, 64 enum
 options per parameter and 256 bytes for names, labels, options and defaults;
 longer text is truncated at a UTF-8 boundary and extra entries are dropped. A
-plugin that needs more should split into several plugins.
+plugin that needs more should split into several plugins. Hosts older than the
+release that raised the parameter bound still cap a schema at 32 parameters, so a
+project that uses the math-3d 1.1.0 schema opened in an older AniMathIO loses its
+last parameter (`quality`) in the inspector, and the older bundled math-3d 1.0.0
+plugin ignores `objects` (the clip renders the flat single object).
 
 ### Keyframes
 
