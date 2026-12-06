@@ -16,6 +16,7 @@ use animathio_core::{
     TransformProperty,
 };
 use animathio_import_manim::{ManimOptions, import_manim, import_manim_with_options};
+use std::fmt::Write as _;
 use std::fs;
 
 const FRAME_WIDTH: f64 = 14.22;
@@ -1540,7 +1541,6 @@ class S(ThreeDScene):
 #[test]
 fn splits_a_group_past_the_objects_limit_and_warns() {
     let names: Vec<String> = (0..17).map(|i| format!("ball{i}")).collect();
-    use std::fmt::Write as _;
     let mut script = String::from("class S(ThreeDScene):\n    def construct(self):\n");
     for name in &names {
         let _ = writeln!(script, "        {name} = Sphere(radius=0.2)");
