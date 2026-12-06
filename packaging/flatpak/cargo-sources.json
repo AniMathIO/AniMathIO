@@ -15,66 +15,66 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/accesskit_atspi_common/accesskit_atspi_common-0.21.1.crate",
-        "sha256": "24f5baf62e34a4a6c30e3d697e4782f821a7337049c44c3b40576a27dfbb580d",
-        "dest": "cargo/vendor/accesskit_atspi_common-0.21.1"
+        "url": "https://static.crates.io/crates/accesskit_atspi_common/accesskit_atspi_common-0.21.2.crate",
+        "sha256": "49d8189d4f4ea662799d2ecfc5274643d6c00ae0537f3b117e59cb71674ebb0a",
+        "dest": "cargo/vendor/accesskit_atspi_common-0.21.2"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"24f5baf62e34a4a6c30e3d697e4782f821a7337049c44c3b40576a27dfbb580d\", \"files\": {}}",
-        "dest": "cargo/vendor/accesskit_atspi_common-0.21.1",
+        "contents": "{\"package\": \"49d8189d4f4ea662799d2ecfc5274643d6c00ae0537f3b117e59cb71674ebb0a\", \"files\": {}}",
+        "dest": "cargo/vendor/accesskit_atspi_common-0.21.2",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/accesskit_consumer/accesskit_consumer-0.39.2.crate",
-        "sha256": "f3da8f27636015191b2264ee1df681503170a632cafd832fdc1edfdd4e3a2fd3",
-        "dest": "cargo/vendor/accesskit_consumer-0.39.2"
+        "url": "https://static.crates.io/crates/accesskit_consumer/accesskit_consumer-0.39.3.crate",
+        "sha256": "d3c24cf7f7bebc256ccf27aa3a1e41a3bac8c3ceb8f6a6a61ec987f9f0fca43d",
+        "dest": "cargo/vendor/accesskit_consumer-0.39.3"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"f3da8f27636015191b2264ee1df681503170a632cafd832fdc1edfdd4e3a2fd3\", \"files\": {}}",
-        "dest": "cargo/vendor/accesskit_consumer-0.39.2",
+        "contents": "{\"package\": \"d3c24cf7f7bebc256ccf27aa3a1e41a3bac8c3ceb8f6a6a61ec987f9f0fca43d\", \"files\": {}}",
+        "dest": "cargo/vendor/accesskit_consumer-0.39.3",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/accesskit_macos/accesskit_macos-0.27.2.crate",
-        "sha256": "123828ceeec755b05255e3976cb0852993202de98a0626c97dd8d34246991f84",
-        "dest": "cargo/vendor/accesskit_macos-0.27.2"
+        "url": "https://static.crates.io/crates/accesskit_macos/accesskit_macos-0.27.3.crate",
+        "sha256": "1b39619ee890fc2143aea1eb3463c27a7bbf345c8d26d3e95ccb7493f1fa70e8",
+        "dest": "cargo/vendor/accesskit_macos-0.27.3"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"123828ceeec755b05255e3976cb0852993202de98a0626c97dd8d34246991f84\", \"files\": {}}",
-        "dest": "cargo/vendor/accesskit_macos-0.27.2",
+        "contents": "{\"package\": \"1b39619ee890fc2143aea1eb3463c27a7bbf345c8d26d3e95ccb7493f1fa70e8\", \"files\": {}}",
+        "dest": "cargo/vendor/accesskit_macos-0.27.3",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/accesskit_unix/accesskit_unix-0.24.1.crate",
-        "sha256": "30d5192871228c54f1b0fb4a85cef000e11a3804f25d2165f14afa0daa67f3f6",
-        "dest": "cargo/vendor/accesskit_unix-0.24.1"
+        "url": "https://static.crates.io/crates/accesskit_unix/accesskit_unix-0.24.2.crate",
+        "sha256": "f3306042385f495780540ed0689c8caf3b976b13a6caccda93be9b745417060e",
+        "dest": "cargo/vendor/accesskit_unix-0.24.2"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"30d5192871228c54f1b0fb4a85cef000e11a3804f25d2165f14afa0daa67f3f6\", \"files\": {}}",
-        "dest": "cargo/vendor/accesskit_unix-0.24.1",
+        "contents": "{\"package\": \"f3306042385f495780540ed0689c8caf3b976b13a6caccda93be9b745417060e\", \"files\": {}}",
+        "dest": "cargo/vendor/accesskit_unix-0.24.2",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/accesskit_windows/accesskit_windows-0.35.2.crate",
-        "sha256": "498668b90da9995302a0055aaecad4756932333da2ddef6baee1c00844c430fc",
-        "dest": "cargo/vendor/accesskit_windows-0.35.2"
+        "url": "https://static.crates.io/crates/accesskit_windows/accesskit_windows-0.35.3.crate",
+        "sha256": "2cf48dbd04039df6029473f97881c7302010896ff48fa1d967422f312f44a12c",
+        "dest": "cargo/vendor/accesskit_windows-0.35.3"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"498668b90da9995302a0055aaecad4756932333da2ddef6baee1c00844c430fc\", \"files\": {}}",
-        "dest": "cargo/vendor/accesskit_windows-0.35.2",
+        "contents": "{\"package\": \"2cf48dbd04039df6029473f97881c7302010896ff48fa1d967422f312f44a12c\", \"files\": {}}",
+        "dest": "cargo/vendor/accesskit_windows-0.35.3",
         "dest-filename": ".cargo-checksum.json"
     },
     {
