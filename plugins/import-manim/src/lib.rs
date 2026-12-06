@@ -28,7 +28,7 @@ impl Guest for ManimImport {
     fn describe() -> Manifest {
         Manifest {
             name: "Manim Import".to_owned(),
-            version: "1.0.0".to_owned(),
+            version: "1.1.0".to_owned(),
             description: "Import Manim Community scene scripts".to_owned(),
             kinds: vec!["importer".into()],
             metadata: vec![],
