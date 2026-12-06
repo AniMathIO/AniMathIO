@@ -10,7 +10,7 @@ use crate::expr::{self, Expr};
 use crate::raster::{vec3, Rgba, Vec3};
 use crate::{
     fail, parse_hex_color, parse_range, rgba, Color, Diagnostic, NumberField, ParamValue, Params,
-    COLOR, COLOR2, OBJECT_NUMBERS,
+    COLOR, COLOR2, OBJECTS, OBJECT_NUMBERS,
 };
 
 /// Most objects one `objects` list may hold.
