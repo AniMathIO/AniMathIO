@@ -1617,6 +1617,7 @@ fn mob_transform(mob: &Mobject) -> Transform {
 /// group alone is left out: a single-object scene imports exactly as before.
 fn plan_3d_groups(state: &State, scene_end: f64) -> (Vec<GroupPlan>, BTreeMap<String, String>) {
     let mut kept = BTreeMap::new();
+    let mut kept_ranges: BTreeMap<String, (f64, f64)> = BTreeMap::new();
     let mut candidates: Vec<(String, ShareKind, f64, f64, usize)> = Vec::new();
     for (index, name) in state.order.iter().enumerate() {
         let Some(mob) = state.mobjects.get(name) else {
@@ -1631,13 +1632,30 @@ fn plan_3d_groups(state: &State, scene_end: f64) -> (Vec<GroupPlan>, BTreeMap<St
             continue;
         };
         let end = state.last_end.get(name).copied().unwrap_or(scene_end);
-        if end <= appear {
+        // The same tick-grid emptiness test the project builder applies, so a
+        // range that rounds to nothing here cannot reach the timeline there.
+        if secs_to_ticks(end).0 <= secs_to_ticks(appear).0 {
             continue;
         }
         if let Some(kind) = classify_3d_share(name, appear, state, &mut kept) {
             candidates.push((name.clone(), kind, appear, end, index));
+        } else {
+            kept_ranges.insert(name.clone(), (appear, end));
         }
     }
+
+    // A fallback reason matters only where sharing was actually possible: a
+    // mobject whose range overlaps no eligible 3D mobject keeps its own clip
+    // with or without the reason, so it must not warn.
+    kept.retain(|name, _| {
+        let Some(&(appear, end)) = kept_ranges.get(name) else {
+            return false;
+        };
+        let (appear_ticks, end_ticks) = (secs_to_ticks(appear).0, secs_to_ticks(end).0);
+        candidates.iter().any(|(_, _, other_appear, other_end, _)| {
+            appear_ticks < secs_to_ticks(*other_end).0 && secs_to_ticks(*other_appear).0 < end_ticks
+        })
+    });
 
     // Sweep by start tick; components grow while ranges overlap. Touching
     // ranges ([0, 1) then [1, 2)) share no frame, so they stay apart.
@@ -1661,27 +1679,63 @@ fn plan_3d_groups(state: &State, scene_end: f64) -> (Vec<GroupPlan>, BTreeMap<St
     for (mut component, _) in components {
         // Entries follow declaration order.
         component.sort_by_key(|&i| candidates[i].4);
+        // The component's shared span, on the tick grid the clip ranges use.
+        let clip_start_ticks = component
+            .iter()
+            .map(|&i| secs_to_ticks(candidates[i].2).0)
+            .min()
+            .unwrap_or(0);
+        let clip_end_ticks = component
+            .iter()
+            .map(|&i| secs_to_ticks(candidates[i].3).0)
+            .max()
+            .unwrap_or(0);
         let mut members = Vec::new();
         let mut axes_taken = false;
+        // Reasons recorded below assume another eligible mobject shares this
+        // component; a mobject alone in its component has nobody to group
+        // with, so keeping its own clip needs no warning.
+        let has_company = component.len() > 1;
         for i in component {
             let (name, kind, appear, end, _) = &candidates[i];
-            // A clip draws one axes set; extra axes mobjects keep their own
-            // clips instead of silently losing their ranges.
             let is_axes = matches!(
                 state.mobjects.get(name).map(|m| &m.kind),
                 Some(Kind::ThreeD {
                     geom: ThreeDGeom::Axes { .. },
                 })
             );
-            if is_axes && axes_taken {
-                kept.insert(
-                    name.clone(),
-                    "a shared-depth clip draws one axes set, so this axes mobject keeps its own clip"
-                        .to_owned(),
-                );
-                continue;
+            if is_axes {
+                // The clip draws its one axes set at full opacity for the
+                // whole clip (the per-entry opacity cannot reach it), so an
+                // axes mobject joins only when it is on screen unmoving for
+                // exactly that span; extra axes keep their own clips instead
+                // of silently losing their ranges.
+                let spans_whole_clip = matches!(kind, ShareKind::Static)
+                    && secs_to_ticks(*appear).0 == clip_start_ticks
+                    && secs_to_ticks(*end).0 == clip_end_ticks;
+                if !spans_whole_clip {
+                    if has_company {
+                        kept.insert(
+                            name.clone(),
+                            "the clip's axes draw at full opacity for the whole clip, so a fading \
+                             or partial-span axes mobject keeps its own clip"
+                                .to_owned(),
+                        );
+                    }
+                    continue;
+                }
+                if axes_taken {
+                    if has_company {
+                        kept.insert(
+                            name.clone(),
+                            "a shared-depth clip draws one axes set, so this axes mobject keeps its own clip"
+                                .to_owned(),
+                        );
+                    }
+                    continue;
+                }
+                axes_taken = true;
             }
-            axes_taken |= is_axes;
             members.push((name.clone(), *kind, *appear, *end));
         }
         if members.len() > 1 {
@@ -1745,18 +1799,23 @@ fn classify_3d_share(
         );
         return None;
     };
-    let linear = start.interp == Interpolation::Linear && start.time < finish.time;
+    let linear = start.interp == Interpolation::Linear;
+    let timed = start.time < finish.time;
     let whole =
         (start.value == 0.0 && finish.value == 1.0) || (start.value == 1.0 && finish.value == 0.0);
     let one_tick = secs_to_ticks(finish.time).0 > secs_to_ticks(start.time).0;
-    if !linear || !whole || !one_tick {
+    if !linear || !whole || !timed || !one_tick {
         kept.insert(
             name.to_owned(),
-            if linear {
-                "its opacity fade is not a whole 0-to-1 or 1-to-0 ramp".to_owned()
-            } else {
+            if !linear {
                 "its fade uses an eased curve, which one shared-depth `objects` entry cannot express"
                     .to_owned()
+            } else if !timed {
+                "its fade starts and ends at the same moment, which one shared-depth `objects` \
+                 entry cannot express"
+                    .to_owned()
+            } else {
+                "its opacity fade is not a whole 0-to-1 or 1-to-0 ramp".to_owned()
             },
         );
         return None;
@@ -1779,10 +1838,22 @@ fn classify_3d_share(
     })
 }
 
+/// `min(x, 1)` via the abs identity — the expression language has no `min`
+/// (`plugins/math-3d/src/expr.rs` offers `abs` and `floor` only). A steep
+/// window cut must saturate at 1 before it multiplies a fade ramp: the plugin
+/// clamps the finished expression's single value per frame, never its
+/// factors, so an unclamped cut would swamp the ramp's fractional values and
+/// the mobject would hard-cut instead of fading.
+fn clamped_to_one(cut: String) -> String {
+    format!("({cut} + 1 - abs({cut} - 1)) / 2")
+}
+
 /// The per-entry `opacity` expression that renders one member's visibility
 /// over the group's span, or `None` for a member on screen for the whole clip.
 /// Boundaries are clip-local seconds on the tick grid the plugin samples, so a
-/// window cuts exactly at the frame the mobject leaves the scene.
+/// window cuts exactly at the frame the mobject leaves the scene. Windows that
+/// multiply a ramp are clamped to 1 (`clamped_to_one`), because the plugin
+/// clamps the whole expression's value once per frame, not its factors.
 fn share_opacity_expression(
     share: ShareKind,
     appear: f64,
@@ -1808,14 +1879,24 @@ fn share_opacity_expression(
             let at = local(start);
             let duration = ticks_to_secs(secs_to_ticks(start + run).0 - secs_to_ticks(start).0);
             if from == 0.0 {
-                // Hidden before the ramp, 1 after it: the window is built in.
-                Some(format!("(t - {}) / {}", fmt_num(at), fmt_num(duration)))
+                // Hidden before the ramp, 1 after it: the ramp's negative and
+                // over-1 values clamp away. A member that leaves the scene
+                // before the clip ends also needs a window, clamped to 1 so
+                // the product stays the ramp value until the cut.
+                let ramp = format!("(t - {}) / {}", fmt_num(at), fmt_num(duration));
+                let ends_early = ticks_to_secs(group_len_ticks) - local(end) > 1e-9;
+                if ends_early {
+                    Some(format!("{ramp} * {}", clamped_to_one(end_cut())))
+                } else {
+                    Some(ramp)
+                }
             } else {
-                // 1 before the ramp, 0 after it; a late appearance still needs
-                // a window, and the product stays sign-correct on both sides.
+                // 1 before the ramp, 0 after it; a late appearance still
+                // needs a window, clamped to 1 so the product stays the ramp
+                // value on and after the appear tick instead of saturating.
                 let ramp = format!("1 - (t - {}) / {}", fmt_num(at), fmt_num(duration));
                 if local(appear) > 1e-9 {
-                    Some(format!("({}) * ({ramp})", appear_cut()))
+                    Some(format!("{} * ({ramp})", clamped_to_one(appear_cut())))
                 } else {
                     Some(ramp)
                 }

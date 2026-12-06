@@ -1000,11 +1000,17 @@ One clip holds one object by default; the `objects` list above holds several in 
 buffer. The importer groups the 3D mobjects that are on screen together into one clip with an
 `objects` list, so they occlude each other correctly. A group past the 16-object list limit is
 split into same-camera clips with a warning, and occlusion is then only correct within each clip.
-A mobject whose keyframes one entry cannot express — an eased (`rate_func=smooth`) or stacked
-fade, animated `center_x`/`center_y`/`center_z`, a second axes set — keeps the old
-one-clip-per-mobject output and gets a warning naming it. Linear fades and on-screen windows are
-exact inside an entry, because the plugin clamps per-object numbers (including `opacity`) to
-their schema range on every frame. A scene with a single 3D mobject imports unchanged.
+An axes mobject joins the group only when it is on screen unchanged for the whole clip: a shared
+clip draws its one axes set at full opacity throughout, which no entry expression can reach, so a
+fading or partial-span axes mobject (and a second axes set) keeps its own clip. A mobject whose
+keyframes one entry cannot express — an eased (`rate_func=smooth`) or stacked fade, animated
+`center_x`/`center_y`/`center_z` — keeps the old one-clip-per-mobject output and gets a warning
+naming it, but only when another groupable 3D mobject is on screen at the same time: mobjects that
+share with nobody keep their own clips silently, exactly as a scene with a single 3D mobject
+imports unchanged. Linear fades and on-screen windows are exact inside an entry, because the
+plugin clamps per-object numbers (including `opacity`) to their schema range on every frame;
+windows that meet a fade are clamped to 1 (`min` via `abs`), since the plugin clamps the finished
+expression's value, not its factors.
 
 Known limits: translucent surfaces show only their nearest layer (no depth sorting), axes have
 no number labels, and there is no `gamma` (camera roll) or lighting control. Cost scales with

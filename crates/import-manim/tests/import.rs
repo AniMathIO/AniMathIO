@@ -819,6 +819,166 @@ fn group_objects(params: &serde_json::Value) -> Vec<serde_json::Value> {
         .expect("valid objects JSON")
 }
 
+/// Evaluate an entry `opacity` expression the importer emits, at clip-local
+/// `t`, the way `plugins/math-3d` would: its expression grammar for the
+/// subset the importer emits (numbers, `t`, `+ - * /`, parentheses, unary
+/// minus, `abs(...)`), then the plugin's per-object clamp of the finished
+/// value to the schema range 0..1. The plugin crate is its own workspace, so
+/// tests cannot call its evaluator directly.
+#[allow(clippy::too_many_lines)] // A grammar in one place beats its parts scattered.
+fn eval_entry_opacity(expression: &str, t: f64) -> f64 {
+    struct Eval<'a> {
+        chars: &'a [char],
+        pos: usize,
+        t: f64,
+        text: &'a str,
+    }
+    impl Eval<'_> {
+        fn skip_spaces(&mut self) {
+            let chars = self.chars;
+            while matches!(chars.get(self.pos), Some(' ')) {
+                self.pos += 1;
+            }
+        }
+        /// Addition and subtraction, lowest precedence.
+        fn sum(&mut self) -> f64 {
+            let mut value = self.product();
+            loop {
+                self.skip_spaces();
+                let chars = self.chars;
+                match chars.get(self.pos) {
+                    Some('+') => {
+                        self.pos += 1;
+                        value += self.product();
+                    }
+                    Some('-') => {
+                        self.pos += 1;
+                        value -= self.product();
+                    }
+                    _ => return value,
+                }
+            }
+        }
+        /// Multiplication and division.
+        fn product(&mut self) -> f64 {
+            let mut value = self.unary();
+            loop {
+                self.skip_spaces();
+                let chars = self.chars;
+                match chars.get(self.pos) {
+                    Some('*') => {
+                        self.pos += 1;
+                        value *= self.unary();
+                    }
+                    Some('/') => {
+                        self.pos += 1;
+                        value /= self.unary();
+                    }
+                    _ => return value,
+                }
+            }
+        }
+        fn unary(&mut self) -> f64 {
+            self.skip_spaces();
+            let chars = self.chars;
+            if chars.get(self.pos) == Some(&'-') {
+                self.pos += 1;
+                return -self.unary();
+            }
+            self.atom()
+        }
+        fn atom(&mut self) -> f64 {
+            self.skip_spaces();
+            let chars = self.chars;
+            match chars.get(self.pos) {
+                Some('(') => {
+                    self.pos += 1;
+                    let inner = self.sum();
+                    self.skip_spaces();
+                    assert_eq!(
+                        self.chars.get(self.pos),
+                        Some(&')'),
+                        "missing `)` in `{}`",
+                        self.text
+                    );
+                    self.pos += 1;
+                    inner
+                }
+                Some('a') => {
+                    assert!(
+                        chars[self.pos..].starts_with(&['a', 'b', 's']),
+                        "unknown name in `{}`",
+                        self.text
+                    );
+                    self.pos += 3;
+                    self.skip_spaces();
+                    assert_eq!(
+                        self.chars.get(self.pos),
+                        Some(&'('),
+                        "`abs` needs `(` in `{}`",
+                        self.text
+                    );
+                    self.pos += 1;
+                    let inner = self.sum();
+                    self.skip_spaces();
+                    assert_eq!(
+                        self.chars.get(self.pos),
+                        Some(&')'),
+                        "missing `)` after `abs` in `{}`",
+                        self.text
+                    );
+                    self.pos += 1;
+                    inner.abs()
+                }
+                Some('t') => {
+                    self.pos += 1;
+                    self.t
+                }
+                Some(c) if c.is_ascii_digit() || *c == '.' => {
+                    let start = self.pos;
+                    while let Some(&c) = chars.get(self.pos) {
+                        if c.is_ascii_digit() || c == '.' {
+                            self.pos += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    chars[start..self.pos]
+                        .iter()
+                        .collect::<String>()
+                        .parse()
+                        .expect("a valid number in the opacity expression")
+                }
+                other => panic!("unexpected {other:?} in `{}`", self.text),
+            }
+        }
+    }
+    let chars: Vec<char> = expression.chars().collect();
+    let mut parser = Eval {
+        chars: &chars,
+        pos: 0,
+        t,
+        text: expression,
+    };
+    let value = parser.sum();
+    parser.skip_spaces();
+    assert!(
+        parser.chars.get(parser.pos).is_none(),
+        "trailing input in `{expression}`"
+    );
+    value.clamp(0.0, 1.0)
+}
+
+/// Assert an entry `opacity` expression evaluates to `expected` at `t`, after
+/// the plugin's per-object clamp.
+fn assert_entry_opacity(expression: &str, t: f64, expected: f64) {
+    let actual = eval_entry_opacity(expression, t);
+    assert!(
+        (actual - expected).abs() < 1e-9,
+        "`{expression}` at t = {t}: expected {expected}, got {actual}"
+    );
+}
+
 fn assert_json_close(params: &serde_json::Value, pointer: &str, expected: f64) {
     let actual = params
         .pointer(pointer)
@@ -1094,20 +1254,14 @@ fn replays_a_three_d_scene_into_deterministic_math_3d_clips() {
 /// committed golden, like the `math-3d` plugin goldens do. The scene keeps
 /// every mobject on its own clip (eased fades cannot share an entry), because
 /// the committed frame is the per-clip composite from before shared-depth
-/// grouping; regenerating it needs a render run.
+/// grouping; regenerating it needs a render run. No mobject here can share
+/// with anybody, so the per-clip fallback stays silent: those clips are
+/// exactly the pre-grouping output, with nothing given up.
 #[test]
 fn renders_the_imported_three_d_scene_to_the_golden_frame() {
     let (project, _, report) =
         import_manim_with_options(THREE_D_SCENE_PER_CLIP, &ManimOptions::default()).unwrap();
-    assert_eq!(report.warnings().len(), 5, "{:?}", report.warnings());
-    assert!(
-        report
-            .warnings()
-            .iter()
-            .all(|w| w.message.contains("keeps its own math-3d clip")),
-        "{:?}",
-        report.warnings()
-    );
+    assert!(report.is_empty(), "{:?}", report.warnings());
     let size = (320, 180);
     let time = Time(ticks(2.0));
     let scene = animathio_core::evaluate(&project, time);
@@ -1426,7 +1580,9 @@ class S(ThreeDScene):
 }
 
 /// A fade-out on a member that joined later composes its appear window with
-/// the ramp; the product is sign-correct on both sides of each boundary.
+/// the ramp. The window is clamped to 1 (`min` via `abs`), because the plugin
+/// clamps the finished expression's value per frame, not its factors: an
+/// unclamped window would swamp the ramp and hard-cut at the fade's end.
 #[test]
 fn composes_an_appear_window_with_a_fade_out() {
     let source = r"
@@ -1446,10 +1602,52 @@ class S(ThreeDScene):
     let (_, params) = plugin_params(&project, "a + b");
     let objects = group_objects(&params);
     assert!(objects[0].get("opacity").is_none());
+    let expression = objects[1]["opacity"].as_str().unwrap();
     assert_eq!(
-        objects[1]["opacity"],
-        "((t - 1) * 1000000 + 1) * (1 - (t - 1) / 1)"
+        expression,
+        "((t - 1) * 1000000 + 1 + 1 - abs((t - 1) * 1000000 + 1 - 1)) / 2 * (1 - (t - 1) / 1)"
     );
+    // The expression must fade, not just stay sign-correct: hidden before
+    // the appear tick, 1 at the fade's start, half-way through the fade,
+    // gone after it.
+    assert_entry_opacity(expression, 0.5, 0.0);
+    assert_entry_opacity(expression, 1.0, 1.0);
+    assert_entry_opacity(expression, 1.5, 0.5);
+    assert_entry_opacity(expression, 2.0, 0.0);
+    assert_entry_opacity(expression, 2.5, 0.0);
+}
+
+/// A member whose fade-in ends before the clip does is hidden again from its
+/// removal frame on by a clamped end window: without it, the ramp clamps to
+/// 1 and the removed mobject would stay on screen for the whole group.
+#[test]
+fn cuts_a_fade_in_that_leaves_before_the_group() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        a = Sphere(radius=1)
+        b = Cube(side_length=1)
+        self.add(a)
+        self.play(Create(b))
+        self.remove(b)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+    let (_, params) = plugin_params(&project, "a + b");
+    let objects = group_objects(&params);
+    assert!(objects[0].get("opacity").is_none());
+    let expression = objects[1]["opacity"].as_str().unwrap();
+    assert_eq!(
+        expression,
+        "(t - 0) / 1 * (((1 - t) * 1000000 + 1 - abs((1 - t) * 1000000 - 1)) / 2)"
+    );
+    // Fading in, half-way, gone from the removal tick on.
+    assert_entry_opacity(expression, 0.25, 0.25);
+    assert_entry_opacity(expression, 0.5, 0.5);
+    assert_entry_opacity(expression, 1.0, 0.0);
+    assert_entry_opacity(expression, 1.5, 0.0);
 }
 
 /// An eased fade cannot be one entry (the schema holds linear numbers only),
@@ -1618,6 +1816,101 @@ class S(ThreeDScene):
     let (_, params) = plugin_params(&project, "axes2");
     assert_eq!(params["axes"], true);
     assert_eq!(params["x_range"], "-2, 2");
+}
+
+/// An axes mobject that joins the group late keeps its own clip: a shared
+/// clip draws its clip-level axes at full opacity for the whole clip, so a
+/// partial-span axes mobject cannot ride along (its own entry draws nothing).
+#[test]
+fn an_axes_mobject_that_leaves_mid_group_keeps_its_own_clip() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        ball = Sphere(radius=0.5)
+        axes = ThreeDAxes(x_range=[-2, 2])
+        self.add(ball)
+        self.wait(1)
+        self.add(axes)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].message.contains("`axes`") && warnings[0].message.contains("full opacity"),
+        "got {:?}",
+        warnings[0].message
+    );
+    project.validate().unwrap();
+    // The would-be group dissolved: each mobject renders on its own flat clip.
+    let (_, params) = plugin_params(&project, "ball");
+    assert_eq!(params["object"], "sphere");
+    assert_eq!(params["axes"], false);
+    let (_, params) = plugin_params(&project, "axes");
+    assert_eq!(params["axes"], true);
+    assert_eq!(params["x_range"], "-2, 2");
+}
+
+/// An axes mobject with an opacity fade (a linear `Create`) also keeps its
+/// own clip, with its fade keyframes: the clip-level axes cannot fade.
+#[test]
+fn a_created_axes_keeps_its_own_clip_with_its_fade() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        axes = ThreeDAxes(x_range=[-2, 2])
+        ball = Sphere(radius=0.5)
+        self.play(Create(axes), Create(ball))
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].message.contains("`axes`") && warnings[0].message.contains("full opacity"),
+        "got {:?}",
+        warnings[0].message
+    );
+    project.validate().unwrap();
+    let (_, params) = plugin_params(&project, "axes");
+    assert_eq!(params["axes"], true);
+    let fade = animation(
+        &project,
+        "axes",
+        &Target::Transform(TransformProperty::Opacity),
+    )
+    .expect("the created axes keeps its fade keyframes");
+    assert_eq!(fade.keys.keys().len(), 2);
+    let (_, params) = plugin_params(&project, "ball");
+    assert_eq!(params["object"], "sphere");
+}
+
+/// A single 3D mobject whose fade cannot share an entry keeps its own clip
+/// silently: with nobody on screen to group with, per-mobject clips are the
+/// unchanged baseline, not a fallback worth warning about.
+#[test]
+fn a_lone_ineligible_mobject_keeps_its_own_clip_silently() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        solo = Cube(side_length=1)
+        self.play(Create(solo), rate_func=smooth)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+    let clips = tracks(&project);
+    assert_eq!(clips.len(), 1);
+    let (_, params) = plugin_params(&project, "solo");
+    assert_eq!(params["object"], "cube");
+    let fade = animation(
+        &project,
+        "solo",
+        &Target::Transform(TransformProperty::Opacity),
+    )
+    .expect("the eased fade stays a keyframe track");
+    assert_eq!(fade.keys.keys().len(), 2);
 }
 
 /// A rotation long enough to cross math-3d's ±720° `theta` limit wraps onto a
