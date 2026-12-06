@@ -183,6 +183,11 @@ jobs:
       - name: Text plugin unit tests
         if: steps.changes.outputs.docs_only != 'true'
         run: cargo test --manifest-path plugins/text/Cargo.toml --locked --target-dir target/plugin-tests
+      # Same for plugins/math-3d: the `objects` JSON parsing and its defaults are unit
+      # tested in the crate; the wasm sandbox path is covered by the workspace tests.
+      - name: Math 3D plugin unit tests
+        if: steps.changes.outputs.docs_only != 'true'
+        run: cargo test --manifest-path plugins/math-3d/Cargo.toml --locked --target-dir target/plugin-tests
       - name: Check formatting
         if: steps.changes.outputs.docs_only != 'true'
         run: cargo fmt --all --check

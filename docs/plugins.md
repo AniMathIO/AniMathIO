@@ -485,7 +485,7 @@ underscores and hyphens as uppercase percent-encoded UTF-8 bytes, including dots
 so arbitrary enum values cannot create ambiguous key paths.
 
 The host bounds what `describe` returns after validating it: at most 8 kinds, 64
-metadata entries (keys up to 128 bytes, values up to 256), 32 parameters, 64 enum
+metadata entries (keys up to 128 bytes, values up to 256), 64 parameters, 64 enum
 options per parameter and 256 bytes for names, labels, options and defaults;
 longer text is truncated at a UTF-8 boundary and extra entries are dropped. A
 plugin that needs more should split into several plugins.
@@ -882,14 +882,14 @@ Two examples use it. Neither is shipped as a bundle:
 
 ## First-party 3D: `plugins/math-3d`
 
-`org.animathio.math-3d` (1.0.0, `api_version = "1.4.0"`) is the shipped raster-source plugin for
-3D math scenes: a solid or parametric surface, 3D axes and vectors from the origin, seen through a
-keyframeable orbit camera. It rasterizes z-buffered triangles in the sandbox (Gouraud lighting
-with manim's default light position, two-sided surfaces, 2x2 supersampling by default), so CPU
-preview, GPU preview and export get the same pixels and frames are a pure function of the
-parameters and time. Coordinates are world units in manim's conventions: z is up and the frame is
-8 units tall at `zoom = 1` (like manim's `frame_height`), so a manim scene maps onto the
-parameters without unit conversion.
+`org.animathio.math-3d` (1.1.0, `api_version = "1.4.0"`) is the shipped raster-source plugin for
+3D math scenes: one or several solids or parametric surfaces sharing one depth buffer, 3D axes
+and vectors from the origin, seen through a keyframeable orbit camera. It rasterizes z-buffered
+triangles in the sandbox (Gouraud lighting with manim's default light position, two-sided
+surfaces, 2x2 supersampling by default), so CPU preview, GPU preview and export get the same
+pixels and frames are a pure function of the parameters and time. Coordinates are world units in
+manim's conventions: z is up and the frame is 8 units tall at `zoom = 1` (like manim's
+`frame_height`), so a manim scene maps onto the parameters without unit conversion.
 
 | Parameter | Type (default) | Meaning |
 | --- | --- | --- |
@@ -908,6 +908,7 @@ parameters without unit conversion.
 | `opacity` | number 0..1 (1) | Fill opacity. |
 | `resolution` | number 2..96 (24) | Grid cells per parameter direction (twice that around spheres, tori, cylinders and cones). |
 | `mesh` | bool (true) | Faint light-grey cell borders, like manim's surface strokes. |
+| `objects` | string (empty) | A JSON list of objects that renders into one shared depth buffer, replacing every parameter above this row except the camera, axes and vectors; empty keeps them. See below. |
 | `x_expr`, `y_expr`, `z_expr` | string (`u`, `v`, `0.5 sin(u) cos(v)`) | Parametric surface for `object = parametric`, in `u`, `v` and `t` (seconds). |
 | `u_range`, `v_range` | string (`-3, 3`) | Parameter ranges `min, max`. |
 | `axes` | bool (true) | Draw 3D axes with arrow tips and unit ticks (no number labels). |
@@ -924,6 +925,36 @@ functions `sin cos tan asin acos atan exp ln log sqrt abs floor`; names must be 
 (`u*v` or `u v`, not `uv`). Range and vector components are expressions too, so `0, 2pi` and
 `cos(t), sin(t), 1` work. A syntax error, a wrong component count or an unknown colour returns an
 `invalid-input` diagnostic naming the parameter, and the clip shows as an error clip.
+
+### Several objects in one clip
+
+The flat parameters above hold one object. The `objects` parameter holds a JSON list instead; its
+entries carry the same per-object parameters (`object`, `size`, `height`, `tube_radius`,
+`center_x`, `center_y`, `center_z`, `color`, `color2`, `checkerboard`, `opacity`, `resolution`,
+`mesh`, `x_expr`, `y_expr`, `z_expr`, `u_range`, `v_range`) with the same defaults, and every
+entry is optional per field. Colours are `[r, g, b, a]` byte arrays or `#rrggbb` strings, and
+numbers may be given as expressions of `t` (seconds), so `"center_z": "2 sin(t)"` moves without
+keyframes. All listed objects rasterize into one z-buffer with the clip's one camera, its axes
+and its vectors, so nearer surfaces occlude farther ones however the list orders them — a sphere
+inside a torus finally shows through the hole, and axis lines stop crossing objects they pass
+behind. Errors are diagnostics naming the entry: `objects[1].z_expr: ...`. At most 16 objects
+and 64 KiB of JSON.
+
+For example, axes plus a sphere inside a torus in one clip:
+
+```json
+[
+  { "object": "sphere", "size": 0.8, "color": [250, 120, 80, 255] },
+  { "object": "torus", "size": 1.5, "tube_radius": 0.5 }
+]
+```
+
+Translucent surfaces are still drawn without sorting: overlapping `opacity < 1` surfaces blend
+in draw order, not depth order, so their layering can look wrong (an opaque nearest surface
+always wins, and depth-tested lines and vectors blend correctly against it). Per-object fields
+do not appear in the inspector keyframe column; animate them through `t` expressions instead.
+The single-object parameters are ignored while `objects` is non-empty (the inspector hides
+them); deleting the list brings them back.
 
 manim mapping, for the `import-manim` 3D subset (implemented in the importer): a `ThreeDScene`
 imports like any scene, with one `math-3d` clip per 3D mobject, timed exactly like the 2D
@@ -960,7 +991,9 @@ and `Cone` exist in the parameter table above but are not in the importer mappin
 `GrowFromCenter` on a 3D mobject approximates to an opacity fade (a transform scale would zoom
 the whole canvas-sized frame).
 
-One clip holds one object; several manim mobjects become several clips with the same camera.
+One clip holds one object by default; the `objects` list above holds several in one shared depth
+buffer. The importer still maps one clip per 3D mobject — several mobjects become several clips
+with the same camera, and grouping them into one shared-depth clip is a planned follow-up.
 
 Known limits: translucent surfaces show only their nearest layer (no depth sorting), axes have
 no number labels, and there is no `gamma` (camera roll) or lighting control. Cost scales with
@@ -1455,7 +1488,8 @@ still declares the older minor and keeps loading on a 1.2 host. LaTeX selects
 `colored-source-plugin` and text `text-layout-source-plugin`; other source plugins retain
 `source-plugin`. Plugin versions: animations 1.2.0, audio-basic 1.2.0, effects-basic 1.1.0
 (the clipped slide), graph 1.5.0, import-manim 1.0.0, latex 1.3.0 (per-path inline color,
-normalized sizing, strict validation and preserved glyph holes), math-3d 1.0.0, shapes 1.1.0, text 1.4.1
+normalized sizing, strict validation and preserved glyph holes), math-3d 1.1.0 (several objects
+in one shared depth buffer), shapes 1.1.0, text 1.4.1
 (per-character slide, weighted and Inter text, word highlight that keeps the spaces), trap 1.0.0
 and the examples 1.0.0. The frozen 1.0
 fixture and the explicit 0.2.x adapter retain older binaries; 0.1 packages are rejected.

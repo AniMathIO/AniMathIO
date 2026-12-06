@@ -1147,5 +1147,5 @@ parameters have keyframe controls, and parameter drags update playback live (thr
 device callback). Video effects in the inspector have a bypass switch like audio effects.
 
 Pixel effects accept project-sized frames up to 32 Mpx, with a 200 ms preview backstop and
-the existing export budget. The host bounds guest metadata to 64 effects, 32 parameters
+the existing export budget. The host bounds guest metadata to 64 effects, 64 parameters
 and 256-byte display strings.
