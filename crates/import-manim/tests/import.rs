@@ -12,10 +12,10 @@
 
 use animathio_core::AssetMap;
 use animathio_core::{
-    AssetId, Clip, ClipKind, FrameRate, Project, Target, Time, TrackId, TransformProperty,
-    TICKS_PER_SECOND,
+    AssetId, Clip, ClipKind, FrameRate, Project, TICKS_PER_SECOND, Target, Time, TrackId,
+    TransformProperty,
 };
-use animathio_import_manim::{import_manim, import_manim_with_options, ManimOptions};
+use animathio_import_manim::{ManimOptions, import_manim, import_manim_with_options};
 use std::fs;
 
 const FRAME_WIDTH: f64 = 14.22;
@@ -1562,7 +1562,13 @@ fn splits_a_group_past_the_objects_limit_and_warns() {
     project.validate().unwrap();
     let clips = tracks(&project);
     assert_eq!(clips.len(), 2);
-    let (first, second) = (plugin_params(&project, "ball0 + ball1 + ball2 + ball3 + ball4 + ball5 + ball6 + ball7 + ball8 + ball9 + ball10 + ball11 + ball12 + ball13 + ball14 + ball15"), plugin_params(&project, "ball16"));
+    let (first, second) = (
+        plugin_params(
+            &project,
+            "ball0 + ball1 + ball2 + ball3 + ball4 + ball5 + ball6 + ball7 + ball8 + ball9 + ball10 + ball11 + ball12 + ball13 + ball14 + ball15",
+        ),
+        plugin_params(&project, "ball16"),
+    );
     assert_eq!(group_objects(&first.1).len(), 16);
     assert_eq!(group_objects(&second.1).len(), 1);
     // Both chunks carry the same scene camera.

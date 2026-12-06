@@ -10,8 +10,8 @@ use crate::ast::{
 use crate::{Asset, ImportError, ManimOptions, Report, Rgba};
 use animathio_core::{
     Asset as CoreAsset, AssetId, Clip, ClipId, ClipKind, Command, FrameRate, Interpolation,
-    Keyframe, Project, Target, Time, TimeRange, Track, TrackId, Transform, TransformProperty,
-    TICKS_PER_SECOND,
+    Keyframe, Project, TICKS_PER_SECOND, Target, Time, TimeRange, Track, TrackId, Transform,
+    TransformProperty,
 };
 use animathio_plugin_api::sources::{PathElement, Shape, Stroke};
 use std::collections::BTreeMap;
