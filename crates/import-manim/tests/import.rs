@@ -1641,7 +1641,7 @@ class S(ThreeDScene):
     let expression = objects[1]["opacity"].as_str().unwrap();
     assert_eq!(
         expression,
-        "(t - 0) / 1 * (((1 - t) * 1000000 + 1 - abs((1 - t) * 1000000 - 1)) / 2)"
+        "(t - 0) / 1 * ((1 - t) * 1000000 + 1 - abs((1 - t) * 1000000 - 1)) / 2"
     );
     // Fading in, half-way, gone from the removal tick on.
     assert_entry_opacity(expression, 0.25, 0.25);
