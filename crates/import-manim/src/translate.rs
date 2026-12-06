@@ -1647,12 +1647,12 @@ fn plan_3d_groups(state: &State, scene_end: f64) -> (Vec<GroupPlan>, BTreeMap<St
     let mut components: Vec<(Vec<usize>, i64)> = Vec::new();
     for &i in &by_appear {
         let (appear, end) = (tick(candidates[i].2), tick(candidates[i].3));
-        if let Some((members, component_end)) = components.last_mut() {
-            if appear < *component_end {
-                *component_end = (*component_end).max(end);
-                members.push(i);
-                continue;
-            }
+        if let Some((members, component_end)) = components.last_mut()
+            && appear < *component_end
+        {
+            *component_end = (*component_end).max(end);
+            members.push(i);
+            continue;
         }
         components.push((vec![i], end));
     }
@@ -1694,6 +1694,8 @@ fn plan_3d_groups(state: &State, scene_end: f64) -> (Vec<GroupPlan>, BTreeMap<St
 /// How one 3D mobject can join a shared-depth clip, or `None` with the reason
 /// recorded in `kept`. The `objects` schema holds one linear fade per entry
 /// (the plugin clamps per-object numbers every frame) and no centre keyframes.
+#[allow(clippy::float_cmp)] // Fade values are pushed as literal 0.0/1.0, and a
+// fade starts at the same `state.cursor` f64 that sets `first_appear`.
 fn classify_3d_share(
     name: &str,
     appear: f64,
@@ -1750,11 +1752,11 @@ fn classify_3d_share(
     if !linear || !whole || !one_tick {
         kept.insert(
             name.to_owned(),
-            if !linear {
+            if linear {
+                "its opacity fade is not a whole 0-to-1 or 1-to-0 ramp".to_owned()
+            } else {
                 "its fade uses an eased curve, which one shared-depth `objects` entry cannot express"
                     .to_owned()
-            } else {
-                "its opacity fade is not a whole 0-to-1 or 1-to-0 ramp".to_owned()
             },
         );
         return None;
