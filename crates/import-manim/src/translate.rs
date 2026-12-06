@@ -10,8 +10,8 @@ use crate::ast::{
 use crate::{Asset, ImportError, ManimOptions, Report, Rgba};
 use animathio_core::{
     Asset as CoreAsset, AssetId, Clip, ClipId, ClipKind, Command, FrameRate, Interpolation,
-    Keyframe, Project, TICKS_PER_SECOND, Target, Time, TimeRange, Track, TrackId, Transform,
-    TransformProperty,
+    Keyframe, Project, Target, Time, TimeRange, Track, TrackId, Transform, TransformProperty,
+    TICKS_PER_SECOND,
 };
 use animathio_plugin_api::sources::{PathElement, Shape, Stroke};
 use std::collections::BTreeMap;
@@ -111,6 +111,36 @@ struct ClipCamera {
 const MAX_THETA_WRAPS: usize = 256;
 /// `math-3d` clamps `theta` to `[-720, 720]` degrees.
 const THETA_LIMIT: f64 = 720.0;
+/// Most objects one shared-depth clip may hold: the math-3d plugin rejects a
+/// longer `objects` list with a `limit-exceeded` diagnostic, so a bigger group
+/// splits into several clips that share the same camera.
+const MAX_OBJECTS_PER_CLIP: usize = 16;
+/// Slope of the appear/disappear window expressions: one second outside the
+/// window moves the value by this much, so every sampled frame outside the
+/// window clamps to 0 while no frame inside lands in the translucent band
+/// (frames are at least milliseconds apart, the band is microseconds wide).
+const WINDOW_SCALE: f64 = 1_000_000.0;
+
+/// How one 3D mobject's on-screen time is expressed inside a shared `objects`
+/// entry. The plugin clamps every per-object number to its schema range on
+/// every frame, so a steep linear window is a hard cut and a linear ramp is an
+/// exact fade; anything else (eased or stacked fades, animated centres) cannot
+/// be one entry, and the mobject keeps its own clip.
+#[derive(Clone, Copy, Debug)]
+enum ShareKind {
+    /// No animation: on screen from `appear` until it is removed.
+    Static,
+    /// One linear opacity fade: 0 -> 1 (`from = 0`) or 1 -> 0 (`from = 1`),
+    /// starting at `start` scene seconds and lasting `run` seconds.
+    Fade { from: f64, start: f64, run: f64 },
+}
+
+/// One planned shared-depth clip: 3D mobjects that are on screen together, in
+/// declaration order, each with how it joins and its own time range.
+struct GroupPlan {
+    /// `(name, share kind, appear, end)` in declaration order.
+    members: Vec<(String, ShareKind, f64, f64)>,
+}
 
 /// Scene-wide `ThreeDScene` camera state, as `math-3d` degrees. Manim's
 /// `ThreeDCamera` starts looking straight down (`phi = 0`, `theta = -90`).
@@ -1578,6 +1608,423 @@ fn mob_transform(mob: &Mobject) -> Transform {
     }
 }
 
+// ---------- shared-depth grouping ----------
+
+/// Partition the clip-worthy 3D mobjects into shared-depth groups: connected
+/// components of time overlap, each emitted as one math-3d clip with an
+/// `objects` list. Returns the groups plus, for every 3D mobject that must
+/// keep the old per-mobject clip, the reason why. A mobject that would form a
+/// group alone is left out: a single-object scene imports exactly as before.
+fn plan_3d_groups(state: &State, scene_end: f64) -> (Vec<GroupPlan>, BTreeMap<String, String>) {
+    let mut kept = BTreeMap::new();
+    let mut candidates: Vec<(String, ShareKind, f64, f64, usize)> = Vec::new();
+    for (index, name) in state.order.iter().enumerate() {
+        let Some(mob) = state.mobjects.get(name) else {
+            continue;
+        };
+        if !matches!(mob.kind, Kind::ThreeD { .. }) {
+            continue;
+        }
+        // Only mobjects that reach the timeline can share a clip; the project
+        // builder below reports the same skips for the solo path.
+        let Some(&appear) = state.first_appear.get(name) else {
+            continue;
+        };
+        let end = state.last_end.get(name).copied().unwrap_or(scene_end);
+        if end <= appear {
+            continue;
+        }
+        if let Some(kind) = classify_3d_share(name, appear, state, &mut kept) {
+            candidates.push((name.clone(), kind, appear, end, index));
+        }
+    }
+
+    // Sweep by start tick; components grow while ranges overlap. Touching
+    // ranges ([0, 1) then [1, 2)) share no frame, so they stay apart.
+    let tick = |seconds: f64| secs_to_ticks(seconds).0;
+    let mut by_appear: Vec<usize> = (0..candidates.len()).collect();
+    by_appear.sort_by_key(|&i| (tick(candidates[i].2), candidates[i].4));
+    let mut components: Vec<(Vec<usize>, i64)> = Vec::new();
+    for &i in &by_appear {
+        let (appear, end) = (tick(candidates[i].2), tick(candidates[i].3));
+        if let Some((members, component_end)) = components.last_mut() {
+            if appear < *component_end {
+                *component_end = (*component_end).max(end);
+                members.push(i);
+                continue;
+            }
+        }
+        components.push((vec![i], end));
+    }
+
+    let mut plans = Vec::new();
+    for (mut component, _) in components {
+        // Entries follow declaration order.
+        component.sort_by_key(|&i| candidates[i].4);
+        let mut members = Vec::new();
+        let mut axes_taken = false;
+        for i in component {
+            let (name, kind, appear, end, _) = &candidates[i];
+            // A clip draws one axes set; extra axes mobjects keep their own
+            // clips instead of silently losing their ranges.
+            let is_axes = matches!(
+                state.mobjects.get(name).map(|m| &m.kind),
+                Some(Kind::ThreeD {
+                    geom: ThreeDGeom::Axes { .. },
+                })
+            );
+            if is_axes && axes_taken {
+                kept.insert(
+                    name.clone(),
+                    "a shared-depth clip draws one axes set, so this axes mobject keeps its own clip"
+                        .to_owned(),
+                );
+                continue;
+            }
+            axes_taken |= is_axes;
+            members.push((name.clone(), *kind, *appear, *end));
+        }
+        if members.len() > 1 {
+            plans.push(GroupPlan { members });
+        }
+    }
+    (plans, kept)
+}
+
+/// How one 3D mobject can join a shared-depth clip, or `None` with the reason
+/// recorded in `kept`. The `objects` schema holds one linear fade per entry
+/// (the plugin clamps per-object numbers every frame) and no centre keyframes.
+fn classify_3d_share(
+    name: &str,
+    appear: f64,
+    state: &State,
+    kept: &mut BTreeMap<String, String>,
+) -> Option<ShareKind> {
+    let mut animated_center = false;
+    let mut fades: Vec<&KeyEvent> = Vec::new();
+    for event in state.events.iter().filter(|e| e.clip == name) {
+        match &event.target {
+            Target::Param(param)
+                if param == "center_x" || param == "center_y" || param == "center_z" =>
+            {
+                animated_center = true;
+            }
+            Target::Transform(TransformProperty::Opacity) => fades.push(event),
+            _ => {}
+        }
+    }
+    if animated_center {
+        kept.insert(
+            name.to_owned(),
+            "its animated `center_x`/`center_y`/`center_z` keyframes cannot be expressed in one \
+             shared-depth `objects` entry"
+                .to_owned(),
+        );
+        return None;
+    }
+    if fades.is_empty() {
+        return Some(ShareKind::Static);
+    }
+    if fades.len() > 2 {
+        kept.insert(
+            name.to_owned(),
+            format!(
+                "it has {} opacity fades, and one shared-depth `objects` entry holds a single fade",
+                fades.len() / 2
+            ),
+        );
+        return None;
+    }
+    let [start, finish] = fades.as_slice() else {
+        // Odd number of events cannot happen: fades are pushed in pairs.
+        kept.insert(
+            name.to_owned(),
+            "its opacity animation is not a whole number of fades".to_owned(),
+        );
+        return None;
+    };
+    let linear = start.interp == Interpolation::Linear && start.time < finish.time;
+    let whole =
+        (start.value == 0.0 && finish.value == 1.0) || (start.value == 1.0 && finish.value == 0.0);
+    let one_tick = secs_to_ticks(finish.time).0 > secs_to_ticks(start.time).0;
+    if !linear || !whole || !one_tick {
+        kept.insert(
+            name.to_owned(),
+            if !linear {
+                "its fade uses an eased curve, which one shared-depth `objects` entry cannot express"
+                    .to_owned()
+            } else {
+                "its opacity fade is not a whole 0-to-1 or 1-to-0 ramp".to_owned()
+            },
+        );
+        return None;
+    }
+    // A fade-in that starts after the mobject first appears would hide it in
+    // between; one entry cannot hold that window plus the ramp.
+    if start.value == 0.0 && start.time != appear {
+        kept.insert(
+            name.to_owned(),
+            "its fade starts after it first appears, and one shared-depth `objects` entry cannot \
+             hold both"
+                .to_owned(),
+        );
+        return None;
+    }
+    Some(ShareKind::Fade {
+        from: start.value,
+        start: start.time,
+        run: finish.time - start.time,
+    })
+}
+
+/// The per-entry `opacity` expression that renders one member's visibility
+/// over the group's span, or `None` for a member on screen for the whole clip.
+/// Boundaries are clip-local seconds on the tick grid the plugin samples, so a
+/// window cuts exactly at the frame the mobject leaves the scene.
+fn share_opacity_expression(
+    share: ShareKind,
+    appear: f64,
+    end: f64,
+    group_start_ticks: i64,
+    group_len_ticks: i64,
+) -> Option<String> {
+    let local = |seconds: f64| ticks_to_secs(secs_to_ticks(seconds).0 - group_start_ticks);
+    let appear_cut = || format!("(t - {}) * {WINDOW_SCALE} + 1", fmt_num(local(appear)));
+    let end_cut = || format!("({} - t) * {WINDOW_SCALE}", fmt_num(local(end)));
+    match share {
+        ShareKind::Static => {
+            let starts_late = local(appear) > 1e-9;
+            let ends_early = ticks_to_secs(group_len_ticks) - local(end) > 1e-9;
+            match (starts_late, ends_early) {
+                (false, false) => None,
+                (true, false) => Some(appear_cut()),
+                (false, true) => Some(end_cut()),
+                (true, true) => Some(format!("({}) * ({})", appear_cut(), end_cut())),
+            }
+        }
+        ShareKind::Fade { from, start, run } => {
+            let at = local(start);
+            let duration = ticks_to_secs(secs_to_ticks(start + run).0 - secs_to_ticks(start).0);
+            if from == 0.0 {
+                // Hidden before the ramp, 1 after it: the window is built in.
+                Some(format!("(t - {}) / {}", fmt_num(at), fmt_num(duration)))
+            } else {
+                // 1 before the ramp, 0 after it; a late appearance still needs
+                // a window, and the product stays sign-correct on both sides.
+                let ramp = format!("1 - (t - {}) / {}", fmt_num(at), fmt_num(duration));
+                if local(appear) > 1e-9 {
+                    Some(format!("({}) * ({ramp})", appear_cut()))
+                } else {
+                    Some(ramp)
+                }
+            }
+        }
+    }
+}
+
+/// The `math-3d` parameters of one shared-depth clip: the scene camera plus an
+/// `objects` list holding every member's geometry. A non-empty list replaces
+/// the flat single-object parameters, so none of them are emitted; the axes
+/// flag and ranges come from the group's axes mobject, like a flat clip's.
+#[allow(clippy::too_many_lines)] // One arm per object kind keeps the mapping together.
+fn three_d_group_params(
+    members: &[(String, ShareKind, f64, f64)],
+    state: &State,
+    camera: &CameraState,
+    group_start_ticks: i64,
+    group_len_ticks: i64,
+) -> serde_json::Value {
+    let mut params = serde_json::json!({
+        "axes": false,
+        "phi": camera.phi,
+        "theta": camera.theta,
+        "zoom": camera.zoom,
+        "spin": camera.spin,
+    });
+    let mut entries = Vec::new();
+    for (name, share, appear, end) in members {
+        let Some(mob) = state.mobjects.get(name) else {
+            continue;
+        };
+        let Kind::ThreeD { geom } = &mob.kind else {
+            unreachable!("a shared-depth group holds only mapped 3D mobjects");
+        };
+        let mut entry = serde_json::Map::new();
+        match geom {
+            ThreeDGeom::Axes {
+                x_range,
+                y_range,
+                z_range,
+            } => {
+                entry.insert("object".to_owned(), serde_json::json!("none"));
+                params["axes"] = serde_json::json!(true);
+                axes_ranges(&mut params, *x_range, *y_range, *z_range);
+            }
+            ThreeDGeom::Sphere { radius } => {
+                entry.insert("object".to_owned(), serde_json::json!("sphere"));
+                entry.insert("size".to_owned(), serde_json::json!(radius * mob.scale));
+            }
+            ThreeDGeom::Cube { side } => {
+                entry.insert("object".to_owned(), serde_json::json!("cube"));
+                entry.insert("size".to_owned(), serde_json::json!(side * mob.scale));
+            }
+            ThreeDGeom::Torus { major, minor } => {
+                entry.insert("object".to_owned(), serde_json::json!("torus"));
+                entry.insert("size".to_owned(), serde_json::json!(major * mob.scale));
+                entry.insert(
+                    "tube_radius".to_owned(),
+                    serde_json::json!(minor.unwrap_or(major / 4.0) * mob.scale),
+                );
+            }
+            ThreeDGeom::Surface {
+                x_expr,
+                y_expr,
+                z_expr,
+                u_range,
+                v_range,
+            } => {
+                entry.insert("object".to_owned(), serde_json::json!("parametric"));
+                entry.insert("x_expr".to_owned(), serde_json::json!(x_expr));
+                entry.insert("y_expr".to_owned(), serde_json::json!(y_expr));
+                entry.insert("z_expr".to_owned(), serde_json::json!(z_expr));
+                entry.insert(
+                    "u_range".to_owned(),
+                    serde_json::json!(format!("{}, {}", fmt_num(u_range.0), fmt_num(u_range.1))),
+                );
+                entry.insert(
+                    "v_range".to_owned(),
+                    serde_json::json!(format!("{}, {}", fmt_num(v_range.0), fmt_num(v_range.1))),
+                );
+            }
+        }
+        entry.insert("center_x".to_owned(), serde_json::json!(mob.center.0));
+        entry.insert("center_y".to_owned(), serde_json::json!(mob.center.1));
+        entry.insert("center_z".to_owned(), serde_json::json!(mob.center_z));
+        if let Some(expression) =
+            share_opacity_expression(*share, *appear, *end, group_start_ticks, group_len_ticks)
+        {
+            entry.insert("opacity".to_owned(), serde_json::json!(expression));
+        }
+        entries.push(serde_json::Value::Object(entry));
+    }
+    params["objects"] = serde_json::Value::String(serde_json::Value::Array(entries).to_string());
+    params
+}
+
+/// Emit one shared-depth group as one or more math-3d clips: a group past the
+/// plugin's `objects` limit splits into same-camera chunks, with a warning
+/// saying occlusion is then only correct within each chunk. Members carry no
+/// keyframe events; their visibility lives in the entry `opacity` expressions.
+#[allow(clippy::too_many_arguments)] // Mirrors the solo clip emission's inputs.
+fn emit_shared_depth_group(
+    group: &GroupPlan,
+    state: &State,
+    camera_segments: &[CameraSegment],
+    warned_theta_wrap: &mut bool,
+    track_index: &mut u64,
+    clip_index: &mut u64,
+    project: &mut Project,
+    report: &mut Report,
+) -> Result<(), ImportError> {
+    let pos = state.decl_pos.get(&group.members[0].0);
+    let appear = group
+        .members
+        .iter()
+        .map(|m| m.2)
+        .fold(f64::INFINITY, f64::min);
+    let end = group.members.iter().map(|m| m.3).fold(0.0_f64, f64::max);
+    let start_ticks = secs_to_ticks(appear);
+    let end_ticks = secs_to_ticks(end);
+    if group.members.len() > MAX_OBJECTS_PER_CLIP {
+        let chunks = group.members.len().div_ceil(MAX_OBJECTS_PER_CLIP);
+        report.warn(
+            pos.map_or(0, |p| p.0),
+            pos.map_or(0, |p| p.1),
+            format!(
+                "{} 3D mobjects are on screen together but one math-3d `objects` list holds at \
+                 most {MAX_OBJECTS_PER_CLIP} objects; split into {chunks} clips with the same \
+                 camera, so occlusion is only correct within each clip",
+                group.members.len()
+            ),
+            pos.map_or("", |p| p.2.as_str()),
+        );
+    }
+    let clip_camera = project_camera_for_clip(camera_segments, start_ticks, end_ticks);
+    if clip_camera.theta_wrap_overflow && !*warned_theta_wrap {
+        *warned_theta_wrap = true;
+        report.warn(
+            pos.map_or(0, |p| p.0),
+            pos.map_or(0, |p| p.1),
+            format!(
+                "ambient camera rotation exceeds {MAX_THETA_WRAPS} wrap intervals; \
+                 clamped for the remainder of the scene"
+            ),
+            pos.map_or("", |p| p.2.as_str()),
+        );
+    }
+    let initial_camera = clip_camera.initial;
+    for chunk in group.members.chunks(MAX_OBJECTS_PER_CLIP) {
+        let track_name = chunk
+            .iter()
+            .map(|m| m.0.as_str())
+            .collect::<Vec<&str>>()
+            .join(" + ");
+        let params = three_d_group_params(
+            chunk,
+            state,
+            &initial_camera,
+            start_ticks.0,
+            end_ticks.0 - start_ticks.0,
+        );
+        *track_index += 1;
+        *clip_index += 1;
+        let track_id = TrackId(*track_index);
+        let clip_id = ClipId(*clip_index);
+        Command::AddTrack {
+            track: Track::new(track_id, track_name),
+            index: usize::try_from(*track_index - 1).unwrap_or(usize::MAX),
+        }
+        .apply(project)?;
+        let clip = Clip {
+            maintain_pitch: true,
+            link_group: None,
+            id: clip_id,
+            kind: ClipKind::Plugin {
+                plugin_id: MATH_3D_PLUGIN.to_owned(),
+                params,
+            },
+            range: TimeRange::new(start_ticks, end_ticks)?,
+            source_offset: Time(0),
+            time_map: animathio_core::ClipTimeMap::default(),
+            fit: animathio_core::Fit::Stretch,
+            // A raster-source frame fills the canvas; the objects live in params.
+            transform: Transform::default(),
+            params: BTreeMap::new(),
+            effects: Vec::new(),
+            audio_effects: Vec::new(),
+            animations: Vec::new(),
+        };
+        Command::AddClip {
+            track: track_id,
+            clip,
+        }
+        .apply(project)?;
+        for (target, time, value, interpolation) in &clip_camera.keyframes {
+            Command::AddKeyframe {
+                id: clip_id,
+                target: target.clone(),
+                time: *time,
+                keyframe: Keyframe {
+                    value: (*value).into(),
+                    interpolation: *interpolation,
+                },
+            }
+            .apply(project)?;
+        }
+    }
+    Ok(())
+}
+
 // ---------- project construction ----------
 
 #[allow(clippy::too_many_lines)] // The rebuild is a single, ordered migration sequence.
@@ -1599,6 +2046,16 @@ fn build_project(
     .apply(&mut project)?;
 
     let camera_segments = build_camera_segments(&state.camera_events, scene_end_ticks);
+    // 3D mobjects that are on screen together share one depth buffer: they
+    // become one math-3d clip with an `objects` list. Whatever one entry cannot
+    // express keeps the old per-mobject clip, with a warning saying why.
+    let (group_plans, kept_3d) = plan_3d_groups(state, scene_end);
+    let member_group: BTreeMap<&str, usize> = group_plans
+        .iter()
+        .enumerate()
+        .flat_map(|(group, plan)| plan.members.iter().map(move |m| (m.0.as_str(), group)))
+        .collect();
+    let mut emitted_groups = std::collections::BTreeSet::new();
     let mut warned_theta_wrap = false;
     let mut assets: BTreeMap<AssetId, Asset> = BTreeMap::new();
     let mut track_index = 0_u64;
@@ -1608,6 +2065,22 @@ fn build_project(
         let Some(mob) = state.mobjects.get(name) else {
             continue;
         };
+        if let Some(group) = member_group.get(name.as_str()).copied() {
+            // A group is emitted once, at its first member in declaration order.
+            if emitted_groups.insert(group) {
+                emit_shared_depth_group(
+                    &group_plans[group],
+                    state,
+                    &camera_segments,
+                    &mut warned_theta_wrap,
+                    &mut track_index,
+                    &mut clip_index,
+                    &mut project,
+                    &mut report,
+                )?;
+            }
+            continue;
+        }
         let pos = state.decl_pos.get(name);
         let Some(appear) = state.first_appear.get(name).copied() else {
             report.warn(
@@ -1640,6 +2113,16 @@ fn build_project(
             // The unsupported-3D warning was already emitted where the
             // mobject was declared; nothing reaches the timeline.
             continue;
+        }
+        if let Some(reason) = kept_3d.get(name.as_str()) {
+            let (line, column, snippet) =
+                pos.map_or((0, 0, String::new()), |p| (p.0, p.1, p.2.clone()));
+            report.warn(
+                line,
+                column,
+                format!("3D mobject `{name}` keeps its own math-3d clip: {reason}"),
+                snippet,
+            );
         }
         let clip_camera = if matches!(mob.kind, Kind::ThreeD { .. }) {
             let projected = project_camera_for_clip(&camera_segments, start_ticks, end_ticks);

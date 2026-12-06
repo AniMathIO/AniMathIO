@@ -961,8 +961,9 @@ The single-object parameters are ignored while `objects` is non-empty (the inspe
 them); deleting the list brings them back.
 
 manim mapping, for the `import-manim` 3D subset (implemented in the importer): a `ThreeDScene`
-imports like any scene, with one `math-3d` clip per 3D mobject, timed exactly like the 2D
-mobjects (`self.add`, `self.play(Create(...))`, `self.wait`).
+imports like any scene; 3D mobjects that are on screen together become one `math-3d` clip with
+an `objects` list (see below), others one clip each, timed exactly like the 2D mobjects
+(`self.add`, `self.play(Create(...))`, `self.wait`).
 
 - `ThreeDAxes(x_range=[a, b, s], ...)` sets `axes = true` and `x_range = "a, b, s"` (likewise y, z;
   ranges the script omits keep the plugin defaults).
@@ -996,8 +997,14 @@ and `Cone` exist in the parameter table above but are not in the importer mappin
 the whole canvas-sized frame).
 
 One clip holds one object by default; the `objects` list above holds several in one shared depth
-buffer. The importer still maps one clip per 3D mobject — several mobjects become several clips
-with the same camera, and grouping them into one shared-depth clip is a planned follow-up.
+buffer. The importer groups the 3D mobjects that are on screen together into one clip with an
+`objects` list, so they occlude each other correctly. A group past the 16-object list limit is
+split into same-camera clips with a warning, and occlusion is then only correct within each clip.
+A mobject whose keyframes one entry cannot express — an eased (`rate_func=smooth`) or stacked
+fade, animated `center_x`/`center_y`/`center_z`, a second axes set — keeps the old
+one-clip-per-mobject output and gets a warning naming it. Linear fades and on-screen windows are
+exact inside an entry, because the plugin clamps per-object numbers (including `opacity`) to
+their schema range on every frame. A scene with a single 3D mobject imports unchanged.
 
 Known limits: translucent surfaces show only their nearest layer (no depth sorting), axes have
 no number labels, and there is no `gamma` (camera roll) or lighting control. Cost scales with
@@ -1491,7 +1498,8 @@ component's imports on the major version, so a plain source plugin built with th
 still declares the older minor and keeps loading on a 1.2 host. LaTeX selects
 `colored-source-plugin` and text `text-layout-source-plugin`; other source plugins retain
 `source-plugin`. Plugin versions: animations 1.2.0, audio-basic 1.2.0, effects-basic 1.1.0
-(the clipped slide), graph 1.5.0, import-manim 1.0.0, latex 1.3.0 (per-path inline color,
+(the clipped slide), graph 1.5.0, import-manim 1.1.0 (on-screen 3D mobjects grouped into one
+shared-depth clip), latex 1.3.0 (per-path inline color,
 normalized sizing, strict validation and preserved glyph holes), math-3d 1.1.0 (several objects
 in one shared depth buffer), shapes 1.1.0, text 1.4.1
 (per-character slide, weighted and Inter text, word highlight that keeps the spaces), trap 1.0.0

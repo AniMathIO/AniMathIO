@@ -12,10 +12,10 @@
 
 use animathio_core::AssetMap;
 use animathio_core::{
-    AssetId, Clip, ClipKind, FrameRate, Project, TICKS_PER_SECOND, Target, Time, TrackId,
-    TransformProperty,
+    AssetId, Clip, ClipKind, FrameRate, Project, Target, Time, TrackId, TransformProperty,
+    TICKS_PER_SECOND,
 };
-use animathio_import_manim::{ManimOptions, import_manim, import_manim_with_options};
+use animathio_import_manim::{import_manim, import_manim_with_options, ManimOptions};
 use std::fs;
 
 const FRAME_WIDTH: f64 = 14.22;
@@ -773,6 +773,30 @@ class Orbit(ThreeDScene):
         self.wait(1)
 ";
 
+/// The sample scene with every `Create` under `rate_func=smooth`: an eased
+/// fade cannot share a depth-buffer entry, so every mobject keeps its own
+/// clip. The committed golden frame below was rendered from that per-clip
+/// mapping and must stay byte-identical.
+const THREE_D_SCENE_PER_CLIP: &str = r"
+from manim import *
+
+class Orbit(ThreeDScene):
+    def construct(self):
+        self.set_camera_orientation(phi=75 * DEGREES, theta=-45 * DEGREES, zoom=1.5)
+        axes = ThreeDAxes(x_range=[-3, 3, 1], y_range=[-3, 3, 1], z_range=[-2, 2, 1])
+        ball = Sphere(radius=1.2).shift([0, 0, 1.5])
+        box = Cube(side_length=1).move_to([2.5, 2.5, 0.5])
+        ring = Torus(major_radius=2, minor_radius=0.4)
+        wave = Surface(
+            lambda u, v: (u, v, 0.5 * np.sin(u) * np.cos(v)),
+            u_range=[-3, 3],
+            v_range=[-3, 3],
+        )
+        self.play(Create(axes), Create(ball), rate_func=smooth)
+        self.play(Create(box), Create(ring), Create(wave), rate_func=smooth)
+        self.wait(1)
+";
+
 /// The plugin json of the single clip on the track named `name`.
 fn plugin_params(project: &Project, name: &str) -> (String, serde_json::Value) {
     for track in project.tracks() {
@@ -786,6 +810,12 @@ fn plugin_params(project: &Project, name: &str) -> (String, serde_json::Value) {
         return (plugin_id.clone(), params.clone());
     }
     panic!("no track named {name}");
+}
+
+/// The parsed `objects` list of a shared-depth math-3d clip's plugin json.
+fn group_objects(params: &serde_json::Value) -> Vec<serde_json::Value> {
+    serde_json::from_str(params["objects"].as_str().expect("an objects list"))
+        .expect("valid objects JSON")
 }
 
 fn assert_json_close(params: &serde_json::Value, pointer: &str, expected: f64) {
@@ -847,34 +877,39 @@ class S(ThreeDScene):
 ";
     let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
     assert!(report.is_empty(), "{:?}", report.warnings());
-    assert_eq!(tracks(&project).len(), 4);
+    // All four are on screen together, so they share one depth-buffer clip.
+    assert_eq!(tracks(&project).len(), 1);
 
-    let (plugin_id, params) = plugin_params(&project, "ball");
+    let (plugin_id, params) = plugin_params(&project, "ball + box + ring + grown");
     assert_eq!(plugin_id, "org.animathio.math-3d");
-    assert_eq!(params["object"], "sphere");
-    assert_eq!(params["axes"], false);
-    assert_json_close(&params, "/size", 1.2);
-    assert_json_close(&params, "/center_x", 0.0);
-    assert_json_close(&params, "/center_y", 0.0);
-    assert_json_close(&params, "/center_z", 1.5);
+    let objects = group_objects(&params);
+    assert_eq!(objects.len(), 4);
+    // The list replaces the flat single-object parameters.
+    assert!(params.get("object").is_none());
+    assert_eq!(objects[0]["object"], "sphere");
+    assert_json_close(&objects[0], "/size", 1.2);
+    assert_json_close(&objects[0], "/center_x", 0.0);
+    assert_json_close(&objects[0], "/center_y", 0.0);
+    assert_json_close(&objects[0], "/center_z", 1.5);
 
-    let (_, params) = plugin_params(&project, "box");
-    assert_eq!(params["object"], "cube");
-    assert_json_close(&params, "/size", 1.0);
-    assert_json_close(&params, "/center_x", 2.5);
-    assert_json_close(&params, "/center_y", -2.5);
-    assert_json_close(&params, "/center_z", 0.5);
+    assert_eq!(objects[1]["object"], "cube");
+    assert_json_close(&objects[1], "/size", 1.0);
+    assert_json_close(&objects[1], "/center_x", 2.5);
+    assert_json_close(&objects[1], "/center_y", -2.5);
+    assert_json_close(&objects[1], "/center_z", 0.5);
 
-    let (_, params) = plugin_params(&project, "ring");
-    assert_eq!(params["object"], "torus");
-    assert_json_close(&params, "/size", 2.0);
-    assert_json_close(&params, "/tube_radius", 0.4);
-    assert_json_close(&params, "/center_z", 1.0);
+    assert_eq!(objects[2]["object"], "torus");
+    assert_json_close(&objects[2], "/size", 2.0);
+    assert_json_close(&objects[2], "/tube_radius", 0.4);
+    assert_json_close(&objects[2], "/center_z", 1.0);
 
     // A static `scale` multiplies the mapped size.
-    let (_, params) = plugin_params(&project, "grown");
-    assert_eq!(params["object"], "sphere");
-    assert_json_close(&params, "/size", 2.0);
+    assert_eq!(objects[3]["object"], "sphere");
+    assert_json_close(&objects[3], "/size", 2.0);
+    // Nothing animates, so no entry carries an opacity expression.
+    for object in &objects {
+        assert!(object.get("opacity").is_none());
+    }
 }
 
 #[test]
@@ -946,7 +981,7 @@ class S(ThreeDScene):
 }
 
 #[test]
-fn maps_camera_orientation_and_ambient_rotation_onto_every_3d_clip() {
+fn maps_camera_orientation_and_ambient_rotation_onto_the_3d_clips() {
     let source = r"
 class S(ThreeDScene):
     def construct(self):
@@ -965,33 +1000,33 @@ class S(ThreeDScene):
         "got {:?}",
         report.warnings()[0].message
     );
-    assert_eq!(tracks(&project).len(), 2);
+    // Both mobjects are on screen together, so one shared-depth clip carries
+    // the scene camera and its ambient rotation.
+    assert_eq!(tracks(&project).len(), 1);
     let expected_rate = 0.05 * 180.0 / std::f64::consts::PI;
-    for name in ["a", "b"] {
-        let (_, params) = plugin_params(&project, name);
-        assert_json_close(&params, "/phi", 75.0);
-        assert_json_close(&params, "/theta", -45.0);
-        assert_json_close(&params, "/zoom", 1.5);
-        assert_json_close(&params, "/spin", 0.0);
-        let theta = animation(&project, name, &Target::Param("theta".to_owned()))
-            .expect("ambient rotation produces theta keyframes");
-        assert_close(
-            theta
-                .keys
-                .sample(Time(0))
-                .and_then(|v| v.as_number())
-                .unwrap(),
-            -45.0,
-        );
-        assert_close(
-            theta
-                .keys
-                .sample(Time(ticks(1.0)))
-                .and_then(|v| v.as_number())
-                .unwrap(),
-            -45.0 + expected_rate,
-        );
-    }
+    let (_, params) = plugin_params(&project, "a + b");
+    assert_json_close(&params, "/phi", 75.0);
+    assert_json_close(&params, "/theta", -45.0);
+    assert_json_close(&params, "/zoom", 1.5);
+    assert_json_close(&params, "/spin", 0.0);
+    let theta = animation(&project, "a + b", &Target::Param("theta".to_owned()))
+        .expect("ambient rotation produces theta keyframes");
+    assert_close(
+        theta
+            .keys
+            .sample(Time(0))
+            .and_then(|v| v.as_number())
+            .unwrap(),
+        -45.0,
+    );
+    assert_close(
+        theta
+            .keys
+            .sample(Time(ticks(1.0)))
+            .and_then(|v| v.as_number())
+            .unwrap(),
+        -45.0 + expected_rate,
+    );
 }
 
 #[test]
@@ -1002,48 +1037,50 @@ fn replays_a_three_d_scene_into_deterministic_math_3d_clips() {
     assert!(report.is_empty(), "{:?}", report.warnings());
     project.validate().unwrap();
 
-    // One clip per mobject, in declaration order, timed like 2D clips:
-    // `axes` appears at 0, `ball` at 0 (Create), `box` at 1, `ring`/`wave` at 1.
+    // All five mobjects are on screen together from t = 1 s, so they share one
+    // depth-buffer clip spanning the whole scene, in declaration order.
     let clips = tracks(&project);
-    assert_eq!(clips.len(), 5);
-    assert_eq!(project.tracks()[0].name(), "axes");
-    assert_eq!(project.tracks()[1].name(), "ball");
-    assert_eq!(project.tracks()[4].name(), "wave");
-    assert_eq!(clips[0].1.range.start, Time(0));
-    assert_eq!(clips[1].1.range.start, Time(0));
-    assert_eq!(clips[2].1.range.start, Time(ticks(1.0)));
-    assert_eq!(clips[4].1.range.start, Time(ticks(1.0)));
-    for (track, clip) in &clips {
-        let ClipKind::Plugin { plugin_id, .. } = &clip.kind else {
-            panic!("track {track:?}: expected a plugin clip");
-        };
-        assert_eq!(plugin_id, "org.animathio.math-3d");
-    }
+    assert_eq!(clips.len(), 1);
+    assert_eq!(
+        project.tracks()[0].name(),
+        "axes + ball + box + ring + wave"
+    );
+    let clip = &clips[0].1;
+    assert_eq!(
+        clip.range,
+        animathio_core::TimeRange::new(Time(0), Time(ticks(3.0))).unwrap()
+    );
+    let ClipKind::Plugin { plugin_id, params } = &clip.kind else {
+        panic!("expected a plugin clip, got {:?}", clip.kind);
+    };
+    assert_eq!(plugin_id, "org.animathio.math-3d");
 
-    // The documented manim mapping, verbatim in the clip params.
-    let (_, params) = plugin_params(&project, "axes");
-    assert_eq!(params["object"], "none");
+    // The documented manim mapping, verbatim in the `objects` list.
+    let objects = group_objects(params);
+    assert_eq!(objects.len(), 5);
+    // The axes mobject configures the clip-level axes instead of an object.
     assert_eq!(params["axes"], true);
     assert_eq!(params["x_range"], "-3, 3, 1");
     assert_eq!(params["z_range"], "-2, 2, 1");
-    let (_, params) = plugin_params(&project, "ball");
-    assert_eq!(params["object"], "sphere");
-    assert_json_close(&params, "/size", 1.2);
-    assert_json_close(&params, "/center_z", 1.5);
-    let (_, params) = plugin_params(&project, "box");
-    assert_eq!(params["object"], "cube");
-    let (_, params) = plugin_params(&project, "ring");
-    assert_eq!(params["object"], "torus");
-    assert_json_close(&params, "/tube_radius", 0.4);
-    let (_, params) = plugin_params(&project, "wave");
-    assert_eq!(params["object"], "parametric");
-    assert_eq!(params["z_expr"], "0.5 * sin(u) * cos(v)");
-    for name in ["axes", "ball"] {
-        let (_, params) = plugin_params(&project, name);
-        assert_json_close(&params, "/phi", 75.0);
-        assert_json_close(&params, "/theta", -45.0);
-        assert_json_close(&params, "/zoom", 1.5);
-    }
+    assert_eq!(objects[0]["object"], "none");
+    assert_eq!(objects[1]["object"], "sphere");
+    assert_json_close(&objects[1], "/size", 1.2);
+    assert_json_close(&objects[1], "/center_z", 1.5);
+    // `ball` fades in linearly over the first second: an exact entry ramp.
+    assert_eq!(objects[1]["opacity"], "(t - 0) / 1");
+    assert_eq!(objects[2]["object"], "cube");
+    // `box` joins one second in: a steep window hides it before that.
+    assert_eq!(objects[2]["opacity"], "(t - 1) * 1000000 + 1");
+    assert_eq!(objects[3]["object"], "torus");
+    assert_json_close(&objects[3], "/tube_radius", 0.4);
+    assert_eq!(objects[3]["opacity"], "(t - 1) / 1");
+    assert_eq!(objects[4]["object"], "parametric");
+    assert_eq!(objects[4]["z_expr"], "0.5 * sin(u) * cos(v)");
+    assert_eq!(objects[4]["opacity"], "(t - 1) / 1");
+    // The scene camera rides on the shared clip.
+    assert_json_close(params, "/phi", 75.0);
+    assert_json_close(params, "/theta", -45.0);
+    assert_json_close(params, "/zoom", 1.5);
 
     // Re-importing the same script produces byte-identical commands.
     let (again, _, _) = import();
@@ -1053,12 +1090,23 @@ fn replays_a_three_d_scene_into_deterministic_math_3d_clips() {
 }
 
 /// Render the resolved frame of the imported sample scene and compare it to a
-/// committed golden, like the `math-3d` plugin goldens do.
+/// committed golden, like the `math-3d` plugin goldens do. The scene keeps
+/// every mobject on its own clip (eased fades cannot share an entry), because
+/// the committed frame is the per-clip composite from before shared-depth
+/// grouping; regenerating it needs a render run.
 #[test]
 fn renders_the_imported_three_d_scene_to_the_golden_frame() {
     let (project, _, report) =
-        import_manim_with_options(THREE_D_SCENE, &ManimOptions::default()).unwrap();
-    assert!(report.is_empty(), "{:?}", report.warnings());
+        import_manim_with_options(THREE_D_SCENE_PER_CLIP, &ManimOptions::default()).unwrap();
+    assert_eq!(report.warnings().len(), 5, "{:?}", report.warnings());
+    assert!(
+        report
+            .warnings()
+            .iter()
+            .all(|w| w.message.contains("keeps its own math-3d clip")),
+        "{:?}",
+        report.warnings()
+    );
     let size = (320, 180);
     let time = Time(ticks(2.0));
     let scene = animathio_core::evaluate(&project, time);
@@ -1168,15 +1216,25 @@ class S(ThreeDScene):
         late = Cube(side_length=1)
         self.add(early)
         self.wait(1)
-        self.add(late)
-        self.wait(2)
+        # An eased fade cannot share a depth-buffer entry, so `late` keeps its
+        # own clip and its own clip-local clock; the play takes one second, so
+        # the following wait shortens to keep the scene schedule unchanged.
+        self.play(Create(late), rate_func=smooth)
+        self.wait(1)
         self.stop_ambient_camera_rotation()
         self.wait(1)
         self.set_camera_orientation(phi=30 * DEGREES, theta=10 * DEGREES, zoom=2.0)
         self.wait(1)
 ";
     let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
-    assert!(report.is_empty(), "{:?}", report.warnings());
+    assert_eq!(report.warnings().len(), 1, "{:?}", report.warnings());
+    assert!(
+        report.warnings()[0]
+            .message
+            .contains("keeps its own math-3d clip"),
+        "{:?}",
+        report.warnings()[0].message
+    );
     project.validate().unwrap();
 
     let sample = |clip: &str, param: &str, local_sec: f64| -> f64 {
@@ -1241,6 +1299,309 @@ class S(ThreeDScene):
     assert_close(at(Time(ticks(2.0))), -45.0);
     assert_close(at(Time(ticks(3.0))), 45.0);
     assert_close(at(Time(ticks(4.0))), 135.0);
+}
+
+/// A single 3D mobject cannot share a depth buffer with anything, so its clip
+/// must stay exactly the flat one-object clip from before the grouping.
+#[test]
+fn single_3d_mobject_imports_exactly_as_before_shared_depth() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        ball = Sphere(radius=1)
+        self.add(ball)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    let clips = tracks(&project);
+    assert_eq!(clips.len(), 1);
+    assert_eq!(project.tracks()[0].name(), "ball");
+    let (plugin_id, params) = plugin_params(&project, "ball");
+    assert_eq!(plugin_id, "org.animathio.math-3d");
+    assert_eq!(params["object"], "sphere");
+    assert!(params.get("objects").is_none());
+}
+
+/// Touching ranges share no frame (`self.remove` at t = 1, then a new mobject
+/// at t = 1), so no depth-buffer group forms and both clips stay flat.
+#[test]
+fn disjoint_3d_mobjects_stay_on_separate_flat_clips() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        first = Sphere(radius=1)
+        second = Cube(side_length=1)
+        self.add(first)
+        self.wait(1)
+        self.remove(first)
+        self.add(second)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    assert_eq!(tracks(&project).len(), 2);
+    for name in ["first", "second"] {
+        let (plugin_id, params) = plugin_params(&project, name);
+        assert_eq!(plugin_id, "org.animathio.math-3d");
+        assert!(params.get("objects").is_none());
+    }
+}
+
+/// A member that joins the group one second in is hidden before that by a
+/// steep window expression; the group spans the union of the member ranges.
+#[test]
+fn groups_a_late_static_member_through_an_appear_window() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        a = Sphere(radius=1)
+        b = Cube(side_length=1)
+        self.add(a)
+        self.wait(1)
+        self.add(b)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+    let clips = tracks(&project);
+    assert_eq!(clips.len(), 1);
+    assert_eq!(
+        clips[0].1.range,
+        animathio_core::TimeRange::new(Time(0), Time(ticks(2.0))).unwrap()
+    );
+    let (_, params) = plugin_params(&project, "a + b");
+    let objects = group_objects(&params);
+    assert_eq!(objects.len(), 2);
+    assert!(objects[0].get("opacity").is_none());
+    assert_eq!(objects[1]["opacity"], "(t - 1) * 1000000 + 1");
+}
+
+/// A member removed while the group continues is hidden from its removal
+/// frame on by a steep window expression.
+#[test]
+fn cuts_a_member_that_leaves_before_the_group() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        a = Sphere(radius=1)
+        b = Cube(side_length=1)
+        self.add(a, b)
+        self.wait(1)
+        self.remove(a)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+    let (_, params) = plugin_params(&project, "a + b");
+    let objects = group_objects(&params);
+    assert_eq!(objects[0]["opacity"], "(1 - t) * 1000000");
+    assert!(objects[1].get("opacity").is_none());
+}
+
+/// A linear fade-in is an exact entry ramp: the plugin clamps per-object
+/// `opacity` to its 0..1 range every frame, so the entry hides itself before
+/// the ramp and holds 1 after it.
+#[test]
+fn groups_a_linear_fade_as_an_exact_entry_ramp() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        a = Sphere(radius=1)
+        b = Cube(side_length=1)
+        self.add(a)
+        self.play(Create(b))
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+    let (_, params) = plugin_params(&project, "a + b");
+    let objects = group_objects(&params);
+    assert!(objects[0].get("opacity").is_none());
+    assert_eq!(objects[1]["opacity"], "(t - 0) / 1");
+}
+
+/// A fade-out on a member that joined later composes its appear window with
+/// the ramp; the product is sign-correct on both sides of each boundary.
+#[test]
+fn composes_an_appear_window_with_a_fade_out() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        a = Sphere(radius=1)
+        b = Sphere(radius=0.5)
+        self.add(a)
+        self.wait(1)
+        self.add(b)
+        self.play(FadeOut(b))
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+    let (_, params) = plugin_params(&project, "a + b");
+    let objects = group_objects(&params);
+    assert!(objects[0].get("opacity").is_none());
+    assert_eq!(
+        objects[1]["opacity"],
+        "((t - 1) * 1000000 + 1) * (1 - (t - 1) / 1)"
+    );
+}
+
+/// An eased fade cannot be one entry (the schema holds linear numbers only),
+/// so that mobject keeps the old per-clip output, with a warning saying why.
+#[test]
+fn eased_fades_keep_their_own_clips_with_a_warning() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        a = Sphere(radius=1)
+        b = Cube(side_length=1)
+        self.add(a)
+        self.play(Create(b), rate_func=smooth)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].message.contains("keeps its own math-3d clip")
+            && warnings[0].message.contains("eased"),
+        "got {:?}",
+        warnings[0].message
+    );
+    // `a` is alone, so it stays a flat clip too; `b` keeps its fade keyframes.
+    assert_eq!(tracks(&project).len(), 2);
+    let (_, params) = plugin_params(&project, "a");
+    assert_eq!(params["object"], "sphere");
+    let (_, params) = plugin_params(&project, "b");
+    assert_eq!(params["object"], "cube");
+    let fade = animation(
+        &project,
+        "b",
+        &Target::Transform(TransformProperty::Opacity),
+    )
+    .expect("the eased fade stays a keyframe track");
+    assert_eq!(fade.keys.keys().count(), 2);
+}
+
+/// Stacked fades and animated centres cannot be one entry either; the mobject
+/// keeps its own clip and keyframes, and the rest still groups.
+#[test]
+fn stacked_fades_and_animated_centers_keep_their_own_clips() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        a = Sphere(radius=1)
+        b = Cube(side_length=1)
+        c = Torus(major_radius=1, minor_radius=0.2)
+        self.add(c)
+        self.play(FadeIn(a))
+        self.play(FadeOut(a))
+        self.play(b.animate.shift(RIGHT))
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].message.contains("`a`") && warnings[0].message.contains("opacity fades"),
+        "got {:?}",
+        warnings[0].message
+    );
+    assert!(
+        warnings[1].message.contains("`b`") && warnings[1].message.contains("center"),
+        "got {:?}",
+        warnings[1].message
+    );
+    // `c` is alone: a flat clip, no warning.
+    assert_eq!(tracks(&project).len(), 3);
+    for name in ["a", "b", "c"] {
+        let (_, params) = plugin_params(&project, name);
+        assert!(params.get("objects").is_none());
+    }
+    let fade = animation(
+        &project,
+        "a",
+        &Target::Transform(TransformProperty::Opacity),
+    )
+    .expect("stacked fades stay keyframes");
+    assert_eq!(fade.keys.keys().count(), 4);
+    animation(&project, "b", &Target::Param("center_x".to_owned()))
+        .expect("the animated centre stays keyframes");
+}
+
+/// Seventeen on-screen mobjects exceed the 16-object `objects` list the
+/// plugin accepts, so the group splits into two same-camera clips, with one
+/// warning noting that occlusion is then only correct within each clip.
+#[test]
+fn splits_a_group_past_the_objects_limit_and_warns() {
+    let decls: String = (0..17)
+        .map(|i| format!("        ball{i} = Sphere(radius=0.2)\n"))
+        .collect();
+    let names: String = (0..17)
+        .map(|i| format!("ball{i}"))
+        .collect::<Vec<String>>()
+        .join(", ");
+    let source = format!(
+        "class S(ThreeDScene):\n    def construct(self):\n{decls}        self.add({names})\n        self.wait(1)\n"
+    );
+    let (project, _, report) =
+        import_manim_with_options(&source, &ManimOptions::default()).unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].message.contains("at most 16 objects")
+            && warnings[0].message.contains("split into 2 clips"),
+        "got {:?}",
+        warnings[0].message
+    );
+    project.validate().unwrap();
+    let clips = tracks(&project);
+    assert_eq!(clips.len(), 2);
+    let (first, second) = (plugin_params(&project, "ball0 + ball1 + ball2 + ball3 + ball4 + ball5 + ball6 + ball7 + ball8 + ball9 + ball10 + ball11 + ball12 + ball13 + ball14 + ball15"), plugin_params(&project, "ball16"));
+    assert_eq!(group_objects(&first.1).len(), 16);
+    assert_eq!(group_objects(&second.1).len(), 1);
+    // Both chunks carry the same scene camera.
+    assert_json_close(&first.1, "/phi", 0.0);
+    assert_json_close(&second.1, "/phi", 0.0);
+}
+
+/// A group draws one axes set: the first axes mobject configures the clip's
+/// axes, a second one keeps its own flat clip with its own ranges.
+#[test]
+fn only_the_first_axes_in_a_group_draws_the_axes() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        axes1 = ThreeDAxes(x_range=[-3, 3, 1])
+        axes2 = ThreeDAxes(x_range=[-2, 2])
+        ball = Sphere(radius=0.5)
+        self.add(axes1, axes2, ball)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].message.contains("`axes2`") && warnings[0].message.contains("one axes set"),
+        "got {:?}",
+        warnings[0].message
+    );
+    project.validate().unwrap();
+    let (_, params) = plugin_params(&project, "axes1 + ball");
+    assert_eq!(params["axes"], true);
+    assert_eq!(params["x_range"], "-3, 3, 1");
+    let objects = group_objects(&params);
+    assert_eq!(objects.len(), 2);
+    assert_eq!(objects[0]["object"], "none");
+    assert_eq!(objects[1]["object"], "sphere");
+    let (_, params) = plugin_params(&project, "axes2");
+    assert_eq!(params["axes"], true);
+    assert_eq!(params["x_range"], "-2, 2");
 }
 
 /// A rotation long enough to cross math-3d's ±720° `theta` limit wraps onto a
@@ -1340,13 +1701,14 @@ class S(ThreeDScene):
 ";
     let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
     assert!(report.is_empty(), "{:?}", report.warnings());
-    let (_, params) = plugin_params(&project, "a");
-    assert_json_close(&params, "/center_z", 2.0);
-    let (_, params) = plugin_params(&project, "b");
-    assert_json_close(&params, "/center_x", 1.0);
-    assert_json_close(&params, "/center_z", 0.5);
-    let (_, params) = plugin_params(&project, "c");
-    assert_json_close(&params, "/center_z", 3.0);
+    // All three are on screen together: one shared-depth clip.
+    assert_eq!(tracks(&project).len(), 1);
+    let (_, params) = plugin_params(&project, "a + b + c");
+    let objects = group_objects(&params);
+    assert_json_close(&objects[0], "/center_z", 2.0);
+    assert_json_close(&objects[1], "/center_x", 1.0);
+    assert_json_close(&objects[1], "/center_z", 0.5);
+    assert_json_close(&objects[2], "/center_z", 3.0);
 }
 
 #[test]
