@@ -1976,7 +1976,7 @@ fn bound_manifest(manifest: &mut wit_types::Manifest) {
         *key = truncate_utf8(key, 128);
         *value = truncate_utf8(value, 256);
     }
-    manifest.params.truncate(32);
+    manifest.params.truncate(64);
     for param in &mut manifest.params {
         param.id = truncate_utf8(&param.id, 64);
         param.label = truncate_utf8(&param.label, 256);
@@ -2679,7 +2679,7 @@ mod tests {
         bound_manifest(&mut manifest);
         assert_eq!(manifest.metadata.len(), 64);
         assert!(manifest.metadata[0].0.len() <= 128 && manifest.metadata[0].1.len() <= 256);
-        assert_eq!(manifest.params.len(), 32);
+        assert_eq!(manifest.params.len(), 64);
         assert_eq!(manifest.name.len(), 256);
         assert_eq!(manifest.description.len(), 256);
         for param in manifest.params {
