@@ -1144,9 +1144,7 @@ fn parse_begin_camera_rotation(call: &Node<'_>, source: &str) -> StmtKind {
         .map(radians_to_degrees)
         .filter(|n| n.is_finite())
     {
-        Some(rate) => StmtKind::BeginCameraRotation {
-            rate: radians_to_degrees(rate),
-        },
+        Some(rate) => StmtKind::BeginCameraRotation { rate },
         None => StmtKind::Unsupported {
             message: "begin_ambient_camera_rotation needs a numeric `rate`".to_owned(),
         },
