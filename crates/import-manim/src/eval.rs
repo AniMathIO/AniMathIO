@@ -314,6 +314,26 @@ fn eval_binary(node: &Node<'_>, source: &str, depth: usize) -> Value {
 }
 
 fn apply_binary(op: &str, left: &Value, right: &Value) -> Value {
+    reject_non_finite(binary_arithmetic(op, left, right))
+}
+
+/// Finite inputs can still overflow (`1e308 * 10`) or divide by zero
+/// (`1 / 0`), and the `inf`/`NaN` result would leak into clip parameters and
+/// timings that cannot hold it (and that JSON cannot round-trip). Such a
+/// result degrades the whole expression to `Unknown`, which callers report
+/// like any other unsupported value.
+fn reject_non_finite(value: Value) -> Value {
+    match value {
+        Value::Num(n) if !n.is_finite() => Value::Unknown,
+        Value::Vec2 { x, y } if !x.is_finite() || !y.is_finite() => Value::Unknown,
+        Value::Vec3 { x, y, z } if !x.is_finite() || !y.is_finite() || !z.is_finite() => {
+            Value::Unknown
+        }
+        _ => value,
+    }
+}
+
+fn binary_arithmetic(op: &str, left: &Value, right: &Value) -> Value {
     use Value::{Num, Vec2, Vec3};
     match (left, right) {
         (Num(a), Num(b)) => match op {
@@ -364,6 +384,11 @@ fn apply_binary(op: &str, left: &Value, right: &Value) -> Value {
             "-" => Vec2 {
                 x: ax - bx,
                 y: ay - by,
+            },
+            // Component-wise product, consistent with the mixed 2D/3D arm below.
+            "*" => Vec2 {
+                x: ax * bx,
+                y: ay * by,
             },
             _ => Value::Unknown,
         },
@@ -511,5 +536,37 @@ mod tests {
         );
         assert_eq!(eval_expr("OUT + 2"), Value::Unknown);
         assert_eq!(eval_expr("2 / OUT"), Value::Unknown);
+    }
+
+    #[test]
+    fn non_finite_arithmetic_degrades_to_unknown() {
+        // Division by zero and overflow must not leak `inf`/`NaN` into the
+        // project; they degrade like any other unsupported expression.
+        assert_eq!(eval_expr("1 / 0"), Value::Unknown);
+        assert_eq!(eval_expr("0.0 / 0.0"), Value::Unknown);
+        assert_eq!(eval_expr("1e308 * 10"), Value::Unknown);
+        assert_eq!(eval_expr("1e308 ** 2"), Value::Unknown);
+        assert_eq!(eval_expr("(1, 2) * 1e308"), Value::Unknown);
+        assert_eq!(
+            apply_binary(
+                "+",
+                &Value::Vec2 {
+                    x: 1.0,
+                    y: f64::INFINITY,
+                },
+                &Value::Vec2 { x: 1.0, y: 1.0 },
+            ),
+            Value::Unknown
+        );
+    }
+
+    #[test]
+    fn vec2_times_vec2_is_component_wise_like_the_mixed_arm() {
+        assert_eq!(
+            eval_expr("(2, 3) * (4, 5)"),
+            Value::Vec2 { x: 8.0, y: 15.0 }
+        );
+        // Division between vectors stays unsupported.
+        assert_eq!(eval_expr("(2, 3) / (4, 5)"), Value::Unknown);
     }
 }
