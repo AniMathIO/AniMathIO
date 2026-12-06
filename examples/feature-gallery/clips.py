@@ -484,8 +484,12 @@ def build_3d_wave(b, output):
             "phi": 68,
             "theta": -60,
             "spin": 10,
-            "zoom": 1.05,
+            "zoom": 0.95,
             "resolution": 24,
+            # Cap the +z arrow below the heading band: every 3D clip is a
+            # full-canvas raster, so its pixels must stay clear of the text.
+            "z_range": "-3, 2, 1",
+            "quality": "high",
             "checkerboard": False,
             "color": [64, 148, 208, 255],
             "color2": [36, 88, 136, 255],
@@ -495,40 +499,69 @@ def build_3d_wave(b, output):
 
 
 def build_3d_orbit(b, output):
-    """A sphere inside a torus ring with growing vectors, under one orbit."""
+    """A sphere beside a torus ring with growing vectors under one orbit.
+
+    math-3d draws one object per clip and separate clips share no depth:
+    tracks composite by order, later ones painting over earlier ones. The
+    scene is layered so that order reads as depth. The axes cage goes first
+    (behind everything), the two solids follow side by side - never nested,
+    so no cross-clip occlusion is needed between them - and the vectors go
+    last as a topmost annotation in the empty corridor between the solids.
+    Every clip carries the same orbit camera, and the +z arrow stays capped
+    below the heading band because the axes raster is full-canvas.
+    """
+    camera = {"phi": 62, "theta": -60, "spin": 10, "zoom": 0.9, "quality": "high"}
     b.heading("3D solids and vectors", "Math 3D · Orbit camera")
     b.clip(
-        "Sphere and vectors", "math-3d",
+        "Axes", "math-3d",
+        {
+            "object": "none",
+            "axes": True,
+            "x_range": "-4, 4, 1",
+            "y_range": "-4, 4, 1",
+            "z_range": "-3, 2, 1",
+            **camera,
+        },
+    )
+    b.clip(
+        "Sphere", "math-3d",
         {
             "object": "sphere",
-            "size": 1.0,
-            "axes": True,
-            "vectors": "2, 2, 2.4 #5ee4bb; 2.6, -1.8, 1.1 #f084b7",
-            "vector_scale": 1.0,
-            "phi": 70,
-            "theta": -60,
-            "spin": 22,
-            "zoom": 0.95,
+            "size": 0.85,
+            "center_x": -2.7,
+            "center_z": 0.15,
+            "axes": False,
+            "resolution": 32,
+            **camera,
         },
-        animations=[curve({"Param": "vector_scale"}, [(0.2, 0), (1.8, 1)])],
     )
     b.clip(
         "Torus ring", "math-3d",
         {
             "object": "torus",
-            "size": 1.9,
-            "tube_radius": 0.28,
-            "color": [222, 168, 74, 255],
+            "size": 1.15,
+            "tube_radius": 0.38,
+            "center_x": 2.4,
+            "color": [232, 178, 84, 255],
             "color2": [166, 116, 40, 255],
             "checkerboard": False,
             "axes": False,
-            "phi": 70,
-            "theta": -60,
-            "spin": 22,
-            "zoom": 0.95,
+            "resolution": 32,
+            **camera,
         },
     )
-    b.label("vector_scale keyframes 0 to 1", 0.5, 0.9, 0.028)
+    b.clip(
+        "Vectors", "math-3d",
+        {
+            "object": "none",
+            "axes": False,
+            "vectors": "0.35, -0.3, 1.9 #5ee4bb; -1.8, -1.0, -0.6 #ffca66",
+            "vector_scale": 1.0,
+            **camera,
+        },
+        animations=[curve({"Param": "vector_scale"}, [(0.3, 0), (2.0, 1)])],
+    )
+    b.label("Vectors grow in", 0.5, 0.9, 0.028)
 
 
 # ---------------------------------------------------------------------------
@@ -614,7 +647,7 @@ def registry():
         _card(
             "3d-sphere-torus", "3D solids and vectors", ["3d"],
             "org.animathio.math-3d", f"{DOCS}/plugins",
-            "A sphere inside a torus ring with two vectors growing from the "
+            "A sphere beside a torus ring with two vectors growing from the "
             "origin, filmed by the keyframeable orbit camera.",
             5.0,
             build_3d_orbit,
@@ -633,6 +666,7 @@ def registry():
             poster_time=4.6,
             mp4_crf=30,
             webm_crf=35,
+            plugin_params={"org.animathio.math-3d": {"quality": {"Enum": "high"}}},
         ),
         _card(
             "text-styling",

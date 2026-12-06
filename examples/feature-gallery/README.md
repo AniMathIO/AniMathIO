@@ -11,7 +11,7 @@ fixture tailored to the effect.
 | LaTeX | `latex-inline-color` writes Euler's identity, then a Gaussian integral using named colors with `\color` and `\textcolor`. |
 | Graph and shapes | `graph-tick-labels` draws a sine function with labelled axes. `shapes-stroke-fill` combines filled and stroked paths, an ellipse and rotation. |
 | Manim importer | `manim-import` comes from [scene.py](manim/scene.py). The scene draws a circle, moves it and writes an equation. `3d-manim-import` comes from [three_d.py](manim/three_d.py): a ThreeDScene with axes and a saddle surface. |
-| 3D scenes | `3d-radial-wave` rides an animated radial wave over 3D axes, and `3d-sphere-torus` orbits a sphere inside a torus ring while vectors grow from the origin. Both use the bundled `math-3d` plugin, added in AniMathIO 2.5.0. |
+| 3D scenes | `3d-radial-wave` rides an animated radial wave over 3D axes, and `3d-sphere-torus` orbits a sphere beside a torus ring while vectors grow from the origin. Both use the bundled `math-3d` plugin, added in AniMathIO 2.5.0. |
 | Text and captions | `text-styling` shows DejaVu, weighted Inter and typewriter reveal. `captions` and `captions-playful` cover Classic, Word highlight, Karaoke, Pop, One word and Bold outline. |
 | Character slide | `character-slide-in` and `character-slide-out` show the two per-glyph presets. |
 | Video effects | `effect-*` shows grayscale, sepia, invert, saturation, brightness, contrast, blur, opacity and clipped slide next to the source. |

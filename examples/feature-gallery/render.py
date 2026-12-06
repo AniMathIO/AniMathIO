@@ -36,10 +36,19 @@ def build_project(card, project):
             run("import-manim", HERE / "manim" / card["manim"], "-o", draft)
             with contextlib.closing(Session(draft)) as session:
                 data = session.tool("get_project_state")["project"]
-                session.batch([{"SetSettings": {
+                ops = [{"SetSettings": {
                     "width": WIDTH, "height": HEIGHT, "frame_rate": data["frame_rate"],
                     "duration": data["duration"], "background": BACKGROUND,
-                }}])
+                }}]
+                for plugin_id, changes in card.get("plugin_params", {}).items():
+                    ops.extend(
+                        {"SetPluginParam": {"id": clip["id"], "name": name, "value": value}}
+                        for track in data["tracks"]
+                        for clip in track["clips"].values()
+                        if clip["kind"].get("Plugin", {}).get("plugin_id") == plugin_id
+                        for name, value in changes.items()
+                    )
+                session.batch(ops)
                 session.tool("save_project", path=str(draft))
         else:
             run("new", "--template", "math_explainer", "-o", draft)
