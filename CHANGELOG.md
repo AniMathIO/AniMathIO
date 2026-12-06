@@ -4,6 +4,18 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.6.0](https://github.com/AniMathIO/AniMathIO/compare/v2.5.2...v2.6.0) - 2026-12-06
+
+
+### Added
+
+- *(math-3d)* Several objects with shared depth in one clip ([#450](https://github.com/AniMathIO/AniMathIO/pull/450))
+
+### Fixed
+
+- *(math-3d)* Follow-ups from the #450 review ([#452](https://github.com/AniMathIO/AniMathIO/pull/452))
+
+
 ## [2.5.2](https://github.com/AniMathIO/AniMathIO/compare/v2.5.1...v2.5.2) - 2026-12-06
 
 
