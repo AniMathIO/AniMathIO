@@ -1530,7 +1530,19 @@ class S(ThreeDScene):
         &Target::Transform(TransformProperty::Opacity),
     )
     .expect("stacked fades stay keyframes");
-    assert_eq!(fade.keys.keys().len(), 4);
+    // Four fade events, but the FadeIn end and the FadeOut start share one
+    // boundary tick, so the second insert overwrites the first (same value 1)
+    // and three keys hold the whole 0 -> 1 -> 0 cycle.
+    let values: Vec<_> = fade
+        .keys
+        .keys()
+        .values()
+        .map(|key| key.value.as_number().unwrap())
+        .collect();
+    assert_eq!(values.len(), 3);
+    assert_close(values[0], 0.0);
+    assert_close(values[1], 1.0);
+    assert_close(values[2], 0.0);
     animation(&project, "b", &Target::Param("center_x".to_owned()))
         .expect("the animated centre stays keyframes");
 }
