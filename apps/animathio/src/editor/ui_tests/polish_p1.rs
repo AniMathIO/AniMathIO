@@ -233,6 +233,45 @@ fn raw_path_verbs_only_show_for_the_path_shape() {
     ));
 }
 
+#[test]
+fn math_3d_objects_list_hides_the_single_object_fields() {
+    let values =
+        |objects: &'static str| move |name: &str| (name == "objects").then(|| objects.to_owned());
+    // Without (or with an empty) list the single-object fields show.
+    assert!(plugin_param_visible(
+        "org.animathio.math-3d",
+        "size",
+        values("")
+    ));
+    assert!(plugin_param_visible(
+        "org.animathio.math-3d",
+        "color",
+        values("  ")
+    ));
+    // A non-empty list replaces them.
+    for field in ["object", "size", "center_z", "color", "mesh", "x_expr"] {
+        assert!(
+            !plugin_param_visible(
+                "org.animathio.math-3d",
+                field,
+                values("[{\"object\":\"torus\"}]")
+            ),
+            "{field} should hide"
+        );
+    }
+    // The list itself and the shared camera/axes/vectors fields stay visible.
+    for field in ["objects", "phi", "zoom", "axes", "vectors", "quality"] {
+        assert!(
+            plugin_param_visible(
+                "org.animathio.math-3d",
+                field,
+                values("[{\"object\":\"torus\"}]")
+            ),
+            "{field} should show"
+        );
+    }
+}
+
 #[gpui::test]
 fn shape_inspector_hides_the_path_field_until_shape_is_path(cx: &mut TestAppContext) {
     if !require_plugins("shape_inspector_hides_the_path_field") {

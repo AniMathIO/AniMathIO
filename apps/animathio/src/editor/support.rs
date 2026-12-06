@@ -1356,6 +1356,29 @@ pub(super) fn plugin_section_identity(kind: &ClipKind) -> (&'static str, IconNam
     }
 }
 
+/// The math-3d fields one `objects` list replaces: a non-empty list ignores them, so the
+/// inspector hides them instead of showing dead controls.
+const MATH_3D_SINGLE_OBJECT_FIELDS: [&str; 18] = [
+    "object",
+    "size",
+    "height",
+    "tube_radius",
+    "center_x",
+    "center_y",
+    "center_z",
+    "color",
+    "color2",
+    "checkerboard",
+    "opacity",
+    "resolution",
+    "mesh",
+    "x_expr",
+    "y_expr",
+    "z_expr",
+    "u_range",
+    "v_range",
+];
+
 /// Whether the inspector shows plugin parameter `param`. The schema has no conditional
 /// visibility, so the editor hides the shapes plugin's raw `path` verbs unless `shape` is
 /// `path`; `value_of` reads another parameter's current text value.
@@ -1368,6 +1391,11 @@ pub(super) fn plugin_param_visible(
         return value_of("shape").as_deref() == Some("path");
     }
     if plugin_id == "org.animathio.math-3d" {
+        // A non-empty `objects` list replaces the single-object fields.
+        let listed = value_of("objects").is_some_and(|list| !list.trim().is_empty());
+        if listed && MATH_3D_SINGLE_OBJECT_FIELDS.contains(&param) {
+            return false;
+        }
         // Object-specific fields only show for the objects that use them.
         let object = value_of("object").unwrap_or_else(|| "sphere".into());
         return match param {

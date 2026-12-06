@@ -13,6 +13,7 @@ wit_bindgen::generate!({
 });
 
 mod expr;
+mod objects;
 mod raster;
 
 use std::f32::consts::{PI, TAU};
@@ -20,6 +21,7 @@ use std::f32::consts::{PI, TAU};
 use animathio::plugin::types::*;
 use exports::animathio::plugin::raster_source::{Guest as RasterSource, RasterFrame};
 use expr::Expr;
+use objects::ObjectSpec;
 use raster::{vec3, Camera, Canvas, Projected, Rgba, Vec3, Vertex};
 
 struct Math3d;
@@ -59,6 +61,73 @@ const OBJECTS: [&str; 7] = [
     "parametric",
 ];
 const QUALITIES: [&str; 3] = ["draft", "standard", "high"];
+
+/// A per-object number parameter: one definition shared by the manifest schema and the
+/// `objects` JSON parsing, so both clamp and default the same way.
+pub(crate) struct NumberField {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub step: f64,
+}
+
+impl NumberField {
+    const fn new(
+        id: &'static str,
+        label: &'static str,
+        min: f64,
+        max: f64,
+        default: f64,
+        step: f64,
+    ) -> NumberField {
+        NumberField {
+            id,
+            label,
+            min,
+            max,
+            default,
+            step,
+        }
+    }
+
+    /// The flat parameter's value, clamped to the schema range.
+    fn get(&self, params: &Params) -> f64 {
+        params.number(self.id, self.default, self.min, self.max)
+    }
+
+    fn spec(&self) -> ParamSpec {
+        number(
+            self.id,
+            self.label,
+            self.min,
+            self.max,
+            self.default,
+            self.step,
+        )
+    }
+}
+
+/// The number parameters every object carries, in manifest order.
+pub(crate) static OBJECT_NUMBERS: [NumberField; 8] = [
+    NumberField::new("size", "Size", 0.01, 100.0, 1.0, 0.05),
+    NumberField::new("height", "Height", 0.01, 100.0, 2.0, 0.05),
+    NumberField::new("tube_radius", "Tube radius", 0.01, 50.0, 0.35, 0.01),
+    NumberField::new("center_x", "Center x", -100.0, 100.0, 0.0, 0.1),
+    NumberField::new("center_y", "Center y", -100.0, 100.0, 0.0, 0.1),
+    NumberField::new("center_z", "Center z", -100.0, 100.0, 0.0, 0.1),
+    NumberField::new("opacity", "Opacity", 0.0, 1.0, 1.0, 0.05),
+    NumberField::new("resolution", "Resolution", 2.0, 96.0, 24.0, 1.0),
+];
+
+fn object_number(id: &str) -> ParamSpec {
+    OBJECT_NUMBERS
+        .iter()
+        .find(|f| f.id == id)
+        .expect("documented object number")
+        .spec()
+}
 
 // ---------------------------------------------------------------------------
 // Parameters
@@ -158,7 +227,7 @@ impl Guest for Math3d {
         let unit = |id: &str, unit: &str| (format!("param.{id}.unit"), unit.to_owned());
         Manifest {
             name: "Math 3D".into(),
-            version: "1.0.0".into(),
+            version: "1.1.0".into(),
             description: "3D math scenes: parametric surfaces and solids, 3D axes and vectors, \
                           keyframeable orbit camera"
                 .into(),
@@ -175,20 +244,23 @@ impl Guest for Math3d {
                 number("spin", "Camera spin", -720.0, 720.0, 0.0, 1.0),
                 number("zoom", "Zoom", 0.05, 20.0, 1.0, 0.05),
                 number("focal_distance", "Focal distance", 2.0, 1000.0, 20.0, 1.0),
-                // Object.
+                // Object (the flat single-object parameters; `objects` replaces them).
                 choice("object", "Object", &OBJECTS, "sphere"),
-                number("size", "Size", 0.01, 100.0, 1.0, 0.05),
-                number("height", "Height", 0.01, 100.0, 2.0, 0.05),
-                number("tube_radius", "Tube radius", 0.01, 50.0, 0.35, 0.01),
-                number("center_x", "Center x", -100.0, 100.0, 0.0, 0.1),
-                number("center_y", "Center y", -100.0, 100.0, 0.0, 0.1),
-                number("center_z", "Center z", -100.0, 100.0, 0.0, 0.1),
+                object_number("size"),
+                object_number("height"),
+                object_number("tube_radius"),
+                object_number("center_x"),
+                object_number("center_y"),
+                object_number("center_z"),
                 color("color", "Color", COLOR),
                 color("color2", "Checker color", COLOR2),
                 flag("checkerboard", "Checkerboard", true),
-                number("opacity", "Opacity", 0.0, 1.0, 1.0, 0.05),
-                number("resolution", "Resolution", 2.0, 96.0, 24.0, 1.0),
+                object_number("opacity"),
+                object_number("resolution"),
                 flag("mesh", "Mesh lines", true),
+                // Several objects in one shared depth buffer (a JSON list; empty keeps
+                // the flat single-object parameters above).
+                text("objects", "Objects (JSON)", ""),
                 // Parametric surface (object = parametric).
                 text("x_expr", "x(u, v)", "u"),
                 text("y_expr", "y(u, v)", "v"),
@@ -501,23 +573,17 @@ fn surface_normal(f: &dyn Fn(f32, f32) -> Vec3, u: f32, v: f32, du: f32, dv: f32
     Vec3::default()
 }
 
-fn object_patches<'a>(
-    params: &Params,
-    t: f64,
-    colors: [Rgba; 2],
-    resolution: usize,
-    mesh: bool,
-    exprs: &'a Option<[Expr; 3]>,
-) -> Result<Vec<Patch<'a>>, Diagnostic> {
-    let center = vec3(
-        params.number("center_x", 0.0, -100.0, 100.0) as f32,
-        params.number("center_y", 0.0, -100.0, 100.0) as f32,
-        params.number("center_z", 0.0, -100.0, 100.0) as f32,
-    );
-    let size = params.number("size", 1.0, 0.01, 100.0) as f32;
-    let height = params.number("height", 2.0, 0.01, 100.0) as f32;
-    let tube = params.number("tube_radius", 0.35, 0.01, 50.0) as f32;
-    let n = resolution;
+/// The triangles of one object from its resolved parameters (an `objects` entry or the
+/// flat parameters). Every object rasterizes into the clip's one z-buffer, so nearer
+/// surfaces occlude farther ones however the objects are ordered.
+fn object_patches<'a>(spec: &'a ObjectSpec, t: f64) -> Vec<Patch<'a>> {
+    let colors = [spec.color, spec.color2];
+    let center = spec.center;
+    let size = spec.size;
+    let height = spec.height;
+    let tube = spec.tube;
+    let n = spec.resolution;
+    let mesh = spec.mesh;
     let patch = |f: Box<dyn Fn(f32, f32) -> Vec3 + 'a>, u, v, nu, nv| Patch {
         f,
         u,
@@ -535,7 +601,7 @@ fn object_patches<'a>(
             center + vec3(radius * r * c, radius * r * s * u_sign, z)
         }) as Box<dyn Fn(f32, f32) -> Vec3>
     };
-    Ok(match params.text("object", "sphere") {
+    match spec.kind {
         "none" => Vec::new(),
         "sphere" => vec![patch(
             Box::new(move |u, v| {
@@ -658,9 +724,7 @@ fn object_patches<'a>(
             ),
         ],
         "parametric" => {
-            let [x, y, z] = exprs.as_ref().expect("parsed for parametric objects");
-            let u_range = parse_range(params.text("u_range", "-3, 3"), t, "u_range")?;
-            let v_range = parse_range(params.text("v_range", "-3, 3"), t, "v_range")?;
+            let [x, y, z] = spec.exprs.as_ref().expect("parsed for parametric objects");
             vec![patch(
                 Box::new(move |u, v| {
                     let (u, v) = (f64::from(u), f64::from(v));
@@ -671,13 +735,70 @@ fn object_patches<'a>(
                             z.eval(u, v, t) as f32,
                         )
                 }),
-                (u_range[0] as f32, u_range[1] as f32),
-                (v_range[0] as f32, v_range[1] as f32),
+                (spec.u_range[0] as f32, spec.u_range[1] as f32),
+                (spec.v_range[0] as f32, spec.v_range[1] as f32),
                 n,
                 n,
             )]
         }
-        other => return Err(fail("invalid-input", format!("object: unknown `{other}`"))),
+        // Both spec constructors validate `kind` against `OBJECTS`.
+        _ => Vec::new(),
+    }
+}
+
+/// The one object of the flat (pre-`objects`) parameters, with the same clamping and
+/// defaults the schema declares. Old projects without an `objects` list keep rendering
+/// exactly this way.
+fn legacy_object_spec(
+    params: &Params,
+    t: f64,
+    colors: [Rgba; 2],
+    resolution: usize,
+    mesh: bool,
+    opacity: f32,
+    exprs: &Option<[Expr; 3]>,
+) -> Result<ObjectSpec, Diagnostic> {
+    let field = |id: &str| {
+        OBJECT_NUMBERS
+            .iter()
+            .find(|f| f.id == id)
+            .expect("documented object number")
+    };
+    let name = params.text("object", "sphere");
+    let kind = OBJECTS
+        .iter()
+        .copied()
+        .find(|o| *o == name)
+        .ok_or_else(|| fail("invalid-input", format!("object: unknown `{name}`")))?;
+    let (exprs, u_range, v_range) = if kind == "parametric" {
+        let u_range = parse_range(params.text("u_range", "-3, 3"), t, "u_range")?;
+        let v_range = parse_range(params.text("v_range", "-3, 3"), t, "v_range")?;
+        (
+            exprs.clone(),
+            [u_range[0], u_range[1]],
+            [v_range[0], v_range[1]],
+        )
+    } else {
+        (None, [0.0; 2], [0.0; 2])
+    };
+    Ok(ObjectSpec {
+        kind,
+        center: vec3(
+            field("center_x").get(params) as f32,
+            field("center_y").get(params) as f32,
+            field("center_z").get(params) as f32,
+        ),
+        size: field("size").get(params) as f32,
+        height: field("height").get(params) as f32,
+        tube: field("tube_radius").get(params) as f32,
+        color: colors[0],
+        color2: colors[1],
+        opacity,
+        resolution,
+        mesh,
+        exprs,
+        u_range,
+        v_range,
     })
 }
 
@@ -749,9 +870,10 @@ impl RasterSource for Math3d {
             _ => 2,
         };
 
-        // Parse the parametric expressions first, so a typo is a clean diagnostic.
-        let object = params.text("object", "sphere");
-        let exprs = if object == "parametric" {
+        // Parse the object descriptions first, so a typo is a clean diagnostic before
+        // anything draws: the optional `objects` list, else the flat parameters.
+        let specs = objects::parse_objects(&params, t)?;
+        let legacy_exprs = if specs.is_empty() && params.text("object", "sphere") == "parametric" {
             let parse = |id: &str, default: &str| {
                 expr::parse(params.text(id, default))
                     .map_err(|e| fail("invalid-input", format!("{id}: {e}")))
@@ -805,9 +927,32 @@ impl RasterSource for Math3d {
         };
         let resolution = params.number("resolution", 24.0, 2.0, 96.0).round() as usize;
         let mesh = params.flag("mesh", true);
-        if opacity > 0.0 {
-            for patch in object_patches(&params, t, [first, second], resolution, mesh, &exprs)? {
-                scene.patch(&patch);
+        if specs.is_empty() {
+            // One object from the flat parameters: how every project saved before
+            // `objects` existed still renders.
+            let spec = legacy_object_spec(
+                &params,
+                t,
+                [first, second],
+                resolution,
+                mesh,
+                opacity,
+                &legacy_exprs,
+            )?;
+            if spec.opacity > 0.0 {
+                for patch in object_patches(&spec, t) {
+                    scene.patch(&patch);
+                }
+            }
+        } else {
+            // Several objects sharing one z-buffer: nearer surfaces occlude farther
+            // ones, whatever order the list holds them in.
+            for spec in &specs {
+                if spec.opacity > 0.0 {
+                    for patch in object_patches(spec, t) {
+                        scene.patch(&patch);
+                    }
+                }
             }
         }
         let grow = params.number("vector_scale", 1.0, 0.0, 1.0) as f32;

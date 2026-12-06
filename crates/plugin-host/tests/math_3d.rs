@@ -18,6 +18,20 @@ fn frame(host: &mut PluginHost, value: Value, time: i64, size: (u32, u32)) -> Ve
         .to_vec()
 }
 
+/// The pixel at the exact middle of the frame, the world origin for every camera here.
+fn center_pixel(pixels: &[u8], size: (u32, u32)) -> [u8; 4] {
+    let (width, height) = size;
+    let at = ((height / 2) * width + width / 2) as usize * 4;
+    pixels[at..at + 4].try_into().unwrap()
+}
+
+/// A `math-3d` parameter object with `objects` set to the given JSON list.
+fn with_objects(camera: &Value, objects: &Value) -> Value {
+    let mut value = camera.clone();
+    value["objects"] = Value::String(objects.to_string());
+    value
+}
+
 fn golden(name: &str, size: (u32, u32), pixels: &[u8]) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
@@ -82,6 +96,7 @@ fn math_3d_is_a_shipped_raster_source_with_the_documented_schema() {
             "opacity",
             "resolution",
             "mesh",
+            "objects",
             "x_expr",
             "y_expr",
             "z_expr",
@@ -188,6 +203,16 @@ fn bad_parameters_are_diagnostics_and_error_clips() {
         (json!({ "x_range": "a, b" }), "x_range"),
         (json!({ "vectors": "1, 2" }), "vectors"),
         (json!({ "vectors": "1, 2, 3 #zz0000" }), "vectors"),
+        (json!({ "objects": "[" }), "objects"),
+        (json!({ "objects": "42" }), "objects"),
+        (
+            json!({ "objects": "[{\"object\": \"wedge\"}]" }),
+            "objects[0].object",
+        ),
+        (
+            json!({ "objects": "[{\"object\": \"parametric\", \"z_expr\": \"sin(u\"}]" }),
+            "objects[0].z_expr",
+        ),
     ] {
         let error = host
             .render_raster_clip(MATH_3D, &BTreeMap::new(), &value, 0, (32, 32))
@@ -222,6 +247,79 @@ fn bad_parameters_are_diagnostics_and_error_clips() {
 }
 
 #[test]
+fn legacy_single_object_params_render_exactly_as_before_objects() {
+    let mut host = test_support::host();
+    let size = (96, 64);
+    let value = json!({ "object": "torus", "phi": 30.0, "theta": -90.0, "size": 2.0,
+        "tube_radius": 0.6, "color": [252, 98, 85, 255], "checkerboard": false });
+    let legacy = frame(&mut host, value.clone(), 0, size);
+    // A project may store an empty or blank list; both keep the flat parameters.
+    for text in ["", "   "] {
+        let mut with_list = value.clone();
+        with_list["objects"] = Value::String(text.into());
+        assert_eq!(frame(&mut host, with_list, 0, size), legacy);
+    }
+    // A one-entry list restating the same object renders the identical frame.
+    let list = json!([{ "object": "torus", "size": 2.0, "tube_radius": 0.6,
+        "color": [252, 98, 85, 255], "checkerboard": false }]);
+    assert_eq!(
+        frame(&mut host, with_objects(&value, &list), 0, size),
+        legacy
+    );
+}
+
+#[test]
+fn several_objects_share_one_depth_buffer() {
+    let mut host = test_support::host();
+    let size = (96, 64);
+    // A side view (phi 90, theta -90): the camera looks along +y, so a smaller y is
+    // nearer. Both objects project over the frame centre; only the nearer one may
+    // colour that pixel, however the list orders them.
+    let camera = json!({ "phi": 90.0, "theta": -90.0, "axes": false });
+    let sphere = json!({ "object": "sphere", "size": 1.0, "color": [255, 0, 0, 255],
+        "checkerboard": false, "mesh": false });
+    let cube = |y: f64| {
+        json!({ "object": "cube", "size": 1.0, "center_y": y,
+            "color": [0, 0, 255, 255], "checkerboard": false, "mesh": false })
+    };
+    let frame_with = |host: &mut PluginHost, objects: &Value| {
+        frame(host, with_objects(&camera, objects), 0, size)
+    };
+
+    let cube_alone = frame(
+        &mut host,
+        json!({ "object": "cube", "size": 1.0, "center_y": -3.0,
+            "color": [0, 0, 255, 255], "checkerboard": false, "mesh": false,
+            "axes": false, "phi": 90.0, "theta": -90.0 }),
+        0,
+        size,
+    );
+    let sphere_alone = frame(
+        &mut host,
+        json!({ "object": "sphere", "size": 1.0, "color": [255, 0, 0, 255],
+            "checkerboard": false, "mesh": false,
+            "axes": false, "phi": 90.0, "theta": -90.0 }),
+        0,
+        size,
+    );
+
+    // The cube in front of the sphere wins the centre pixel; swapping the list order
+    // changes nothing (one z-buffer, not painter's order).
+    let near = frame_with(&mut host, &json!([sphere.clone(), cube(-3.0)]));
+    assert_eq!(
+        near,
+        frame_with(&mut host, &json!([cube(-3.0), sphere.clone()]))
+    );
+    assert_eq!(center_pixel(&near, size), center_pixel(&cube_alone, size));
+    assert_ne!(center_pixel(&near, size), center_pixel(&sphere_alone, size));
+
+    // The cube behind the sphere: the sphere wins the centre pixel instead.
+    let far = frame_with(&mut host, &json!([cube(3.0), sphere]));
+    assert_eq!(center_pixel(&far, size), center_pixel(&sphere_alone, size));
+    assert_ne!(near, far);
+}
+
+#[test]
 fn dense_full_hd_frames_fit_the_default_sandbox_budget() {
     let mut host = test_support::host();
     // The densest objects at the highest resolution, with axes and vectors.
@@ -236,4 +334,21 @@ fn dense_full_hd_frames_fit_the_default_sandbox_budget() {
         assert_eq!(pixels.len(), 1920 * 1080 * 4);
         assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 255));
     }
+    // Several objects sharing one depth buffer, with axes and a vector, at standard
+    // quality: the composite of a typical multi-object scene fits the budget.
+    let objects = json!([
+        { "object": "sphere", "size": 1.5, "center_x": -1.5 },
+        { "object": "torus", "size": 1.2, "tube_radius": 0.4, "center_x": 1.5 },
+        { "object": "parametric", "x_expr": "u", "y_expr": "v",
+          "z_expr": "0.5 sin(u) cos(v)" },
+    ]);
+    let pixels = frame(
+        &mut host,
+        json!({ "objects": Value::String(objects.to_string()),
+                "vectors": "1, 1, 1", "zoom": 1.5 }),
+        0,
+        (1920, 1080),
+    );
+    assert_eq!(pixels.len(), 1920 * 1080 * 4);
+    assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 255));
 }
