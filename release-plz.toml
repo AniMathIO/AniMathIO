@@ -42,9 +42,3 @@ git_release_name = "v{{ version }}"
 # Only this package creates the shared tag and release.
 git_tag_enable = true
 git_release_enable = true
-
-# New workspace member: release-plz 0.4.3 fails with "cannot find package" for a git-only
-# member missing from the previous tag. Remove this block after the release that first ships it.
-[[package]]
-name = "animathio-bridge"
-git_only = false
