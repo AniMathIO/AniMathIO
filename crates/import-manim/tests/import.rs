@@ -1540,17 +1540,15 @@ class S(ThreeDScene):
 #[test]
 fn splits_a_group_past_the_objects_limit_and_warns() {
     let names: Vec<String> = (0..17).map(|i| format!("ball{i}")).collect();
-    let decls: String = names
-        .iter()
-        .map(|name| format!("        {name} = Sphere(radius=0.2)\n"))
-        .collect::<Vec<_>>()
-        .join("");
-    let source = format!(
-        "class S(ThreeDScene):\n    def construct(self):\n{decls}        self.add({})\n        self.wait(1)\n",
-        names.join(", ")
-    );
+    use std::fmt::Write as _;
+    let mut script = String::from("class S(ThreeDScene):\n    def construct(self):\n");
+    for name in &names {
+        let _ = writeln!(script, "        {name} = Sphere(radius=0.2)");
+    }
+    let _ = writeln!(script, "        self.add({})", names.join(", "));
+    let _ = writeln!(script, "        self.wait(1)");
     let (project, _, report) =
-        import_manim_with_options(&source, &ManimOptions::default()).unwrap();
+        import_manim_with_options(&script, &ManimOptions::default()).unwrap();
     let warnings = report.warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
