@@ -1679,70 +1679,83 @@ fn plan_3d_groups(state: &State, scene_end: f64) -> (Vec<GroupPlan>, BTreeMap<St
     for (mut component, _) in components {
         // Entries follow declaration order.
         component.sort_by_key(|&i| candidates[i].4);
-        // The component's shared span, on the tick grid the clip ranges use.
-        let clip_start_ticks = component
-            .iter()
-            .map(|&i| secs_to_ticks(candidates[i].2).0)
-            .min()
-            .unwrap_or(0);
-        let clip_end_ticks = component
-            .iter()
-            .map(|&i| secs_to_ticks(candidates[i].3).0)
-            .max()
-            .unwrap_or(0);
-        let mut members = Vec::new();
-        let mut axes_taken = false;
-        // Reasons recorded below assume another eligible mobject shares this
-        // component; a mobject alone in its component has nobody to group
-        // with, so keeping its own clip needs no warning.
-        let has_company = component.len() > 1;
-        for i in component {
-            let (name, kind, appear, end, _) = &candidates[i];
-            let is_axes = matches!(
-                state.mobjects.get(name).map(|m| &m.kind),
-                Some(Kind::ThreeD {
-                    geom: ThreeDGeom::Axes { .. },
-                })
-            );
-            if is_axes {
-                // The clip draws its one axes set at full opacity for the
-                // whole clip (the per-entry opacity cannot reach it), so an
-                // axes mobject joins only when it is on screen unmoving for
-                // exactly that span; extra axes keep their own clips instead
-                // of silently losing their ranges.
-                let spans_whole_clip = matches!(kind, ShareKind::Static)
-                    && secs_to_ticks(*appear).0 == clip_start_ticks
-                    && secs_to_ticks(*end).0 == clip_end_ticks;
-                if !spans_whole_clip {
-                    if has_company {
-                        kept.insert(
-                            name.clone(),
-                            "the clip's axes draw at full opacity for the whole clip, so a fading \
-                             or partial-span axes mobject keeps its own clip"
-                                .to_owned(),
-                        );
-                    }
-                    continue;
-                }
-                if axes_taken {
-                    if has_company {
-                        kept.insert(
-                            name.clone(),
-                            "a shared-depth clip draws one axes set, so this axes mobject keeps its own clip"
-                                .to_owned(),
-                        );
-                    }
-                    continue;
-                }
-                axes_taken = true;
-            }
-            members.push((name.clone(), *kind, *appear, *end));
-        }
+        let members = component_members(&component, &candidates, state, &mut kept);
         if members.len() > 1 {
             plans.push(GroupPlan { members });
         }
     }
     (plans, kept)
+}
+
+/// Pick one component's group members in declaration order. Axes mobjects are
+/// absorbed only under the clip-level rule; everyone else joins; fallback
+/// reasons are recorded in `kept` where they mean something.
+fn component_members(
+    component: &[usize],
+    candidates: &[(String, ShareKind, f64, f64, usize)],
+    state: &State,
+    kept: &mut BTreeMap<String, String>,
+) -> Vec<(String, ShareKind, f64, f64)> {
+    // The component's shared span, on the tick grid the clip ranges use.
+    let clip_start_ticks = component
+        .iter()
+        .map(|&i| secs_to_ticks(candidates[i].2).0)
+        .min()
+        .unwrap_or(0);
+    let clip_end_ticks = component
+        .iter()
+        .map(|&i| secs_to_ticks(candidates[i].3).0)
+        .max()
+        .unwrap_or(0);
+    let mut members = Vec::new();
+    let mut axes_taken = false;
+    // Reasons recorded below assume another eligible mobject shares this
+    // component; a mobject alone in its component has nobody to group
+    // with, so keeping its own clip needs no warning.
+    let has_company = component.len() > 1;
+    for &i in component {
+        let (name, kind, appear, end, _) = &candidates[i];
+        let is_axes = matches!(
+            state.mobjects.get(name).map(|m| &m.kind),
+            Some(Kind::ThreeD {
+                geom: ThreeDGeom::Axes { .. },
+            })
+        );
+        if is_axes {
+            // The clip draws its one axes set at full opacity for the
+            // whole clip (the per-entry opacity cannot reach it), so an
+            // axes mobject joins only when it is on screen unmoving for
+            // exactly that span; extra axes keep their own clips instead
+            // of silently losing their ranges.
+            let spans_whole_clip = matches!(kind, ShareKind::Static)
+                && secs_to_ticks(*appear).0 == clip_start_ticks
+                && secs_to_ticks(*end).0 == clip_end_ticks;
+            if !spans_whole_clip {
+                if has_company {
+                    kept.insert(
+                        name.clone(),
+                        "the clip's axes draw at full opacity for the whole clip, so a fading \
+                         or partial-span axes mobject keeps its own clip"
+                            .to_owned(),
+                    );
+                }
+                continue;
+            }
+            if axes_taken {
+                if has_company {
+                    kept.insert(
+                        name.clone(),
+                        "a shared-depth clip draws one axes set, so this axes mobject keeps its own clip"
+                            .to_owned(),
+                    );
+                }
+                continue;
+            }
+            axes_taken = true;
+        }
+        members.push((name.clone(), *kind, *appear, *end));
+    }
+    members
 }
 
 /// How one 3D mobject can join a shared-depth clip, or `None` with the reason
@@ -1844,7 +1857,7 @@ fn classify_3d_share(
 /// clamps the finished expression's single value per frame, never its
 /// factors, so an unclamped cut would swamp the ramp's fractional values and
 /// the mobject would hard-cut instead of fading.
-fn clamped_to_one(cut: String) -> String {
+fn clamped_to_one(cut: &str) -> String {
     format!("({cut} + 1 - abs({cut} - 1)) / 2")
 }
 
@@ -1886,7 +1899,7 @@ fn share_opacity_expression(
                 let ramp = format!("(t - {}) / {}", fmt_num(at), fmt_num(duration));
                 let ends_early = ticks_to_secs(group_len_ticks) - local(end) > 1e-9;
                 if ends_early {
-                    Some(format!("{ramp} * {}", clamped_to_one(end_cut())))
+                    Some(format!("{ramp} * {}", clamped_to_one(&end_cut())))
                 } else {
                     Some(ramp)
                 }
@@ -1896,7 +1909,7 @@ fn share_opacity_expression(
                 // value on and after the appear tick instead of saturating.
                 let ramp = format!("1 - (t - {}) / {}", fmt_num(at), fmt_num(duration));
                 if local(appear) > 1e-9 {
-                    Some(format!("{} * ({ramp})", clamped_to_one(appear_cut())))
+                    Some(format!("{} * ({ramp})", clamped_to_one(&appear_cut())))
                 } else {
                     Some(ramp)
                 }
