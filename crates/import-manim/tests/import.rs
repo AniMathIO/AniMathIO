@@ -1539,15 +1539,15 @@ class S(ThreeDScene):
 /// warning noting that occlusion is then only correct within each clip.
 #[test]
 fn splits_a_group_past_the_objects_limit_and_warns() {
-    let decls: String = (0..17)
-        .map(|i| format!("        ball{i} = Sphere(radius=0.2)\n"))
-        .collect();
-    let names: String = (0..17)
-        .map(|i| format!("ball{i}"))
-        .collect::<Vec<String>>()
-        .join(", ");
+    let names: Vec<String> = (0..17).map(|i| format!("ball{i}")).collect();
+    let decls: String = names
+        .iter()
+        .map(|name| format!("        {name} = Sphere(radius=0.2)\n"))
+        .collect::<Vec<_>>()
+        .join("");
     let source = format!(
-        "class S(ThreeDScene):\n    def construct(self):\n{decls}        self.add({names})\n        self.wait(1)\n"
+        "class S(ThreeDScene):\n    def construct(self):\n{decls}        self.add({})\n        self.wait(1)\n",
+        names.join(", ")
     );
     let (project, _, report) =
         import_manim_with_options(&source, &ManimOptions::default()).unwrap();
