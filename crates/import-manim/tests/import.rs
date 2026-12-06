@@ -1485,7 +1485,7 @@ class S(ThreeDScene):
         &Target::Transform(TransformProperty::Opacity),
     )
     .expect("the eased fade stays a keyframe track");
-    assert_eq!(fade.keys.keys().count(), 2);
+    assert_eq!(fade.keys.keys().len(), 2);
 }
 
 /// Stacked fades and animated centres cannot be one entry either; the mobject
@@ -1529,7 +1529,7 @@ class S(ThreeDScene):
         &Target::Transform(TransformProperty::Opacity),
     )
     .expect("stacked fades stay keyframes");
-    assert_eq!(fade.keys.keys().count(), 4);
+    assert_eq!(fade.keys.keys().len(), 4);
     animation(&project, "b", &Target::Param("center_x".to_owned()))
         .expect("the animated centre stays keyframes");
 }
