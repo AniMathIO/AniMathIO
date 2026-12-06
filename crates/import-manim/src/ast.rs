@@ -1083,6 +1083,8 @@ fn parse_wait(call: &Node<'_>, source: &str) -> f64 {
 }
 
 /// Manim camera angles are radians; the `math-3d` parameters are degrees.
+/// The conversion can overflow a finite radian input to infinity, so callers
+/// must re-check finiteness after it.
 fn radians_to_degrees(radians: f64) -> f64 {
     radians * 180.0 / std::f64::consts::PI
 }
@@ -1101,14 +1103,22 @@ fn parse_set_camera_orientation(call: &Node<'_>, source: &str) -> StmtKind {
     }
     for (name, value) in &kwargs {
         match name.as_str() {
-            "phi" => match eval::as_number(value).filter(|n| n.is_finite()) {
-                Some(v) => phi = Some(radians_to_degrees(v)),
+            "phi" => match eval::as_number(value)
+                .map(radians_to_degrees)
+                .filter(|n| n.is_finite())
+            {
+                Some(v) => phi = Some(v),
                 None => unsupported.push(name.clone()),
             },
-            "theta" => match eval::as_number(value).filter(|n| n.is_finite()) {
-                Some(v) => theta = Some(radians_to_degrees(v)),
-                None => unsupported.push(name.clone()),
-            },
+            "theta" => {
+                match eval::as_number(value)
+                    .map(radians_to_degrees)
+                    .filter(|n| n.is_finite())
+                {
+                    Some(v) => theta = Some(v),
+                    None => unsupported.push(name.clone()),
+                }
+            }
             "zoom" => match eval::as_number(value).filter(|n| n.is_finite()) {
                 Some(v) => zoom = Some(v),
                 None => unsupported.push(name.clone()),
@@ -1131,11 +1141,10 @@ fn parse_begin_camera_rotation(call: &Node<'_>, source: &str) -> StmtKind {
     let (_, kwargs) = call_arguments(call, source);
     match kwarg(&kwargs, "rate")
         .and_then(eval::as_number)
+        .map(radians_to_degrees)
         .filter(|n| n.is_finite())
     {
-        Some(rate) => StmtKind::BeginCameraRotation {
-            rate: radians_to_degrees(rate),
-        },
+        Some(rate) => StmtKind::BeginCameraRotation { rate },
         None => StmtKind::Unsupported {
             message: "begin_ambient_camera_rotation needs a numeric `rate`".to_owned(),
         },
@@ -1565,6 +1574,49 @@ class S(Scene):
         assert!(unsupported.iter().any(|m| m.contains("for_statement")));
         let play = &plays(&scene)[0];
         assert!(matches!(&play.0[0], Anim::Unsupported { .. }));
+    }
+
+    #[test]
+    fn rejects_camera_angles_that_overflow_when_converted_to_degrees() {
+        // `1e308` radians is finite, but its degree conversion overflows to
+        // infinity, so the kwarg is rejected like a non-numeric one instead of
+        // importing an infinite camera angle; the rotation rate takes the
+        // same path.
+        let scene = parse_ok(
+            r"
+class S(ThreeDScene):
+    def construct(self):
+        self.set_camera_orientation(phi=1e308, theta=1e308, zoom=1e308)
+        self.begin_ambient_camera_rotation(rate=1e308)
+        c = Circle(radius=1)
+        self.add(c)
+        self.wait(1)
+",
+        );
+        let orientation = scene.statements.iter().find_map(|s| match &s.kind {
+            StmtKind::SetCameraOrientation {
+                phi,
+                theta,
+                zoom,
+                unsupported,
+            } => Some((phi, theta, zoom, unsupported)),
+            _ => None,
+        });
+        let Some((phi, theta, zoom, unsupported)) = orientation else {
+            panic!("expected a set_camera_orientation statement");
+        };
+        assert!(phi.is_none() && theta.is_none());
+        // `zoom` is not converted, so a finite huge value still resolves.
+        assert_eq!(*zoom, Some(1e308));
+        assert_eq!(unsupported, &["phi".to_owned(), "theta".to_owned()]);
+        assert!(
+            scene.statements.iter().any(|s| matches!(
+                &s.kind,
+                StmtKind::Unsupported { message }
+                    if message.contains("begin_ambient_camera_rotation")
+            )),
+            "an overflowing rate is rejected"
+        );
     }
 }
 

@@ -1243,6 +1243,90 @@ class S(ThreeDScene):
     assert_close(at(Time(ticks(4.0))), 135.0);
 }
 
+/// A rotation long enough to cross math-3d's ±720° `theta` limit wraps onto a
+/// congruent angle and keeps rotating, instead of leaving the parameter range.
+#[test]
+fn wraps_ambient_rotation_that_crosses_the_theta_limit() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        self.set_camera_orientation(theta=0)
+        self.begin_ambient_camera_rotation(rate=PI)
+        ball = Sphere(radius=1)
+        self.add(ball)
+        self.wait(6)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    let theta =
+        animation(&project, "ball", &Target::Param("theta".to_owned())).expect("theta keyframes");
+    let at = |t: Time| theta.keys.sample(t).and_then(|v| v.as_number()).unwrap();
+
+    // 180 deg/s: +720 (the math-3d limit) is reached exactly at t = 4 s, and
+    // the track wraps onto the congruent angle 0 to keep rotating.
+    assert_close(at(Time(0)), 0.0);
+    assert!((at(Time(ticks(4.0) - 1)) - 720.0).abs() < 1e-3);
+    assert_close(at(Time(ticks(4.0))), 0.0);
+    assert_close(at(Time(ticks(5.0))), 180.0);
+    assert_close(at(Time(ticks(6.0))), 360.0);
+
+    // Every keyframe stays inside math-3d's [-720, 720] range.
+    for (time, key) in theta.keys.keys() {
+        let value = key.value.as_number().unwrap();
+        assert!(
+            (-720.0..=720.0).contains(&value),
+            "theta keyframe at {time:?} is {value}"
+        );
+    }
+}
+
+/// A pathological spin rate needs more than the 256-wrap budget; the track
+/// clamps at the limit for the rest of the scene and the importer warns once.
+#[test]
+fn clamps_a_spin_beyond_the_theta_wrap_budget_and_warns() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        self.set_camera_orientation(theta=0)
+        # 18000 deg/s: one 720-degree wrap every 0.04 s, exhausting the
+        # 256-wrap budget at ~10.3 s.
+        self.begin_ambient_camera_rotation(rate=100 * PI)
+        ball = Sphere(radius=1)
+        self.add(ball)
+        self.wait(12)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .message
+            .contains("ambient camera rotation exceeds 256 wrap intervals")
+            && warnings[0].message.contains("clamped"),
+        "got {:?}",
+        warnings[0].message
+    );
+    project.validate().unwrap();
+
+    let theta =
+        animation(&project, "ball", &Target::Param("theta".to_owned())).expect("theta keyframes");
+    let at = |t: Time| theta.keys.sample(t).and_then(|v| v.as_number()).unwrap();
+
+    // Every keyframe stays inside math-3d's [-720, 720] range.
+    for (time, key) in theta.keys.keys() {
+        let value = key.value.as_number().unwrap();
+        assert!(
+            (-720.0..=720.0).contains(&value),
+            "theta keyframe at {time:?} is {value}"
+        );
+    }
+    // After the wrap budget is spent the track holds at the clamp limit.
+    assert_close(at(Time(ticks(11.0))), 720.0);
+    assert_close(at(Time(ticks(12.0))), 720.0);
+}
+
 #[test]
 fn scales_3d_vectors_in_shift_and_move_to() {
     let source = r"
