@@ -47,3 +47,12 @@ cannot supply external CSL styles or XML namespaces through this adapter.
 MiTeX receives `convert_math(source, None)`: its default specification comes
 from `mitex-spec-gen`'s compile-time `include_bytes!`, not project archive
 bytes. An upstream API migration is required to remove these dependencies.
+
+## Windows slot demotion guard
+
+cargo's partial re-resolution (e.g. a Renovate `--precise` bump) can silently
+rewrite Cargo.lock dependency refs onto older `windows`/`windows-sys`
+slots that the lock carries for other crates, breaking Windows builds while
+Linux stays green (Renovate PR #463). `python3 scripts/check-windows-lock.py`
+runs in the CI `check` job in under a second and fails with the repair recipe:
+edit the demoted refs back to main's pins (`cargo update --precise` cannot).
