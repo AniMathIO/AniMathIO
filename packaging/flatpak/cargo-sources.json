@@ -8387,14 +8387,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/pic-scale/pic-scale-0.7.14.crate",
-        "sha256": "d76fd225dc3b8f089eaac369a74f57f557faffbd5da109ddd4e011010ab3ca10",
-        "dest": "cargo/vendor/pic-scale-0.7.14"
+        "url": "https://static.crates.io/crates/pic-scale/pic-scale-0.7.15.crate",
+        "sha256": "63e8eae12c5cbac280532217d2ef10211d4a97fd25b15cfdbb42803a2aed64c2",
+        "dest": "cargo/vendor/pic-scale-0.7.15"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"d76fd225dc3b8f089eaac369a74f57f557faffbd5da109ddd4e011010ab3ca10\", \"files\": {}}",
-        "dest": "cargo/vendor/pic-scale-0.7.14",
+        "contents": "{\"package\": \"63e8eae12c5cbac280532217d2ef10211d4a97fd25b15cfdbb42803a2aed64c2\", \"files\": {}}",
+        "dest": "cargo/vendor/pic-scale-0.7.15",
         "dest-filename": ".cargo-checksum.json"
     },
     {
