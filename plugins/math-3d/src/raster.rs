@@ -129,6 +129,26 @@ impl Camera {
         self.toward
     }
 
+    /// Unit vector pointing right on the camera screen.
+    pub fn right(&self) -> Vec3 {
+        self.right
+    }
+
+    /// Unit vector pointing up on the camera screen.
+    pub fn up(&self) -> Vec3 {
+        self.up
+    }
+
+    /// Camera distance used for perspective projection.
+    pub fn focal_distance(&self) -> f32 {
+        self.focal_distance
+    }
+
+    /// Supersampled pixels per world unit at the focal plane.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
     pub fn project(&self, p: Vec3) -> Option<Projected> {
         let depth = self.focal_distance - p.dot(self.toward);
         if !(depth > NEAR) || !p.is_finite() {
@@ -156,6 +176,15 @@ pub struct Canvas {
     samples: usize,
     color: Vec<[u8; 4]>,
     depth: Vec<f32>,
+}
+
+/// A directed line segment in reference glyph coordinates (y down).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Edge {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
 }
 
 /// A vertex ready to rasterize: projected position plus its lit color.
@@ -265,6 +294,74 @@ impl Canvas {
         );
         self.triangle(a0, a1, b1, bias);
         self.triangle(a0, b1, b0, bias);
+    }
+
+    /// Fill closed contours using the non-zero winding rule, scaled and translated in
+    /// supersampled canvas coordinates and depth-tested at `key`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_edges(
+        &mut self,
+        edges: &[Edge],
+        bbox: [f32; 4],
+        scale: f32,
+        ox: f32,
+        oy: f32,
+        key: f32,
+        color: Rgba,
+        crossings: &mut Vec<(f32, i32)>,
+    ) {
+        if edges.is_empty() || !(scale > 0.0) || !(color.a > 0.0) {
+            return;
+        }
+        let min_x = (bbox[0] * scale + ox).floor().max(0.0) as usize;
+        let max_x = ((bbox[2] * scale + ox).ceil().min(self.width as f32)).max(0.0) as usize;
+        let min_y = (bbox[1] * scale + oy).floor().max(0.0) as usize;
+        let max_y = ((bbox[3] * scale + oy).ceil().min(self.height as f32)).max(0.0) as usize;
+        if min_x >= max_x || min_y >= max_y {
+            return;
+        }
+        let inv_scale = 1.0 / scale;
+        for y in min_y..max_y {
+            let sy = (y as f32 + 0.5 - oy) * inv_scale;
+            crossings.clear();
+            for e in edges {
+                let dir = if e.y0 <= sy && e.y1 > sy {
+                    1
+                } else if e.y1 <= sy && e.y0 > sy {
+                    -1
+                } else {
+                    continue;
+                };
+                let t = (sy - e.y0) / (e.y1 - e.y0);
+                let x = (e.x0 + t * (e.x1 - e.x0)) * scale + ox;
+                crossings.push((x, dir));
+            }
+            if crossings.len() < 2 {
+                continue;
+            }
+            crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let mut winding = 0_i32;
+            for pair in crossings.windows(2) {
+                winding += pair[0].1;
+                if winding != 0 {
+                    let x0 = pair[0].0;
+                    let x1 = pair[1].0;
+                    if !(x1 > x0) {
+                        continue;
+                    }
+                    let start_x = (x0 - 0.5).ceil().max(0.0) as usize;
+                    let end_x = ((x1 - 0.5).ceil().min(self.width as f32)).max(0.0) as usize;
+                    let row = y * self.width;
+                    for x in start_x.max(min_x)..end_x.min(max_x) {
+                        let index = row + x;
+                        if key > self.depth[index] {
+                            self.depth[index] = key;
+                            self.color[index] = over(color, self.color[index]);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Average each `samples x samples` block into one straight-alpha RGBA8 pixel.

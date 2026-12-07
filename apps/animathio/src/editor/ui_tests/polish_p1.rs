@@ -271,7 +271,15 @@ fn math_3d_objects_list_hides_the_single_object_fields() {
         );
     }
     // The list itself and the shared camera/axes/vectors fields stay visible.
-    for field in ["objects", "phi", "zoom", "axes", "vectors", "quality"] {
+    for field in [
+        "objects",
+        "phi",
+        "zoom",
+        "axes",
+        "axis_labels",
+        "vectors",
+        "quality",
+    ] {
         assert!(
             plugin_param_visible(
                 "org.animathio.math-3d",

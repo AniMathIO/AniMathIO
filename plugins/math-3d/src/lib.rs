@@ -16,13 +16,15 @@ mod expr;
 mod objects;
 mod raster;
 
+use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
+use animathio::plugin::host;
 use animathio::plugin::types::*;
 use exports::animathio::plugin::raster_source::{Guest as RasterSource, RasterFrame};
 use expr::Expr;
 use objects::ObjectSpec;
-use raster::{vec3, Camera, Canvas, Projected, Rgba, Vec3, Vertex};
+use raster::{vec3, Camera, Canvas, Edge, Projected, Rgba, Vec3, Vertex};
 
 struct Math3d;
 
@@ -33,6 +35,10 @@ const FRAME_HEIGHT: f32 = 8.0;
 const MAX_VECTORS: usize = 16;
 /// Ticks drawn per axis at most; a finer step is coarsened.
 const MAX_TICKS: f64 = 200.0;
+/// Reference font size (pixels) used when shaping axis tick labels via `host::shape_text`.
+const LABEL_REF_SIZE: f32 = 64.0;
+/// Curve flattening tolerance in reference font pixels.
+const LABEL_FLAT_TOL: f32 = 0.15;
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r, g, b, a: 255 }
@@ -227,7 +233,7 @@ impl Guest for Math3d {
         let unit = |id: &str, unit: &str| (format!("param.{id}.unit"), unit.to_owned());
         Manifest {
             name: "Math 3D".into(),
-            version: "1.1.0".into(),
+            version: "1.2.0".into(),
             description: "3D math scenes: parametric surfaces and solids, 3D axes and vectors, \
                           keyframeable orbit camera"
                 .into(),
@@ -273,6 +279,7 @@ impl Guest for Math3d {
                 text("y_range", "Axis y range", "-4, 4, 1"),
                 text("z_range", "Axis z range", "-3, 3, 1"),
                 color("axis_color", "Axis color", AXIS_COLOR),
+                flag("axis_labels", "Axis labels", false),
                 // Vectors from the origin.
                 text("vectors", "Vectors", ""),
                 color("vector_color", "Vector color", VECTOR_COLOR),
@@ -802,35 +809,222 @@ fn legacy_object_spec(
     })
 }
 
+fn tick_label(at: f64, step: f64) -> String {
+    let tol = step.min(1.0) * 1e-6;
+    if (at - at.round()).abs() < tol {
+        let rounded = at.round();
+        let clean = if rounded == 0.0 { 0.0 } else { rounded };
+        return format!("{clean:.0}");
+    }
+    let decimals = if step > 0.0 && step < 1.0 {
+        ((-step.log10()).ceil().max(0.0) as usize + 2).min(6)
+    } else {
+        3
+    };
+    let formatted = format!("{at:.decimals$}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" {
+        "0".into()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+struct LabelGlyph {
+    edges: Vec<Edge>,
+    bbox: [f32; 4],
+}
+
+#[derive(Default)]
+struct LabelCache {
+    entries: HashMap<String, LabelGlyph>,
+}
+
+impl LabelCache {
+    fn get(&mut self, text: &str) -> Result<&LabelGlyph, Diagnostic> {
+        if !self.entries.contains_key(text) {
+            let paths = host::shape_text(text, LABEL_REF_SIZE)?;
+            let glyph = flatten_paths(&paths, LABEL_FLAT_TOL);
+            self.entries.insert(text.to_owned(), glyph);
+        }
+        Ok(self.entries.get(text).expect("inserted label"))
+    }
+}
+
+fn push_edge(edges: &mut Vec<Edge>, a: [f32; 2], b: [f32; 2]) {
+    if a[0].is_finite()
+        && a[1].is_finite()
+        && b[0].is_finite()
+        && b[1].is_finite()
+        && (a[0] != b[0] || a[1] != b[1])
+    {
+        edges.push(Edge {
+            x0: a[0],
+            y0: a[1],
+            x1: b[0],
+            y1: b[1],
+        });
+    }
+}
+
+fn flatten_quad(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    tol_sq: f32,
+    depth: u8,
+    edges: &mut Vec<Edge>,
+) {
+    let dx = 0.5 * p1[0] - 0.25 * (p0[0] + p2[0]);
+    let dy = 0.5 * p1[1] - 0.25 * (p0[1] + p2[1]);
+    if depth == 0 || dx * dx + dy * dy <= tol_sq {
+        push_edge(edges, p0, p2);
+        return;
+    }
+    let q0 = [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5];
+    let q1 = [(p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5];
+    let mid = [(q0[0] + q1[0]) * 0.5, (q0[1] + q1[1]) * 0.5];
+    flatten_quad(p0, q0, mid, tol_sq, depth - 1, edges);
+    flatten_quad(mid, q1, p2, tol_sq, depth - 1, edges);
+}
+
+fn flatten_cubic(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    p3: [f32; 2],
+    tol_sq: f32,
+    depth: u8,
+    edges: &mut Vec<Edge>,
+) {
+    let d1x = p1[0] - (2.0 * p0[0] + p3[0]) / 3.0;
+    let d1y = p1[1] - (2.0 * p0[1] + p3[1]) / 3.0;
+    let d2x = p2[0] - (p0[0] + 2.0 * p3[0]) / 3.0;
+    let d2y = p2[1] - (p0[1] + 2.0 * p3[1]) / 3.0;
+    if depth == 0 || (d1x * d1x + d1y * d1y).max(d2x * d2x + d2y * d2y) <= tol_sq {
+        push_edge(edges, p0, p3);
+        return;
+    }
+    let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    let q0 = mid(p0, p1);
+    let q1 = mid(p1, p2);
+    let q2 = mid(p2, p3);
+    let r0 = mid(q0, q1);
+    let r1 = mid(q1, q2);
+    let m = mid(r0, r1);
+    flatten_cubic(p0, q0, r0, m, tol_sq, depth - 1, edges);
+    flatten_cubic(m, r1, q2, p3, tol_sq, depth - 1, edges);
+}
+
+fn flatten_paths(paths: &[Vec<PathVerb>], tol: f32) -> LabelGlyph {
+    let tol_sq = tol * tol;
+    let mut edges = Vec::new();
+    for contour in paths {
+        let mut start: Option<[f32; 2]> = None;
+        let mut cur = [0.0_f32; 2];
+        for verb in contour {
+            match *verb {
+                PathVerb::MoveTo(p) => {
+                    if let Some(s) = start {
+                        push_edge(&mut edges, cur, s);
+                    }
+                    cur = [p.x, p.y];
+                    start = Some(cur);
+                }
+                PathVerb::LineTo(p) => {
+                    let next = [p.x, p.y];
+                    push_edge(&mut edges, cur, next);
+                    cur = next;
+                }
+                PathVerb::QuadTo((c, p)) => {
+                    let next = [p.x, p.y];
+                    flatten_quad(cur, [c.x, c.y], next, tol_sq, 5, &mut edges);
+                    cur = next;
+                }
+                PathVerb::CubicTo((c1, c2, p)) => {
+                    let next = [p.x, p.y];
+                    flatten_cubic(cur, [c1.x, c1.y], [c2.x, c2.y], next, tol_sq, 5, &mut edges);
+                    cur = next;
+                }
+                PathVerb::Close => {
+                    if let Some(s) = start {
+                        push_edge(&mut edges, cur, s);
+                        cur = s;
+                    }
+                    start = None;
+                }
+            }
+        }
+        if let Some(s) = start {
+            push_edge(&mut edges, cur, s);
+        }
+    }
+    let mut bbox = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for e in &edges {
+        bbox[0] = bbox[0].min(e.x0).min(e.x1);
+        bbox[1] = bbox[1].min(e.y0).min(e.y1);
+        bbox[2] = bbox[2].max(e.x0).max(e.x1);
+        bbox[3] = bbox[3].max(e.y0).max(e.y1);
+    }
+    if edges.is_empty() {
+        bbox = [0.0; 4];
+    }
+    LabelGlyph { edges, bbox }
+}
+
 fn draw_axes(scene: &mut Scene, params: &Params, t: f64) -> Result<(), Diagnostic> {
     let color = rgba(params.color("axis_color", AXIS_COLOR), 1.0);
+    let show_labels = params.flag("axis_labels", false) && color.a > 0.0;
+    let mut labels = show_labels.then(LabelCache::default);
+    let mut crossings = Vec::new();
+    let short = (scene.canvas.width().min(scene.canvas.height()) / scene.px).max(1.0);
+    let font_px = (short * 0.025).clamp(7.0, 48.0);
+    let scale_out = scene.camera.scale() / scene.px;
+
     let axes = [
         (
             "x_range",
             "-4, 4, 1",
             vec3(1.0, 0.0, 0.0),
             vec3(0.0, 1.0, 0.0),
+            1.0_f32,
         ),
         (
             "y_range",
             "-4, 4, 1",
             vec3(0.0, 1.0, 0.0),
             vec3(1.0, 0.0, 0.0),
+            -1.0_f32,
         ),
         (
             "z_range",
             "-3, 3, 1",
             vec3(0.0, 0.0, 1.0),
             vec3(1.0, 0.0, 0.0),
+            -1.0_f32,
         ),
     ];
-    for (id, default, dir, across) in axes {
+    for (id, default, dir, across, perp_sign) in axes {
         let range = parse_range(params.text(id, default), t, id)?;
         let (min, max) = (range[0].min(range[1]), range[0].max(range[1]));
         let step = range.get(2).copied().unwrap_or(1.0).abs();
         scene.arrow(dir * min as f32, dir * max as f32, 2.0, 0.25, color);
         if step > 0.0 && max > min {
             let step = step.max((max - min) / MAX_TICKS);
+            let axis_screen = (dir.dot(scene.camera.right()), -dir.dot(scene.camera.up()));
+            let axis_len = (axis_screen.0 * axis_screen.0 + axis_screen.1 * axis_screen.1).sqrt();
+            let normal = if axis_len > 0.15 {
+                let (ax, ay) = (axis_screen.0 / axis_len, axis_screen.1 / axis_len);
+                Some((-ay * perp_sign, ax * perp_sign))
+            } else {
+                None
+            };
+            let stride = ((font_px * 0.9 / (step as f32 * scale_out)).ceil() as i64).max(1);
             let mut k = (min / step).ceil();
             while k * step <= max {
                 let at = k * step;
@@ -838,6 +1032,39 @@ fn draw_axes(scene: &mut Scene, params: &Params, t: f64) -> Result<(), Diagnosti
                 if at.abs() > step * 1e-6 && at < max - step * 1e-6 {
                     let p = dir * at as f32;
                     scene.segment(p - across * 0.08, p + across * 0.08, 2.0, color);
+                    let show_this = stride == 1
+                        || (k - (k / stride as f64).round() * stride as f64).abs() < 1e-6;
+                    if show_this {
+                        if let (Some(cache), Some((nx, ny))) = (labels.as_mut(), normal) {
+                            if let Some(pa) = scene.camera.project(p) {
+                                let glyph = cache.get(&tick_label(at, step))?;
+                                if !glyph.edges.is_empty() {
+                                    let label_scale = font_px * scene.px / LABEL_REF_SIZE;
+                                    let w = (glyph.bbox[2] - glyph.bbox[0]) * label_scale;
+                                    let h = (glyph.bbox[3] - glyph.bbox[1]) * label_scale;
+                                    let perspective = pa.key * scene.camera.focal_distance();
+                                    let gap = (0.08 * scene.camera.scale() * perspective
+                                        + (font_px * 0.2).max(2.0) * scene.px)
+                                        .max(4.0 * scene.px);
+                                    let dist = gap + 0.5 * (w * nx.abs() + h * ny.abs());
+                                    let cx = pa.x + nx * dist;
+                                    let cy = pa.y + ny * dist;
+                                    let rcx = (glyph.bbox[0] + glyph.bbox[2]) * 0.5;
+                                    let rcy = (glyph.bbox[1] + glyph.bbox[3]) * 0.5;
+                                    scene.canvas.fill_edges(
+                                        &glyph.edges,
+                                        glyph.bbox,
+                                        label_scale,
+                                        cx - rcx * label_scale,
+                                        cy - rcy * label_scale,
+                                        pa.key,
+                                        color,
+                                        &mut crossings,
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
                 k += 1.0;
             }
@@ -970,3 +1197,95 @@ impl RasterSource for Math3d {
 }
 
 export!(Math3d);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_label_formats_integers_and_decimals_cleanly() {
+        assert_eq!(tick_label(3.0, 1.0), "3");
+        assert_eq!(tick_label(-4.0, 1.0), "-4");
+        assert_eq!(tick_label(3.0000000000000004, 0.1), "3");
+        assert_eq!(tick_label(0.5, 0.5), "0.5");
+        assert_eq!(tick_label(-0.25, 0.25), "-0.25");
+        assert_eq!(tick_label(0.125, 0.125), "0.125");
+        assert_eq!(tick_label(-1e-12, 0.5), "0");
+    }
+
+    #[test]
+    fn scanline_fill_preserves_glyph_holes_and_depth() {
+        // Outer square [0..10] clockwise (in y-down), inner hole [3..7] counter-clockwise.
+        let pt = |x, y| Point { x, y };
+        let outer = vec![
+            PathVerb::MoveTo(pt(0.0, 0.0)),
+            PathVerb::LineTo(pt(10.0, 0.0)),
+            PathVerb::LineTo(pt(10.0, 10.0)),
+            PathVerb::LineTo(pt(0.0, 10.0)),
+            PathVerb::Close,
+        ];
+        let inner = vec![
+            PathVerb::MoveTo(pt(3.0, 3.0)),
+            PathVerb::LineTo(pt(3.0, 7.0)),
+            PathVerb::LineTo(pt(7.0, 7.0)),
+            PathVerb::LineTo(pt(7.0, 3.0)),
+            PathVerb::Close,
+        ];
+        let glyph = flatten_paths(&[outer, inner], 0.15);
+        let mut canvas = Canvas::new(12, 12, 1);
+        let mut crossings = Vec::new();
+        let white = Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        canvas.fill_edges(
+            &glyph.edges,
+            glyph.bbox,
+            1.0,
+            1.0,
+            1.0,
+            0.5,
+            white,
+            &mut crossings,
+        );
+        // Occlude the bottom half with a nearer red triangle (key = 0.8 > 0.5).
+        let red = Rgba {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        let v = |x, y| Vertex {
+            p: Projected { x, y, key: 0.8 },
+            color: red,
+        };
+        canvas.triangle(v(0.0, 8.0), v(12.0, 8.0), v(6.0, 12.0), 0.0);
+        let pixels = canvas.resolve();
+        let px = |x: usize, y: usize| -> [u8; 4] {
+            let at = (y * 12 + x) * 4;
+            pixels[at..at + 4].try_into().unwrap()
+        };
+        // Solid rim at (2, 2) is white.
+        assert_eq!(px(2, 2), [255, 255, 255, 255]);
+        // Inner hole at (5, 5) remains transparent.
+        assert_eq!(px(5, 5), [0, 0, 0, 0]);
+        // Nearer red triangle at (6, 9) occludes the glyph.
+        assert_eq!(px(6, 9), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn flatten_paths_subdivides_quad_and_cubic_curves() {
+        let pt = |x, y| Point { x, y };
+        let path = vec![vec![
+            PathVerb::MoveTo(pt(0.0, 0.0)),
+            PathVerb::QuadTo((pt(5.0, 10.0), pt(10.0, 0.0))),
+            PathVerb::CubicTo((pt(10.0, -5.0), pt(0.0, -5.0), pt(0.0, 0.0))),
+            PathVerb::Close,
+        ]];
+        let glyph = flatten_paths(&path, 0.25);
+        assert!(glyph.edges.len() > 4);
+        assert!(glyph.bbox[0] >= -0.01 && glyph.bbox[2] <= 10.01);
+    }
+}

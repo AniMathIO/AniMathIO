@@ -107,6 +107,7 @@ fn math_3d_is_a_shipped_raster_source_with_the_documented_schema() {
             "y_range",
             "z_range",
             "axis_color",
+            "axis_labels",
             "vectors",
             "vector_color",
             "vector_scale",
@@ -351,4 +352,139 @@ fn dense_full_hd_frames_fit_the_default_sandbox_budget() {
     );
     assert_eq!(pixels.len(), 1920 * 1080 * 4);
     assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 255));
+}
+
+#[test]
+fn axis_labels_are_opt_in_and_respect_axes_range_and_color() {
+    let mut host = test_support::host();
+    let mut other = test_support::host();
+    let size = (320, 180);
+
+    // Default matches explicit `axis_labels: false` so existing renders stay unchanged.
+    let default_axes = frame(&mut host, json!({ "object": "none" }), 0, size);
+    let explicit_off = frame(
+        &mut host,
+        json!({ "object": "none", "axis_labels": false }),
+        0,
+        size,
+    );
+    assert_eq!(default_axes, explicit_off);
+
+    // Enabling `axis_labels` adds deterministic pixels in `axis_color`.
+    let orange = [255_u8, 120, 40, 255];
+    let with_labels = frame(
+        &mut host,
+        json!({ "object": "none", "axis_labels": true, "axis_color": orange }),
+        0,
+        size,
+    );
+    assert_eq!(
+        frame(
+            &mut other,
+            json!({ "object": "none", "axis_labels": true, "axis_color": orange }),
+            0,
+            size,
+        ),
+        with_labels
+    );
+    let without_labels = frame(
+        &mut host,
+        json!({ "object": "none", "axis_labels": false, "axis_color": orange }),
+        0,
+        size,
+    );
+    let added: Vec<[u8; 4]> = with_labels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(without_labels.as_chunks::<4>().0)
+        .filter(|(with, without)| with != without)
+        .map(|(with, _)| *with)
+        .collect();
+    assert!(!added.is_empty(), "expected tick labels to add pixels");
+    assert!(
+        added.iter().any(|p| *p == orange),
+        "expected opaque label pixels matching axis_color"
+    );
+    assert!(
+        added.iter().all(|p| p[0] >= p[1] && p[1] >= p[2]),
+        "expected all label pixels to share axis_color hue"
+    );
+
+    // Turning `axes` off hides labels too.
+    let hidden = frame(
+        &mut host,
+        json!({ "object": "none", "axes": false, "axis_labels": true }),
+        0,
+        size,
+    );
+    assert!(hidden.iter().all(|&b| b == 0));
+
+    // Labels follow range and tick spacing (step 2 draws fewer label pixels than step 1).
+    let step1 = frame(
+        &mut host,
+        json!({
+            "object": "none",
+            "axis_labels": true,
+            "phi": 0.0,
+            "theta": -90.0,
+            "x_range": "-4, 4, 1",
+            "y_range": "-4, 4, 1",
+        }),
+        0,
+        size,
+    );
+    let step2 = frame(
+        &mut host,
+        json!({
+            "object": "none",
+            "axis_labels": true,
+            "phi": 0.0,
+            "theta": -90.0,
+            "x_range": "-4, 4, 2",
+            "y_range": "-4, 4, 2",
+        }),
+        0,
+        size,
+    );
+    let lit = |buf: &[u8]| buf.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
+    assert!(lit(&step1) > lit(&step2));
+
+    // Labels participate in the depth buffer: an opaque sphere in front occludes them.
+    let occluded_off = frame(
+        &mut host,
+        json!({
+            "object": "sphere",
+            "size": 10.0,
+            "center_y": -5.0,
+            "phi": 90.0,
+            "theta": -90.0,
+            "axis_labels": false,
+        }),
+        0,
+        size,
+    );
+    let occluded_on = frame(
+        &mut host,
+        json!({
+            "object": "sphere",
+            "size": 10.0,
+            "center_y": -5.0,
+            "phi": 90.0,
+            "theta": -90.0,
+            "axis_labels": true,
+        }),
+        0,
+        size,
+    );
+    assert_eq!(occluded_on, occluded_off);
+
+    // Full-HD high-quality frame with axis labels stays within the sandbox budget.
+    let hd = frame(
+        &mut host,
+        json!({ "axis_labels": true, "quality": "high" }),
+        0,
+        (1920, 1080),
+    );
+    assert_eq!(hd.len(), 1920 * 1080 * 4);
 }
