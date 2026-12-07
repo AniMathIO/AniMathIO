@@ -1507,18 +1507,32 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             base_radius,
             height,
             direction,
-        } => (
-            Kind::ThreeD {
-                geom: ThreeDGeom::Cone {
-                    base_radius: *base_radius,
-                    height: *height,
-                    direction: *direction,
+        } => {
+            // Manim's Cone is apex-at-origin, unlike the centered Cylinder: its
+            // surface spans z in [-height, 0] and the base circle is lifted by
+            // height * direction, all rotated about ORIGIN, so the base sits at
+            // -height * direction and the bounding-box center at -(height/2) * d.
+            // Keep that offset as the natural center (mirrors the Line3D/Arrow3D
+            // midpoint handling) so a bare `Cone()` renders apex at the origin and
+            // `.shift()`/`.move_to()` stay relative to Manim's placement.
+            let natural_center = (
+                -0.5 * height * direction.0,
+                -0.5 * height * direction.1,
+                -0.5 * height * direction.2,
+            );
+            (
+                Kind::ThreeD {
+                    geom: ThreeDGeom::Cone {
+                        base_radius: *base_radius,
+                        height: *height,
+                        direction: *direction,
+                    },
                 },
-            },
-            directional_footprint(*direction, *base_radius, *height),
-            (1.0, 1.0),
-            (0.0, 0.0, 0.0),
-        ),
+                directional_footprint(*direction, *base_radius, *height),
+                (1.0, 1.0),
+                natural_center,
+            )
+        }
         DeclKind::Prism { dimensions } => (
             Kind::ThreeD {
                 geom: ThreeDGeom::Prism {
@@ -2914,24 +2928,30 @@ fn line_3d_entry(
     }
     let (e1, e2) = basis_for_axis(direction);
     let half_len = 0.5 * length;
+    // Same capped sweep as `cylinder_entry`: v in [1, 2] is the wall and the
+    // outer quarters pinch the radius to zero, closing the ends. Manim's
+    // Line3D inherits Cylinder's show_ends=True, which the z-aligned fast
+    // path already gets from the plugin's native capped cylinder.
+    let radial_u = "cos(u) * (3 - abs(v - 1) - abs(v - 2)) / 2";
+    let radial_v = "sin(u) * (3 - abs(v - 1) - abs(v - 2)) / 2";
+    let axial = "(abs(v - 1) - abs(v - 2))";
     let x_expr = format_linear_expr(&[
-        (thickness * e1.0, "cos(u)"),
-        (thickness * e2.0, "sin(u)"),
-        (direction.0, "v"),
+        (thickness * e1.0, radial_u),
+        (thickness * e2.0, radial_v),
+        (half_len * direction.0, axial),
     ]);
     let y_expr = format_linear_expr(&[
-        (thickness * e1.1, "cos(u)"),
-        (thickness * e2.1, "sin(u)"),
-        (direction.1, "v"),
+        (thickness * e1.1, radial_u),
+        (thickness * e2.1, radial_v),
+        (half_len * direction.1, axial),
     ]);
     let z_expr = format_linear_expr(&[
-        (thickness * e1.2, "cos(u)"),
-        (thickness * e2.2, "sin(u)"),
-        (direction.2, "v"),
+        (thickness * e1.2, radial_u),
+        (thickness * e2.2, radial_v),
+        (half_len * direction.2, axial),
     ]);
     let u_range = format!("0, {}", fmt_num(std::f64::consts::TAU));
-    let v_range = format!("{}, {}", fmt_clean(-half_len), fmt_clean(half_len));
-    parametric_entry(&x_expr, &y_expr, &z_expr, &u_range, &v_range, center)
+    parametric_entry(&x_expr, &y_expr, &z_expr, &u_range, "0, 3", center)
 }
 
 fn basis_for_axis(d: (f64, f64, f64)) -> ((f64, f64, f64), (f64, f64, f64)) {

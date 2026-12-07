@@ -2109,10 +2109,14 @@ class S(ThreeDScene):
     def construct(self):
         default_cone = Cone()
         tilted_cone = Cone(base_radius=1.5, height=2.5, direction=UP).shift(OUT)
+        diagonal_cone = Cone(base_radius=1.2, height=2.0, direction=[3, 4, 0])
         self.add(default_cone)
         self.wait(1)
         self.remove(default_cone)
         self.add(tilted_cone)
+        self.wait(1)
+        self.remove(tilted_cone)
+        self.add(diagonal_cone)
         self.wait(1)
 ";
     let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
@@ -2120,17 +2124,33 @@ class S(ThreeDScene):
     project.validate().unwrap();
 
     // Manim Cone defaults to base_radius=1, height=1 (distinct from math-3d's height=2).
+    // Manim's Cone is apex-at-origin: the base sits at -height * direction, so the
+    // bbox center (what move_to/shift target) is at -(height/2) * direction and a
+    // bare Cone() centers at (0, 0, -0.5) with apex at the origin.
     let (_, params) = plugin_params(&project, "default_cone");
     assert_eq!(params["object"], "cone");
     assert_json_close(&params, "/size", 1.0);
     assert_json_close(&params, "/height", 1.0);
+    assert_json_close(&params, "/center_z", -0.5);
 
     let (_, params) = plugin_params(&project, "tilted_cone");
     assert_eq!(params["object"], "parametric");
     assert_eq!(params["v_range"], "0, 2");
     assert!(params["y_expr"].as_str().unwrap().contains("1.25 * "));
     assert!(params["x_expr"].as_str().unwrap().contains("1.5 * cos(u)"));
+    // Natural center -(2.5/2) * UP = (0, -1.25, 0): apex at the origin, base at
+    // y = -2.5, like Manim. .shift(OUT) then adds z + 1, moving the bbox center.
+    assert_json_close(&params, "/center_x", 0.0);
+    assert_json_close(&params, "/center_y", -1.25);
     assert_json_close(&params, "/center_z", 1.0);
+
+    // A non-z-aligned direction keeps the parametric path; the natural center is
+    // -(height/2) along the normalized direction ([3, 4, 0] -> (0.6, 0.8, 0)).
+    let (_, params) = plugin_params(&project, "diagonal_cone");
+    assert_eq!(params["object"], "parametric");
+    assert_json_close(&params, "/center_x", -0.6);
+    assert_json_close(&params, "/center_y", -0.8);
+    assert_json_close(&params, "/center_z", 0.0);
 }
 
 #[test]
@@ -2219,8 +2239,10 @@ class S(ThreeDScene):
 
     let (_, params) = plugin_params(&project, "horiz");
     assert_eq!(params["object"], "parametric");
-    assert_eq!(params["x_expr"], "v");
-    assert_eq!(params["v_range"], "-1, 1");
+    // The tilted tube is capped like the z-aligned native cylinder: v in [1, 2]
+    // sweeps the wall, the outer quarters pinch the radius to zero.
+    assert_eq!(params["x_expr"], "(abs(v - 1) - abs(v - 2))");
+    assert_eq!(params["v_range"], "0, 3");
     assert_json_close(&params, "/center_x", 0.0);
 
     let (_, params) = plugin_params(&project, "vert");
@@ -2257,7 +2279,7 @@ class S(ThreeDScene):
     let objs = group_objects(&params);
     assert_eq!(objs.len(), 2);
     assert_eq!(objs[0]["object"], "parametric");
-    assert_eq!(objs[0]["v_range"], "-0.85, 0.85");
+    assert_eq!(objs[0]["v_range"], "0, 3");
     assert_json_close(&objs[0], "/center_x", -0.15);
     assert_eq!(objs[1]["object"], "parametric");
     assert_eq!(objs[1]["v_range"], "0, 2");

@@ -974,10 +974,13 @@ an `objects` list (see below), others one clip each, timed exactly like the 2D m
   at `point`. `Cylinder(radius=r, height=h, direction=d)` (`1`, `2`, `OUT`) and
   `Cone(base_radius=r, height=h, direction=d)` (`1`, `1`, `OUT`) map to `object = cylinder` /
   `cone` when aligned with `+z` (any z-axis orientation for cylinders), or `object = parametric`
-  with end/base caps for other directions. `Prism(dimensions=[dx, dy, dz])` (`[3, 2, 1]`) maps
+  with end/base caps for other directions. As in manim, a cone is placed with its apex at the
+  construction origin (base at `-height * direction`, bbox centre at `-(height/2) * direction`),
+  so `move_to` / `shift` move that centre. `Prism(dimensions=[dx, dy, dz])` (`[3, 2, 1]`) maps
   to `object = cube` when all three dimensions match, or a closed `object = parametric` box when
   they differ. `Line3D(start=a, end=b, thickness=t)` (`LEFT`, `RIGHT`, `0.02`) maps to a
-  cylinder along z or a `parametric` tube between `start` and `end`, centred on their midpoint.
+  cylinder along z or a capped `parametric` tube between `start` and `end`, centred on their
+  midpoint.
   `Arrow3D(start=a, end=b, thickness=t, height=h, base_radius=r)` (`LEFT`, `RIGHT`, `0.02`,
   `0.3`, `0.08`) emits two `objects` entries (cylinder/tube shaft plus cone tip, counting as two
   slots toward the 16-object limit; animated `center_*` keyframes do not apply and warn).
