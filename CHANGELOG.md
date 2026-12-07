@@ -4,6 +4,14 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.7.0](https://github.com/AniMathIO/AniMathIO/compare/v2.6.0...v2.7.0) - 2026-12-06
+
+
+### Added
+
+- *(import-manim)* Group on-screen 3D mobjects into one shared-depth clip ([#454](https://github.com/AniMathIO/AniMathIO/pull/454))
+
+
 ## [2.6.0](https://github.com/AniMathIO/AniMathIO/compare/v2.5.2...v2.6.0) - 2026-12-06
 
 

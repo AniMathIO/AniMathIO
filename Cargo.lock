@@ -14,9 +14,9 @@ dependencies = [
 
 [[package]]
 name = "accesskit_atspi_common"
-version = "0.21.1"
+version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24f5baf62e34a4a6c30e3d697e4782f821a7337049c44c3b40576a27dfbb580d"
+checksum = "49d8189d4f4ea662799d2ecfc5274643d6c00ae0537f3b117e59cb71674ebb0a"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -28,9 +28,9 @@ dependencies = [
 
 [[package]]
 name = "accesskit_consumer"
-version = "0.39.2"
+version = "0.39.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3da8f27636015191b2264ee1df681503170a632cafd832fdc1edfdd4e3a2fd3"
+checksum = "d3c24cf7f7bebc256ccf27aa3a1e41a3bac8c3ceb8f6a6a61ec987f9f0fca43d"
 dependencies = [
  "accesskit",
  "hashbrown 0.17.2",
@@ -38,9 +38,9 @@ dependencies = [
 
 [[package]]
 name = "accesskit_macos"
-version = "0.27.2"
+version = "0.27.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "123828ceeec755b05255e3976cb0852993202de98a0626c97dd8d34246991f84"
+checksum = "1b39619ee890fc2143aea1eb3463c27a7bbf345c8d26d3e95ccb7493f1fa70e8"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -52,9 +52,9 @@ dependencies = [
 
 [[package]]
 name = "accesskit_unix"
-version = "0.24.1"
+version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30d5192871228c54f1b0fb4a85cef000e11a3804f25d2165f14afa0daa67f3f6"
+checksum = "f3306042385f495780540ed0689c8caf3b976b13a6caccda93be9b745417060e"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -70,9 +70,9 @@ dependencies = [
 
 [[package]]
 name = "accesskit_windows"
-version = "0.35.2"
+version = "0.35.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "498668b90da9995302a0055aaecad4756932333da2ddef6baee1c00844c430fc"
+checksum = "2cf48dbd04039df6029473f97881c7302010896ff48fa1d967422f312f44a12c"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -225,7 +225,7 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
 name = "animathio"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-assist",
  "animathio-audio",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-assist"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-audio"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-core",
  "arc-swap",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-bridge"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-control",
  "animathio-core",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-cli"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-control",
  "animathio-core",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-control"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-core"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "blake3",
  "proptest",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-export"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-format"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-core",
  "animathio-plugin-api",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-import-manim"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-import-v1"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-media"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-plugin-api"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-core",
  "semver",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-plugin-host"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-core",
  "animathio-import-manim",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-render"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -526,14 +526,14 @@ dependencies = [
 
 [[package]]
 name = "animathio-text-layout"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "parley",
 ]
 
 [[package]]
 name = "animathio-transcribe"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-typeset"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "blake3",
  "kurbo",
