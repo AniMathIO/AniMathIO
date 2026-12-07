@@ -141,8 +141,8 @@ pub(crate) enum Method {
 #[derive(Debug, Clone)]
 pub(crate) struct MobjectDecl {
     pub kind: DeclKind,
-    /// Constructor-provided centre (`Dot(point=...)`), if any.
-    pub center: Option<(f64, f64)>,
+    /// Constructor-provided centre (`Dot(point=...)`, `Dot3D(point=...)`), if any.
+    pub center: Option<(f64, f64, f64)>,
 }
 
 /// A mobject expression with its source position: a named reference, an inline
@@ -249,6 +249,36 @@ pub(crate) enum DeclKind {
         z_expr: String,
         u_range: (f64, f64),
         v_range: (f64, f64),
+    },
+    /// `Cylinder(radius=r, height=h, direction=d)`.
+    Cylinder {
+        radius: f64,
+        height: f64,
+        direction: (f64, f64, f64),
+    },
+    /// `Cone(base_radius=r, height=h, direction=d)`.
+    Cone {
+        base_radius: f64,
+        height: f64,
+        direction: (f64, f64, f64),
+    },
+    /// `Prism(dimensions=[dx, dy, dz])`.
+    Prism { dimensions: (f64, f64, f64) },
+    /// `Dot3D(point=p, radius=r)`.
+    Dot3D { radius: f64 },
+    /// `Line3D(start=a, end=b, thickness=t)`.
+    Line3D {
+        start: (f64, f64, f64),
+        end: (f64, f64, f64),
+        thickness: f64,
+    },
+    /// `Arrow3D(start=a, end=b, thickness=t, height=h, base_radius=r)`.
+    Arrow3D {
+        start: (f64, f64, f64),
+        end: (f64, f64, f64),
+        thickness: f64,
+        height: f64,
+        base_radius: f64,
     },
     /// A known 3D mobject the `math-3d` mapping does not cover (or whose
     /// arguments could not be translated). The interpreter warns once with
@@ -493,7 +523,7 @@ fn parse_factory(call: &Node<'_>, _name: &str, source: &str) -> Option<MobjectDe
     let (positional, kwargs) = call_arguments(call, source);
     let color = kwarg(&kwargs, "color").and_then(eval::as_color);
     let fill = kwarg(&kwargs, "fill_color").and_then(eval::as_color);
-    let center = kwarg(&kwargs, "point").and_then(eval::as_vector);
+    let center = kwarg(&kwargs, "point").and_then(eval::as_vector3);
 
     let kind = match factory.as_str() {
         "Text" => DeclKind::Text {
@@ -610,6 +640,12 @@ fn parse_factory(call: &Node<'_>, _name: &str, source: &str) -> Option<MobjectDe
                 .and_then(eval::as_number)
                 .or_else(|| positional.get(1).and_then(eval::as_number)),
         },
+        "Cylinder" => return Some(cylinder_decl(&positional, &kwargs)),
+        "Cone" => return Some(cone_decl(&positional, &kwargs)),
+        "Prism" => return Some(prism_decl(&positional, &kwargs)),
+        "Dot3D" => return Some(dot3d_decl(&positional, &kwargs)),
+        "Line3D" => return Some(line3d_decl(&positional, &kwargs)),
+        "Arrow3D" => return Some(arrow3d_decl(&positional, &kwargs)),
         "Surface" => return surface_decl(call, source),
         other if is_unmapped_3d_factory(other) => DeclKind::Unsupported3D {
             name: factory.clone(),
@@ -620,20 +656,228 @@ fn parse_factory(call: &Node<'_>, _name: &str, source: &str) -> Option<MobjectDe
     Some(MobjectDecl { kind, center })
 }
 
+fn unsupported_3d(name: &str, reason: impl Into<String>) -> MobjectDecl {
+    MobjectDecl {
+        kind: DeclKind::Unsupported3D {
+            name: name.to_owned(),
+            reason: reason.into(),
+        },
+        center: None,
+    }
+}
+
+fn positive_number_arg(
+    kwargs: &[(String, Value)],
+    positional: &[Value],
+    keys: &[&str],
+    pos: usize,
+    default: f64,
+) -> Result<f64, String> {
+    let value = keys
+        .iter()
+        .find_map(|key| kwarg(kwargs, key))
+        .or_else(|| positional.get(pos));
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    match eval::as_number(value) {
+        Some(n) if n.is_finite() && n > 0.0 => Ok(n),
+        _ => Err(format!("`{}` must be a positive finite number", keys[0])),
+    }
+}
+
+fn vector3_arg(
+    kwargs: &[(String, Value)],
+    positional: &[Value],
+    key: &str,
+    pos: usize,
+    default: (f64, f64, f64),
+) -> Result<(f64, f64, f64), String> {
+    let value = kwarg(kwargs, key).or_else(|| positional.get(pos));
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    match eval::as_vector3(value) {
+        Some(v) if v.0.is_finite() && v.1.is_finite() && v.2.is_finite() => Ok(v),
+        _ => Err(format!("`{key}` must be a finite 3D vector")),
+    }
+}
+
+fn direction_arg(
+    kwargs: &[(String, Value)],
+    positional: &[Value],
+    pos: usize,
+) -> Result<(f64, f64, f64), String> {
+    let value = kwarg(kwargs, "direction").or_else(|| positional.get(pos));
+    let Some(value) = value else {
+        return Ok((0.0, 0.0, 1.0));
+    };
+    let Some((x, y, z)) = eval::as_vector3(value) else {
+        return Err("`direction` must be a 3D vector".to_owned());
+    };
+    let len = (x * x + y * y + z * z).sqrt();
+    if !len.is_finite() || len <= 1e-9 {
+        return Err("`direction` must be a non-zero finite vector".to_owned());
+    }
+    Ok((x / len, y / len, z / len))
+}
+
+fn cylinder_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
+    let radius = match positive_number_arg(kwargs, positional, &["radius"], 0, 1.0) {
+        Ok(r) => r,
+        Err(reason) => return unsupported_3d("Cylinder", reason),
+    };
+    let height = match positive_number_arg(kwargs, positional, &["height"], 1, 2.0) {
+        Ok(h) => h,
+        Err(reason) => return unsupported_3d("Cylinder", reason),
+    };
+    let direction = match direction_arg(kwargs, positional, 2) {
+        Ok(d) => d,
+        Err(reason) => return unsupported_3d("Cylinder", reason),
+    };
+    MobjectDecl {
+        kind: DeclKind::Cylinder {
+            radius,
+            height,
+            direction,
+        },
+        center: None,
+    }
+}
+
+fn cone_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
+    let base_radius =
+        match positive_number_arg(kwargs, positional, &["base_radius", "radius"], 0, 1.0) {
+            Ok(r) => r,
+            Err(reason) => return unsupported_3d("Cone", reason),
+        };
+    let height = match positive_number_arg(kwargs, positional, &["height"], 1, 1.0) {
+        Ok(h) => h,
+        Err(reason) => return unsupported_3d("Cone", reason),
+    };
+    let direction = match direction_arg(kwargs, positional, 2) {
+        Ok(d) => d,
+        Err(reason) => return unsupported_3d("Cone", reason),
+    };
+    MobjectDecl {
+        kind: DeclKind::Cone {
+            base_radius,
+            height,
+            direction,
+        },
+        center: None,
+    }
+}
+
+fn prism_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
+    let value = kwarg(kwargs, "dimensions").or_else(|| positional.first());
+    let dimensions = match value {
+        None => (3.0, 2.0, 1.0),
+        Some(Value::Vec3 { x, y, z })
+            if x.is_finite()
+                && y.is_finite()
+                && z.is_finite()
+                && *x > 0.0
+                && *y > 0.0
+                && *z > 0.0 =>
+        {
+            (*x, *y, *z)
+        }
+        Some(_) => {
+            return unsupported_3d("Prism", "`dimensions` must be three positive numbers");
+        }
+    };
+    MobjectDecl {
+        kind: DeclKind::Prism { dimensions },
+        center: None,
+    }
+}
+
+fn dot3d_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
+    let point = match vector3_arg(kwargs, positional, "point", 0, (0.0, 0.0, 0.0)) {
+        Ok(p) => p,
+        Err(reason) => return unsupported_3d("Dot3D", reason),
+    };
+    let radius = match positive_number_arg(kwargs, positional, &["radius"], 1, 0.08) {
+        Ok(r) => r,
+        Err(reason) => return unsupported_3d("Dot3D", reason),
+    };
+    MobjectDecl {
+        kind: DeclKind::Dot3D { radius },
+        center: Some(point),
+    }
+}
+
+fn line3d_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
+    let start = match vector3_arg(kwargs, positional, "start", 0, (-1.0, 0.0, 0.0)) {
+        Ok(s) => s,
+        Err(reason) => return unsupported_3d("Line3D", reason),
+    };
+    let end = match vector3_arg(kwargs, positional, "end", 1, (1.0, 0.0, 0.0)) {
+        Ok(e) => e,
+        Err(reason) => return unsupported_3d("Line3D", reason),
+    };
+    let thickness = match positive_number_arg(kwargs, positional, &["thickness"], 2, 0.02) {
+        Ok(t) => t,
+        Err(reason) => return unsupported_3d("Line3D", reason),
+    };
+    let (dx, dy, dz) = (end.0 - start.0, end.1 - start.1, end.2 - start.2);
+    let len = (dx * dx + dy * dy + dz * dz).sqrt();
+    if !len.is_finite() || len <= 1e-9 {
+        return unsupported_3d("Line3D", "`start` and `end` must be distinct finite points");
+    }
+    MobjectDecl {
+        kind: DeclKind::Line3D {
+            start,
+            end,
+            thickness,
+        },
+        center: None,
+    }
+}
+
+fn arrow3d_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
+    let start = match vector3_arg(kwargs, positional, "start", 0, (-1.0, 0.0, 0.0)) {
+        Ok(s) => s,
+        Err(reason) => return unsupported_3d("Arrow3D", reason),
+    };
+    let end = match vector3_arg(kwargs, positional, "end", 1, (1.0, 0.0, 0.0)) {
+        Ok(e) => e,
+        Err(reason) => return unsupported_3d("Arrow3D", reason),
+    };
+    let thickness = match positive_number_arg(kwargs, positional, &["thickness"], 2, 0.02) {
+        Ok(t) => t,
+        Err(reason) => return unsupported_3d("Arrow3D", reason),
+    };
+    let height = match positive_number_arg(kwargs, positional, &["height"], 3, 0.3) {
+        Ok(h) => h,
+        Err(reason) => return unsupported_3d("Arrow3D", reason),
+    };
+    let base_radius = match positive_number_arg(kwargs, positional, &["base_radius"], 4, 0.08) {
+        Ok(r) => r,
+        Err(reason) => return unsupported_3d("Arrow3D", reason),
+    };
+    let (dx, dy, dz) = (end.0 - start.0, end.1 - start.1, end.2 - start.2);
+    let len = (dx * dx + dy * dy + dz * dz).sqrt();
+    if !len.is_finite() || len <= 1e-9 {
+        return unsupported_3d("Arrow3D", "`start` and `end` must be distinct finite points");
+    }
+    MobjectDecl {
+        kind: DeclKind::Arrow3D {
+            start,
+            end,
+            thickness,
+            height,
+            base_radius,
+        },
+        center: None,
+    }
+}
+
 /// Well-known Manim 3D factories the mapping does not cover; they get one
 /// clear skip warning instead of the generic unsupported-assignment note.
 fn is_unmapped_3d_factory(name: &str) -> bool {
-    matches!(
-        name,
-        "Cylinder"
-            | "Cone"
-            | "Prism"
-            | "Cuboid"
-            | "ParametricFunction"
-            | "Dot3D"
-            | "Line3D"
-            | "Arrow3D"
-    )
+    matches!(name, "Cuboid" | "ParametricFunction")
 }
 
 /// `ThreeDAxes(x_range=[min, max[, step]], ...)`: per-axis ranges become
