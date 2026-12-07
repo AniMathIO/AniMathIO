@@ -4,6 +4,14 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.8.0](https://github.com/AniMathIO/AniMathIO/compare/v2.7.1...v2.8.0) - 2026-12-07
+
+
+### Added
+
+- *(import-manim)* Map Cylinder, Cone, Prism, Dot3D, Line3D, and Arrow3D ([#460](https://github.com/AniMathIO/AniMathIO/pull/460))
+
+
 ## [2.7.1](https://github.com/AniMathIO/AniMathIO/compare/v2.7.0...v2.7.1) - 2026-12-07
 
 
