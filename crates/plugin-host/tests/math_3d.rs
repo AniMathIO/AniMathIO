@@ -403,7 +403,7 @@ fn axis_labels_are_opt_in_and_respect_axes_range_and_color() {
         .collect();
     assert!(!added.is_empty(), "expected tick labels to add pixels");
     assert!(
-        added.iter().any(|p| *p == orange),
+        added.contains(&orange),
         "expected opaque label pixels matching axis_color"
     );
     assert!(
