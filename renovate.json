@@ -1,8 +1,14 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "baseBranchPatterns": ["main"],
-  "extends": ["config:recommended"],
-  "description": "config:recommended ignores everything under examples/ and tests/, which hid the standalone nested workspaces (plugins/examples/*, crates/plugin-host/tests/fixtures/glyphs) from lock-file maintenance, dependency updates and vulnerability alerts; their serde_json 1.0.154 pins went stale for weeks while weekly maintenance refreshed every other lockfile. This list is the preset's ignoreModulesAndTests list minus those two patterns; the only package manifests they were hiding are those five Cargo workspaces.",
+  "baseBranchPatterns": [
+    "main"
+  ],
+  "extends": [
+    "config:recommended"
+  ],
+  "description": [
+    "config:recommended ignores everything under examples/ and tests/, which hid the standalone nested workspaces (plugins/examples/*, crates/plugin-host/tests/fixtures/glyphs) from lock-file maintenance, dependency updates and vulnerability alerts; their serde_json 1.0.154 pins went stale for weeks while weekly maintenance refreshed every other lockfile. This list is the preset's ignoreModulesAndTests list minus those two patterns; the only package manifests they were hiding are those five Cargo workspaces."
+  ],
   "ignorePaths": [
     "**/node_modules/**",
     "**/bower_components/**",
@@ -16,57 +22,105 @@
   "automerge": false,
   "automergeType": "pr",
   "platformAutomerge": true,
-  "gitIgnoredAuthors": ["41898282+github-actions[bot]@users.noreply.github.com"],
+  "gitIgnoredAuthors": [
+    "41898282+github-actions[bot]@users.noreply.github.com"
+  ],
   "lockFileMaintenance": {
     "enabled": true,
-    "schedule": ["before 5am on monday"]
+    "schedule": [
+      "before 5am on monday"
+    ]
   },
   "vulnerabilityAlerts": {
     "enabled": true,
-    "labels": ["security"]
+    "labels": [
+      "security"
+    ]
   },
   "packageRules": [
     {
-      "matchManagers": ["cargo"],
-      "matchUpdateTypes": ["minor", "patch"],
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
       "groupName": "Rust patch/minor updates"
     },
     {
-      "matchManagers": ["github-actions"],
+      "matchManagers": [
+        "github-actions"
+      ],
       "pinDigests": true,
       "groupName": "GitHub Actions updates"
     },
     {
-      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
       "automerge": true
     },
     {
-      "matchUpdateTypes": ["major"],
+      "matchUpdateTypes": [
+        "major"
+      ],
       "automerge": false,
-      "labels": ["needs-human"]
+      "labels": [
+        "needs-human"
+      ]
     },
     {
       "description": "In 0.x crates a minor bump is a breaking change (Cargo semver): review it like a major.",
-      "matchManagers": ["cargo"],
+      "matchManagers": [
+        "cargo"
+      ],
       "matchCurrentVersion": "<1.0.0",
-      "matchUpdateTypes": ["minor"],
+      "matchUpdateTypes": [
+        "minor"
+      ],
       "groupName": "Rust 0.x minor updates (breaking)",
       "automerge": false,
-      "labels": ["needs-human"]
+      "labels": [
+        "needs-human"
+      ]
     },
     {
       "description": "The GPUI crates are exact-pinned pre-releases that move together: one reviewed PR.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["gpui-pre", "gpui-pre-platform", "gpui-component", "gpui-kit-assets"],
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "gpui-pre",
+        "gpui-pre-platform",
+        "gpui-component",
+        "gpui-kit-assets"
+      ],
       "groupName": "GPUI stack",
       "automerge": false,
-      "labels": ["needs-human"]
+      "labels": [
+        "needs-human"
+      ]
     },
     {
       "description": "wasmtime crates pin each other exactly (wasmtime-environ, wiggle): patch and minor bumps must move together.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["wasmtime", "wasmtime-*", "wiggle", "wiggle-*"],
-      "matchUpdateTypes": ["patch", "minor"],
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "wasmtime",
+        "wasmtime-*",
+        "wiggle",
+        "wiggle-*"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
+      ],
       "groupName": "wasmtime"
     }
   ]
