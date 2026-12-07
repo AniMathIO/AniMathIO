@@ -225,7 +225,7 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
 name = "animathio"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-assist",
  "animathio-audio",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-assist"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-audio"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-core",
  "arc-swap",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-bridge"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-control",
  "animathio-core",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-cli"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-control",
  "animathio-core",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-control"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-core"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "blake3",
  "proptest",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-export"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-format"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-core",
  "animathio-plugin-api",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-import-manim"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-import-v1"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-media"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-plugin-api"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-core",
  "semver",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-plugin-host"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-core",
  "animathio-import-manim",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-render"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -526,14 +526,14 @@ dependencies = [
 
 [[package]]
 name = "animathio-text-layout"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "parley",
 ]
 
 [[package]]
 name = "animathio-transcribe"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-typeset"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "blake3",
  "kurbo",
@@ -1247,9 +1247,9 @@ dependencies = [
 
 [[package]]
 name = "block-buffer"
-version = "0.12.1"
+version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
+checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
 dependencies = [
  "hybrid-array",
 ]
@@ -2448,7 +2448,7 @@ version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.1",
+ "block-buffer 0.12.2",
  "const-oid",
  "crypto-common 0.2.2",
 ]
@@ -10984,16 +10984,16 @@ dependencies = [
 
 [[package]]
 name = "vello"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "156df70b9435784d93a32b29a0c0a825c28a8b1de69e73f868e0414981974b6d"
+checksum = "84afccdc4b167bcaceb71833070c7429d6903773bab2d05735506efdff77152d"
 dependencies = [
  "bytemuck",
  "futures-intrusive",
  "log",
  "peniko",
  "png",
- "skrifa 0.49.0",
+ "skrifa 0.50.0",
  "static_assertions",
  "thiserror 2.0.21",
  "vello_encoding",
@@ -11080,22 +11080,23 @@ dependencies = [
 
 [[package]]
 name = "vello_encoding"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eca1013292b6e92b218ccf93b90b940dda36c87d1aba6b8f6e7d5f7839c45268"
+checksum = "ab70f080aabe06f8cba8283491fff132e0d1c5aede9f2d7e8b2d40c9c4a5f6fb"
 dependencies = [
  "bytemuck",
  "guillotiere",
+ "hashbrown 0.17.2",
  "peniko",
- "skrifa 0.49.0",
+ "skrifa 0.50.0",
  "smallvec",
 ]
 
 [[package]]
 name = "vello_shaders"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8af58dc04b4e7b87a9688fa12443a49d5916814fe78fa64d93f5b2d3f3e5bcac"
+checksum = "8fdaff6a2d0c6649be17a2a454ad38323f5e733c7c9a8ec43f857232d5cd6df8"
 dependencies = [
  "bytemuck",
  "log",
