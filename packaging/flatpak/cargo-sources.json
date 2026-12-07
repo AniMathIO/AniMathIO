@@ -12872,14 +12872,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/vello/vello-0.12.0.crate",
-        "sha256": "156df70b9435784d93a32b29a0c0a825c28a8b1de69e73f868e0414981974b6d",
-        "dest": "cargo/vendor/vello-0.12.0"
+        "url": "https://static.crates.io/crates/vello/vello-0.12.1.crate",
+        "sha256": "84afccdc4b167bcaceb71833070c7429d6903773bab2d05735506efdff77152d",
+        "dest": "cargo/vendor/vello-0.12.1"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"156df70b9435784d93a32b29a0c0a825c28a8b1de69e73f868e0414981974b6d\", \"files\": {}}",
-        "dest": "cargo/vendor/vello-0.12.0",
+        "contents": "{\"package\": \"84afccdc4b167bcaceb71833070c7429d6903773bab2d05735506efdff77152d\", \"files\": {}}",
+        "dest": "cargo/vendor/vello-0.12.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -12950,27 +12950,27 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/vello_encoding/vello_encoding-0.12.0.crate",
-        "sha256": "eca1013292b6e92b218ccf93b90b940dda36c87d1aba6b8f6e7d5f7839c45268",
-        "dest": "cargo/vendor/vello_encoding-0.12.0"
+        "url": "https://static.crates.io/crates/vello_encoding/vello_encoding-0.12.1.crate",
+        "sha256": "ab70f080aabe06f8cba8283491fff132e0d1c5aede9f2d7e8b2d40c9c4a5f6fb",
+        "dest": "cargo/vendor/vello_encoding-0.12.1"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"eca1013292b6e92b218ccf93b90b940dda36c87d1aba6b8f6e7d5f7839c45268\", \"files\": {}}",
-        "dest": "cargo/vendor/vello_encoding-0.12.0",
+        "contents": "{\"package\": \"ab70f080aabe06f8cba8283491fff132e0d1c5aede9f2d7e8b2d40c9c4a5f6fb\", \"files\": {}}",
+        "dest": "cargo/vendor/vello_encoding-0.12.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/vello_shaders/vello_shaders-0.12.0.crate",
-        "sha256": "8af58dc04b4e7b87a9688fa12443a49d5916814fe78fa64d93f5b2d3f3e5bcac",
-        "dest": "cargo/vendor/vello_shaders-0.12.0"
+        "url": "https://static.crates.io/crates/vello_shaders/vello_shaders-0.12.1.crate",
+        "sha256": "8fdaff6a2d0c6649be17a2a454ad38323f5e733c7c9a8ec43f857232d5cd6df8",
+        "dest": "cargo/vendor/vello_shaders-0.12.1"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"8af58dc04b4e7b87a9688fa12443a49d5916814fe78fa64d93f5b2d3f3e5bcac\", \"files\": {}}",
-        "dest": "cargo/vendor/vello_shaders-0.12.0",
+        "contents": "{\"package\": \"8fdaff6a2d0c6649be17a2a454ad38323f5e733c7c9a8ec43f857232d5cd6df8\", \"files\": {}}",
+        "dest": "cargo/vendor/vello_shaders-0.12.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {
