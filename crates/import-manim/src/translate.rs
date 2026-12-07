@@ -2202,11 +2202,6 @@ fn emit_shared_depth_group(
     }
     let initial_camera = clip_camera.initial;
     for chunk in &chunks {
-        let track_name = chunk
-            .iter()
-            .map(|m| m.0.as_str())
-            .collect::<Vec<&str>>()
-            .join(" + ");
         let params = three_d_group_params(
             chunk,
             state,
@@ -2214,51 +2209,77 @@ fn emit_shared_depth_group(
             start_ticks.0,
             end_ticks.0 - start_ticks.0,
         );
-        *track_index += 1;
-        *clip_index += 1;
-        let track_id = TrackId(*track_index);
-        let clip_id = ClipId(*clip_index);
-        Command::AddTrack {
-            track: Track::new(track_id, track_name),
-            index: usize::try_from(*track_index - 1).unwrap_or(usize::MAX),
-        }
-        .apply(project)?;
-        let clip = Clip {
-            maintain_pitch: true,
-            link_group: None,
+        emit_shared_depth_chunk(
+            chunk,
+            params,
+            (start_ticks, end_ticks),
+            &clip_camera.keyframes,
+            track_index,
+            clip_index,
+            project,
+        )?;
+    }
+    Ok(())
+}
+
+fn emit_shared_depth_chunk(
+    chunk: &[(String, ShareKind, f64, f64)],
+    params: serde_json::Value,
+    range: (Time, Time),
+    keyframes: &[(Target, Time, f64, Interpolation)],
+    track_index: &mut u64,
+    clip_index: &mut u64,
+    project: &mut Project,
+) -> Result<(), ImportError> {
+    let track_name = chunk
+        .iter()
+        .map(|m| m.0.as_str())
+        .collect::<Vec<&str>>()
+        .join(" + ");
+    *track_index += 1;
+    *clip_index += 1;
+    let track_id = TrackId(*track_index);
+    let clip_id = ClipId(*clip_index);
+    Command::AddTrack {
+        track: Track::new(track_id, track_name),
+        index: usize::try_from(*track_index - 1).unwrap_or(usize::MAX),
+    }
+    .apply(project)?;
+    let clip = Clip {
+        maintain_pitch: true,
+        link_group: None,
+        id: clip_id,
+        kind: ClipKind::Plugin {
+            plugin_id: MATH_3D_PLUGIN.to_owned(),
+            params,
+        },
+        range: TimeRange::new(range.0, range.1)?,
+        source_offset: Time(0),
+        time_map: animathio_core::ClipTimeMap::default(),
+        fit: animathio_core::Fit::Stretch,
+        // A raster-source frame fills the canvas; the objects live in params.
+        transform: Transform::default(),
+        params: BTreeMap::new(),
+        effects: Vec::new(),
+        audio_effects: Vec::new(),
+        animations: Vec::new(),
+    };
+    Command::AddClip {
+        track: track_id,
+        clip,
+    }
+    .apply(project)?;
+    for (target, time, value, interpolation) in keyframes {
+        Command::AddKeyframe {
             id: clip_id,
-            kind: ClipKind::Plugin {
-                plugin_id: MATH_3D_PLUGIN.to_owned(),
-                params,
+            target: target.clone(),
+            time: *time,
+            keyframe: Keyframe {
+                value: (*value).into(),
+                interpolation: *interpolation,
             },
-            range: TimeRange::new(start_ticks, end_ticks)?,
-            source_offset: Time(0),
-            time_map: animathio_core::ClipTimeMap::default(),
-            fit: animathio_core::Fit::Stretch,
-            // A raster-source frame fills the canvas; the objects live in params.
-            transform: Transform::default(),
-            params: BTreeMap::new(),
-            effects: Vec::new(),
-            audio_effects: Vec::new(),
-            animations: Vec::new(),
-        };
-        Command::AddClip {
-            track: track_id,
-            clip,
         }
         .apply(project)?;
-        for (target, time, value, interpolation) in &clip_camera.keyframes {
-            Command::AddKeyframe {
-                id: clip_id,
-                target: target.clone(),
-                time: *time,
-                keyframe: Keyframe {
-                    value: (*value).into(),
-                    interpolation: *interpolation,
-                },
-            }
-            .apply(project)?;
-        }
     }
     Ok(())
 }
