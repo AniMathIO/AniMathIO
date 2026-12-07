@@ -886,7 +886,7 @@ Two examples use it. Neither is shipped as a bundle:
 
 ## First-party 3D: `plugins/math-3d`
 
-`org.animathio.math-3d` (1.1.0, `api_version = "1.4.0"`) is the shipped raster-source plugin for
+`org.animathio.math-3d` (1.2.0, `api_version = "1.4.0"`) is the shipped raster-source plugin for
 3D math scenes: one or several solids or parametric surfaces sharing one depth buffer, 3D axes
 and vectors from the origin, seen through a keyframeable orbit camera. It rasterizes z-buffered
 triangles in the sandbox (Gouraud lighting with manim's default light position, two-sided
@@ -915,9 +915,10 @@ manim's conventions: z is up and the frame is 8 units tall at `zoom = 1` (like m
 | `objects` | string (empty) | A JSON list of objects that renders into one shared depth buffer, replacing every parameter above this row except the camera, axes and vectors; empty keeps them. See below. |
 | `x_expr`, `y_expr`, `z_expr` | string (`u`, `v`, `0.5 sin(u) cos(v)`) | Parametric surface for `object = parametric`, in `u`, `v` and `t` (seconds). |
 | `u_range`, `v_range` | string (`-3, 3`) | Parameter ranges `min, max`. |
-| `axes` | bool (true) | Draw 3D axes with arrow tips and unit ticks (no number labels). |
+| `axes` | bool (true) | Draw 3D axes with arrow tips and unit ticks. |
 | `x_range`, `y_range`, `z_range` | string (`-4, 4, 1`; z `-3, 3, 1`) | Axis extent and tick step, `min, max[, step]`, as in manim's `ThreeDAxes(x_range=[...])`. |
-| `axis_color` | color (white) | Axis colour. |
+| `axis_color` | color (white) | Axis and tick label colour. |
+| `axis_labels` | bool (false) | Draw camera-facing tick number labels along the axes (off by default so existing scenes render unchanged; requires `axes`). |
 | `vectors` | string (empty) | `x, y, z [#rrggbb]` items separated by `;`, drawn as arrows from the origin; at most 16. |
 | `vector_color` | color (manim YELLOW) | Colour of vectors without their own `#rrggbb`. |
 | `vector_scale` | number 0..1 (1) | Scales every vector, so keyframing it 0 to 1 grows the arrows. |
@@ -1026,8 +1027,8 @@ plugin clamps per-object numbers (including `opacity`) to their schema range on 
 windows that meet a fade are clamped to 1 (`min` via `abs`), since the plugin clamps the finished
 expression's value, not its factors.
 
-Known limits: translucent surfaces show only their nearest layer (no depth sorting), axes have
-no number labels, and there is no `gamma` (camera roll) or lighting control. Cost scales with
+Known limits: translucent surfaces show only their nearest layer (no depth sorting), and
+there is no `gamma` (camera roll) or lighting control. Cost scales with
 the canvas and `quality`: a 1920x1080 frame of a resolution-96 surface fits the default sandbox
 budget.
 
@@ -1520,8 +1521,8 @@ still declares the older minor and keeps loading on a 1.2 host. LaTeX selects
 `source-plugin`. Plugin versions: animations 1.2.0, audio-basic 1.2.0, effects-basic 1.1.0
 (the clipped slide), graph 1.5.0, import-manim 1.1.0 (on-screen 3D mobjects grouped into one
 shared-depth clip), latex 1.3.0 (per-path inline color,
-normalized sizing, strict validation and preserved glyph holes), math-3d 1.1.0 (several objects
-in one shared depth buffer), shapes 1.1.0, text 1.4.1
+normalized sizing, strict validation and preserved glyph holes), math-3d 1.2.0 (several objects
+in one shared depth buffer, opt-in axis tick labels), shapes 1.1.0, text 1.4.1
 (per-character slide, weighted and Inter text, word highlight that keeps the spaces), trap 1.0.0
 and the examples 1.0.0. The frozen 1.0
 fixture and the explicit 0.2.x adapter retain older binaries; 0.1 packages are rejected.
