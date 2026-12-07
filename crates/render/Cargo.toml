@@ -12,7 +12,7 @@ animathio-media = { path = "../media" }
 animathio-core.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 animathio-text-layout = { path = "../text-layout" }
-vello_cpu = { version = "0.4", default-features = false, features = ["std", "text", "u8_pipeline"] }
+vello_cpu = { version = "0.5", default-features = false, features = ["std", "text", "u8_pipeline"] }
 thiserror.workspace = true
 # Keep CPU reference frames independent of the host SIMD feature set.
 fearless_simd = { version = "1.2", features = ["force_support_fallback"] }
