@@ -1198,7 +1198,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = "0.63.0"
+wit-bindgen = "0.64.0"
 
 [workspace]
 ```
