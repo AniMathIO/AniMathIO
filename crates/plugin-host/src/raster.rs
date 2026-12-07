@@ -268,6 +268,10 @@ impl RasterCache {
     /// `oversize_bytes`. A frame above the ceiling is not retained.
     pub(crate) fn put(&mut self, key: [u8; 32], frame: RasterFrame) {
         let size = frame.pixels().len();
+        // Whatever this key now holds replaces an oversized frame stored under it.
+        if self.oversized.as_ref().is_some_and(|(k, _)| *k == key) {
+            self.oversized = None;
+        }
         if size > self.max_bytes {
             // A stale entry under this key cannot exist (a key always renders the same
             // size); drop a regular one anyway if a nondeterministic plugin produced it.

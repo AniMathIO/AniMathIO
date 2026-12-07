@@ -176,6 +176,9 @@ fn worker_loop(rx: &Receiver<WorkerMsg>, tx: &Sender<RenderResult>, active: &Ato
             if let Some(host) = &mut host {
                 // Raster plugins with the asset-read capability read project assets.
                 host.set_assets((*assets).clone());
+                // Frames cached for the previous project (an 8K one can be hundreds of
+                // MB) are useless now; free them instead of waiting for eviction.
+                host.clear_output_cache();
             }
             // Rebuilding the context drops resources from the previous project but
             // keeps the (possibly GPU) backend and its device.
