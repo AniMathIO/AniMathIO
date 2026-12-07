@@ -2,6 +2,17 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "baseBranchPatterns": ["main"],
   "extends": ["config:recommended"],
+  "description": "config:recommended ignores everything under examples/ and tests/, which hid the standalone nested workspaces (plugins/examples/*, crates/plugin-host/tests/fixtures/glyphs) from lock-file maintenance, dependency updates and vulnerability alerts; their serde_json 1.0.154 pins went stale for weeks while weekly maintenance refreshed every other lockfile. This list is the preset's ignoreModulesAndTests list minus those two patterns; the only package manifests they were hiding are those five Cargo workspaces.",
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/__fixtures__/**",
+    "**/.mise/locks/**",
+    "**/.config/mise/locks/**"
+  ],
   "automerge": false,
   "automergeType": "pr",
   "platformAutomerge": true,
