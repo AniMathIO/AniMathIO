@@ -969,9 +969,24 @@ an `objects` list (see below), others one clip each, timed exactly like the 2D m
   ranges the script omits keep the plugin defaults).
 - `Sphere(radius=r)` sets `object = sphere`, `size = r`; `Cube(side_length=s)` sets
   `object = cube`, `size = s`; `Torus(major_radius=R, minor_radius=r)` sets `object = torus`,
-  `size = R`, `tube_radius = r` (`minor_radius` defaults to `R / 4`, as in manim). `move_to` /
-  `shift` go to `center_x/y/z` (including depth: `OUT` and `IN` shift z), and a static `scale`
-  multiplies the mapped sizes. An animated `shift`/`move_to` keyframes `center_x/y/z`.
+  `size = R`, `tube_radius = r` (`minor_radius` defaults to `R / 4`, as in manim);
+  `Dot3D(point=p, radius=r)` sets `object = sphere`, `size = r` (`radius` defaults to `0.08`)
+  at `point`. `Cylinder(radius=r, height=h, direction=d)` (`1`, `2`, `OUT`) and
+  `Cone(base_radius=r, height=h, direction=d)` (`1`, `1`, `OUT`) map to `object = cylinder` /
+  `cone` when aligned with `+z` (any z-axis orientation for cylinders), or `object = parametric`
+  with end/base caps for other directions. As in manim, a cone is placed with its apex at the
+  construction origin (base at `-height * direction`, bbox centre at `-(height/2) * direction`),
+  so `move_to` / `shift` move that centre. `Prism(dimensions=[dx, dy, dz])` (`[3, 2, 1]`) maps
+  to `object = cube` when all three dimensions match, or a closed `object = parametric` box when
+  they differ. `Line3D(start=a, end=b, thickness=t)` (`LEFT`, `RIGHT`, `0.02`) maps to a
+  cylinder along z or a capped `parametric` tube between `start` and `end`, centred on their
+  midpoint.
+  `Arrow3D(start=a, end=b, thickness=t, height=h, base_radius=r)` (`LEFT`, `RIGHT`, `0.02`,
+  `0.3`, `0.08`) emits two `objects` entries (cylinder/tube shaft plus cone tip, counting as two
+  slots toward the 16-object limit; animated `center_*` keyframes do not apply and warn).
+  `move_to` / `shift` go to `center_x/y/z` (including depth: `OUT` and `IN` shift z), and a
+  static `scale` multiplies the mapped sizes. An animated `shift`/`move_to` keyframes
+  `center_x/y/z`.
 - `Surface(lambda u, v: ..., u_range=[...], v_range=[...])` sets `object = parametric` with
   the three expressions and ranges (3-element `[min, max, step]` ranges are accepted with the
   step ignored; an unparseable range warns and skips the surface). The lambda body is translated
@@ -989,10 +1004,9 @@ an `objects` list (see below), others one clip each, timed exactly like the 2D m
   intervals are integrated linearly into `theta` keyframes in each clip's local time so clips
   that appear at different times stay in phase.
 
-Other 3D mobjects (`Cylinder`, `Cone`, `Prism`, `ParametricFunction`, `Dot3D`, `Line3D`,
-`Arrow3D`, ...) and camera options (`gamma` roll, `focal_distance`, focus position,
-`move_camera`) are skipped with one clear warning naming the mobject or option. `Cylinder`
-and `Cone` exist in the parameter table above but are not in the importer mapping yet.
+Other 3D mobjects (`ParametricFunction`, `Cuboid`, ...) and camera options (`gamma` roll,
+`focal_distance`, focus position, `move_camera`) are skipped with one clear warning naming the
+mobject or option; constructor `color` and `opacity` kwargs on 3D mobjects are not mapped yet.
 `GrowFromCenter` on a 3D mobject approximates to an opacity fade (a transform scale would zoom
 the whole canvas-sized frame).
 

@@ -212,6 +212,31 @@ enum ThreeDGeom {
         major: f64,
         minor: Option<f64>,
     },
+    Cylinder {
+        radius: f64,
+        height: f64,
+        direction: (f64, f64, f64),
+    },
+    Cone {
+        base_radius: f64,
+        height: f64,
+        direction: (f64, f64, f64),
+    },
+    Prism {
+        dimensions: (f64, f64, f64),
+    },
+    Line {
+        direction: (f64, f64, f64),
+        length: f64,
+        thickness: f64,
+    },
+    Arrow {
+        direction: (f64, f64, f64),
+        length: f64,
+        thickness: f64,
+        tip_height: f64,
+        tip_radius: f64,
+    },
     Surface {
         x_expr: String,
         y_expr: String,
@@ -1263,10 +1288,11 @@ fn arrange_members(members: &[String], direction: (f64, f64), state: &mut State)
 
 fn build_mobject(_name: &str, decl: &MobjectDecl) -> Mobject {
     let (kind, size, normalized_scale, natural_center) = mobject_geometry(decl);
+    let (cx, cy, cz) = decl.center.unwrap_or(natural_center);
     Mobject {
         kind,
-        center: decl.center.unwrap_or(natural_center),
-        center_z: 0.0,
+        center: (cx, cy),
+        center_z: cz,
         scale: 1.0,
         rotation: 0.0,
         size,
@@ -1276,7 +1302,7 @@ fn build_mobject(_name: &str, decl: &MobjectDecl) -> Mobject {
 }
 
 /// Geometry result of building a mobject from a declaration.
-type MobGeometry = (Kind, (f64, f64), (f64, f64), (f64, f64));
+type MobGeometry = (Kind, (f64, f64), (f64, f64), (f64, f64, f64));
 
 #[allow(clippy::too_many_lines)] // One arm per mobject kind keeps the size mapping together.
 fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
@@ -1293,7 +1319,7 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             },
             estimate_text_size(text, *font_size),
             (1.0, 1.0),
-            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
         ),
         DeclKind::Tex {
             source,
@@ -1309,7 +1335,7 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             },
             estimate_text_size(source, *size),
             (1.0, 1.0),
-            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
         ),
         DeclKind::Circle {
             radius,
@@ -1325,7 +1351,7 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
                 },
                 (diameter, diameter),
                 (diameter / FRAME_WIDTH, diameter / FRAME_HEIGHT),
-                (0.0, 0.0),
+                (0.0, 0.0, 0.0),
             )
         }
         DeclKind::Square { side, color, fill } => (
@@ -1336,7 +1362,7 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             },
             (*side, *side),
             (side / FRAME_WIDTH, side / FRAME_HEIGHT),
-            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
         ),
         DeclKind::Rectangle {
             width,
@@ -1351,7 +1377,7 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             },
             (*width, *height),
             (width / FRAME_WIDTH, height / FRAME_HEIGHT),
-            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
         ),
         DeclKind::Dot { radius, color } => {
             let diameter = 2.0 * radius;
@@ -1363,7 +1389,7 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
                 },
                 (diameter, diameter),
                 (diameter / FRAME_WIDTH, diameter / FRAME_HEIGHT),
-                (0.0, 0.0),
+                (0.0, 0.0, 0.0),
             )
         }
         DeclKind::Line { start, end, color } => {
@@ -1377,7 +1403,7 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
                 },
                 size,
                 (size.0 / FRAME_WIDTH, size.1 / FRAME_HEIGHT),
-                center,
+                (center.0, center.1, 0.0),
             )
         }
         DeclKind::Arrow { start, end, color } => {
@@ -1391,7 +1417,7 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
                 },
                 size,
                 (size.0 / FRAME_WIDTH, size.1 / FRAME_HEIGHT),
-                center,
+                (center.0, center.1, 0.0),
             )
         }
         DeclKind::Polygon {
@@ -1409,14 +1435,14 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
                 },
                 size,
                 (size.0 / FRAME_WIDTH, size.1 / FRAME_HEIGHT),
-                center,
+                (center.0, center.1, 0.0),
             )
         }
         DeclKind::Image { path } => (
             Kind::Image { path: path.clone() },
             IMAGE_SIZE,
             (1.0, 1.0),
-            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
         ),
         DeclKind::ThreeDAxes {
             x_range,
@@ -1432,15 +1458,15 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             },
             axes_footprint(*x_range, *y_range),
             (1.0, 1.0),
-            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
         ),
-        DeclKind::Sphere { radius } => (
+        DeclKind::Sphere { radius } | DeclKind::Dot3D { radius } => (
             Kind::ThreeD {
                 geom: ThreeDGeom::Sphere { radius: *radius },
             },
             (2.0 * radius, 2.0 * radius),
             (1.0, 1.0),
-            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
         ),
         DeclKind::Cube { side } => (
             Kind::ThreeD {
@@ -1448,7 +1474,7 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             },
             (*side, *side),
             (1.0, 1.0),
-            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
         ),
         DeclKind::Torus { major, minor } => (
             Kind::ThreeD {
@@ -1459,8 +1485,106 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             },
             (2.0 * major, 2.0 * major),
             (1.0, 1.0),
-            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
         ),
+        DeclKind::Cylinder {
+            radius,
+            height,
+            direction,
+        } => (
+            Kind::ThreeD {
+                geom: ThreeDGeom::Cylinder {
+                    radius: *radius,
+                    height: *height,
+                    direction: *direction,
+                },
+            },
+            directional_footprint(*direction, *radius, *height),
+            (1.0, 1.0),
+            (0.0, 0.0, 0.0),
+        ),
+        DeclKind::Cone {
+            base_radius,
+            height,
+            direction,
+        } => {
+            // Manim's Cone is apex-at-origin, unlike the centered Cylinder: its
+            // surface spans z in [-height, 0] and the base circle is lifted by
+            // height * direction, all rotated about ORIGIN, so the base sits at
+            // -height * direction and the bounding-box center at -(height/2) * d.
+            // Keep that offset as the natural center (mirrors the Line3D/Arrow3D
+            // midpoint handling) so a bare `Cone()` renders apex at the origin and
+            // `.shift()`/`.move_to()` stay relative to Manim's placement.
+            let natural_center = (
+                -0.5 * height * direction.0,
+                -0.5 * height * direction.1,
+                -0.5 * height * direction.2,
+            );
+            (
+                Kind::ThreeD {
+                    geom: ThreeDGeom::Cone {
+                        base_radius: *base_radius,
+                        height: *height,
+                        direction: *direction,
+                    },
+                },
+                directional_footprint(*direction, *base_radius, *height),
+                (1.0, 1.0),
+                natural_center,
+            )
+        }
+        DeclKind::Prism { dimensions } => (
+            Kind::ThreeD {
+                geom: ThreeDGeom::Prism {
+                    dimensions: *dimensions,
+                },
+            },
+            (dimensions.0, dimensions.1),
+            (1.0, 1.0),
+            (0.0, 0.0, 0.0),
+        ),
+        DeclKind::Line3D {
+            start,
+            end,
+            thickness,
+        } => {
+            let (direction, length, midpoint) = segment_3d(*start, *end);
+            (
+                Kind::ThreeD {
+                    geom: ThreeDGeom::Line {
+                        direction,
+                        length,
+                        thickness: *thickness,
+                    },
+                },
+                directional_footprint(direction, *thickness, length),
+                (1.0, 1.0),
+                midpoint,
+            )
+        }
+        DeclKind::Arrow3D {
+            start,
+            end,
+            thickness,
+            height,
+            base_radius,
+        } => {
+            let (direction, length, midpoint) = segment_3d(*start, *end);
+            (
+                Kind::ThreeD {
+                    geom: ThreeDGeom::Arrow {
+                        direction,
+                        length,
+                        thickness: *thickness,
+                        tip_height: *height,
+                        tip_radius: *base_radius,
+                    },
+                },
+                directional_footprint(direction, base_radius.max(*thickness), length),
+                (1.0, 1.0),
+                midpoint,
+            )
+        }
         DeclKind::Surface {
             x_expr,
             y_expr,
@@ -1479,10 +1603,37 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             },
             (u_range.1 - u_range.0, v_range.1 - v_range.0),
             (1.0, 1.0),
-            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
         ),
-        DeclKind::Unsupported3D { .. } => (Kind::Unsupported3D, IMAGE_SIZE, (1.0, 1.0), (0.0, 0.0)),
+        DeclKind::Unsupported3D { .. } => {
+            (Kind::Unsupported3D, IMAGE_SIZE, (1.0, 1.0), (0.0, 0.0, 0.0))
+        }
     }
+}
+
+fn segment_3d(
+    start: (f64, f64, f64),
+    end: (f64, f64, f64),
+) -> ((f64, f64, f64), f64, (f64, f64, f64)) {
+    let (dx, dy, dz) = (end.0 - start.0, end.1 - start.1, end.2 - start.2);
+    let length = (dx * dx + dy * dy + dz * dz).sqrt();
+    let direction = if length > 1e-12 {
+        (dx / length, dy / length, dz / length)
+    } else {
+        (0.0, 0.0, 1.0)
+    };
+    let midpoint = (
+        f64::midpoint(start.0, end.0),
+        f64::midpoint(start.1, end.1),
+        f64::midpoint(start.2, end.2),
+    );
+    (direction, length, midpoint)
+}
+
+fn directional_footprint(dir: (f64, f64, f64), radius: f64, height: f64) -> (f64, f64) {
+    let span_x = height * dir.0.abs() + 2.0 * radius * (1.0 - dir.0 * dir.0).max(0.0).sqrt();
+    let span_y = height * dir.1.abs() + 2.0 * radius * (1.0 - dir.1 * dir.1).max(0.0).sqrt();
+    (span_x, span_y)
 }
 
 /// Planar extent of a `ThreeDAxes` from its x/y ranges (layout only; the axes
@@ -1922,7 +2073,6 @@ fn share_opacity_expression(
 /// `objects` list holding every member's geometry. A non-empty list replaces
 /// the flat single-object parameters, so none of them are emitted; the axes
 /// flag and ranges come from the group's axes mobject, like a flat clip's.
-#[allow(clippy::too_many_lines)] // One arm per object kind keeps the mapping together.
 fn three_d_group_params(
     members: &[(String, ShareKind, f64, f64)],
     state: &State,
@@ -1945,66 +2095,64 @@ fn three_d_group_params(
         let Kind::ThreeD { geom } = &mob.kind else {
             unreachable!("a shared-depth group holds only mapped 3D mobjects");
         };
-        let mut entry = serde_json::Map::new();
-        match geom {
-            ThreeDGeom::Axes {
-                x_range,
-                y_range,
-                z_range,
-            } => {
-                entry.insert("object".to_owned(), serde_json::json!("none"));
-                params["axes"] = serde_json::json!(true);
-                axes_ranges(&mut params, *x_range, *y_range, *z_range);
-            }
-            ThreeDGeom::Sphere { radius } => {
-                entry.insert("object".to_owned(), serde_json::json!("sphere"));
-                entry.insert("size".to_owned(), serde_json::json!(radius * mob.scale));
-            }
-            ThreeDGeom::Cube { side } => {
-                entry.insert("object".to_owned(), serde_json::json!("cube"));
-                entry.insert("size".to_owned(), serde_json::json!(side * mob.scale));
-            }
-            ThreeDGeom::Torus { major, minor } => {
-                entry.insert("object".to_owned(), serde_json::json!("torus"));
-                entry.insert("size".to_owned(), serde_json::json!(major * mob.scale));
-                entry.insert(
-                    "tube_radius".to_owned(),
-                    serde_json::json!(minor.unwrap_or(major / 4.0) * mob.scale),
-                );
-            }
-            ThreeDGeom::Surface {
-                x_expr,
-                y_expr,
-                z_expr,
-                u_range,
-                v_range,
-            } => {
-                entry.insert("object".to_owned(), serde_json::json!("parametric"));
-                entry.insert("x_expr".to_owned(), serde_json::json!(x_expr));
-                entry.insert("y_expr".to_owned(), serde_json::json!(y_expr));
-                entry.insert("z_expr".to_owned(), serde_json::json!(z_expr));
-                entry.insert(
-                    "u_range".to_owned(),
-                    serde_json::json!(format!("{}, {}", fmt_num(u_range.0), fmt_num(u_range.1))),
-                );
-                entry.insert(
-                    "v_range".to_owned(),
-                    serde_json::json!(format!("{}, {}", fmt_num(v_range.0), fmt_num(v_range.1))),
-                );
-            }
-        }
-        entry.insert("center_x".to_owned(), serde_json::json!(mob.center.0));
-        entry.insert("center_y".to_owned(), serde_json::json!(mob.center.1));
-        entry.insert("center_z".to_owned(), serde_json::json!(mob.center_z));
-        if let Some(expression) =
-            share_opacity_expression(*share, *appear, *end, group_start_ticks, group_len_ticks)
+        if let ThreeDGeom::Axes {
+            x_range,
+            y_range,
+            z_range,
+        } = geom
         {
-            entry.insert("opacity".to_owned(), serde_json::json!(expression));
+            params["axes"] = serde_json::json!(true);
+            axes_ranges(&mut params, *x_range, *y_range, *z_range);
         }
-        entries.push(serde_json::Value::Object(entry));
+        let opacity_expr =
+            share_opacity_expression(*share, *appear, *end, group_start_ticks, group_len_ticks);
+        for mut entry in three_d_entries(geom, mob) {
+            if let Some(expression) = &opacity_expr {
+                entry.insert("opacity".to_owned(), serde_json::json!(expression));
+            }
+            entries.push(serde_json::Value::Object(entry));
+        }
     }
     params["objects"] = serde_json::Value::String(serde_json::Value::Array(entries).to_string());
     params
+}
+
+fn three_d_slot_count(kind: &Kind) -> usize {
+    match kind {
+        Kind::ThreeD {
+            geom: ThreeDGeom::Arrow { .. },
+        } => 2,
+        Kind::ThreeD { .. } => 1,
+        _ => 0,
+    }
+}
+
+type GroupChunk = Vec<(String, ShareKind, f64, f64)>;
+
+fn chunk_group_members(
+    members: &[(String, ShareKind, f64, f64)],
+    state: &State,
+) -> (Vec<GroupChunk>, usize) {
+    let mut chunks: Vec<GroupChunk> = Vec::new();
+    let mut current_slots = 0_usize;
+    let mut total_slots = 0_usize;
+    for member in members {
+        let slots = state
+            .mobjects
+            .get(&member.0)
+            .map_or(1, |mob| three_d_slot_count(&mob.kind).max(1));
+        if chunks.is_empty() || current_slots + slots > MAX_OBJECTS_PER_CLIP {
+            chunks.push(Vec::new());
+            current_slots = 0;
+        }
+        chunks
+            .last_mut()
+            .expect("chunks always has an entry after pushing")
+            .push(member.clone());
+        current_slots += slots;
+        total_slots += slots;
+    }
+    (chunks, total_slots)
 }
 
 /// Emit one shared-depth group as one or more math-3d clips: a group past the
@@ -2031,16 +2179,24 @@ fn emit_shared_depth_group(
     let end = group.members.iter().map(|m| m.3).fold(0.0_f64, f64::max);
     let start_ticks = secs_to_ticks(appear);
     let end_ticks = secs_to_ticks(end);
-    if group.members.len() > MAX_OBJECTS_PER_CLIP {
-        let chunks = group.members.len().div_ceil(MAX_OBJECTS_PER_CLIP);
+    let (chunks, total_slots) = chunk_group_members(&group.members, state);
+    if total_slots > MAX_OBJECTS_PER_CLIP {
+        let count_label = if total_slots == group.members.len() {
+            format!("{} 3D mobjects", group.members.len())
+        } else {
+            format!(
+                "{} 3D mobjects ({total_slots} objects)",
+                group.members.len()
+            )
+        };
         report.warn(
             pos.map_or(0, |p| p.0),
             pos.map_or(0, |p| p.1),
             format!(
-                "{} 3D mobjects are on screen together but one math-3d `objects` list holds at \
-                 most {MAX_OBJECTS_PER_CLIP} objects; split into {chunks} clips with the same \
+                "{count_label} are on screen together but one math-3d `objects` list holds at \
+                 most {MAX_OBJECTS_PER_CLIP} objects; split into {} clips with the same \
                  camera, so occlusion is only correct within each clip",
-                group.members.len()
+                chunks.len()
             ),
             pos.map_or("", |p| p.2.as_str()),
         );
@@ -2059,12 +2215,7 @@ fn emit_shared_depth_group(
         );
     }
     let initial_camera = clip_camera.initial;
-    for chunk in group.members.chunks(MAX_OBJECTS_PER_CLIP) {
-        let track_name = chunk
-            .iter()
-            .map(|m| m.0.as_str())
-            .collect::<Vec<&str>>()
-            .join(" + ");
+    for chunk in &chunks {
         let params = three_d_group_params(
             chunk,
             state,
@@ -2072,51 +2223,77 @@ fn emit_shared_depth_group(
             start_ticks.0,
             end_ticks.0 - start_ticks.0,
         );
-        *track_index += 1;
-        *clip_index += 1;
-        let track_id = TrackId(*track_index);
-        let clip_id = ClipId(*clip_index);
-        Command::AddTrack {
-            track: Track::new(track_id, track_name),
-            index: usize::try_from(*track_index - 1).unwrap_or(usize::MAX),
-        }
-        .apply(project)?;
-        let clip = Clip {
-            maintain_pitch: true,
-            link_group: None,
+        emit_shared_depth_chunk(
+            chunk,
+            params,
+            (start_ticks, end_ticks),
+            &clip_camera.keyframes,
+            track_index,
+            clip_index,
+            project,
+        )?;
+    }
+    Ok(())
+}
+
+fn emit_shared_depth_chunk(
+    chunk: &[(String, ShareKind, f64, f64)],
+    params: serde_json::Value,
+    range: (Time, Time),
+    keyframes: &[(Target, Time, f64, Interpolation)],
+    track_index: &mut u64,
+    clip_index: &mut u64,
+    project: &mut Project,
+) -> Result<(), ImportError> {
+    let track_name = chunk
+        .iter()
+        .map(|m| m.0.as_str())
+        .collect::<Vec<&str>>()
+        .join(" + ");
+    *track_index += 1;
+    *clip_index += 1;
+    let track_id = TrackId(*track_index);
+    let clip_id = ClipId(*clip_index);
+    Command::AddTrack {
+        track: Track::new(track_id, track_name),
+        index: usize::try_from(*track_index - 1).unwrap_or(usize::MAX),
+    }
+    .apply(project)?;
+    let clip = Clip {
+        maintain_pitch: true,
+        link_group: None,
+        id: clip_id,
+        kind: ClipKind::Plugin {
+            plugin_id: MATH_3D_PLUGIN.to_owned(),
+            params,
+        },
+        range: TimeRange::new(range.0, range.1)?,
+        source_offset: Time(0),
+        time_map: animathio_core::ClipTimeMap::default(),
+        fit: animathio_core::Fit::Stretch,
+        // A raster-source frame fills the canvas; the objects live in params.
+        transform: Transform::default(),
+        params: BTreeMap::new(),
+        effects: Vec::new(),
+        audio_effects: Vec::new(),
+        animations: Vec::new(),
+    };
+    Command::AddClip {
+        track: track_id,
+        clip,
+    }
+    .apply(project)?;
+    for (target, time, value, interpolation) in keyframes {
+        Command::AddKeyframe {
             id: clip_id,
-            kind: ClipKind::Plugin {
-                plugin_id: MATH_3D_PLUGIN.to_owned(),
-                params,
+            target: target.clone(),
+            time: *time,
+            keyframe: Keyframe {
+                value: (*value).into(),
+                interpolation: *interpolation,
             },
-            range: TimeRange::new(start_ticks, end_ticks)?,
-            source_offset: Time(0),
-            time_map: animathio_core::ClipTimeMap::default(),
-            fit: animathio_core::Fit::Stretch,
-            // A raster-source frame fills the canvas; the objects live in params.
-            transform: Transform::default(),
-            params: BTreeMap::new(),
-            effects: Vec::new(),
-            audio_effects: Vec::new(),
-            animations: Vec::new(),
-        };
-        Command::AddClip {
-            track: track_id,
-            clip,
         }
         .apply(project)?;
-        for (target, time, value, interpolation) in &clip_camera.keyframes {
-            Command::AddKeyframe {
-                id: clip_id,
-                target: target.clone(),
-                time: *time,
-                keyframe: Keyframe {
-                    value: (*value).into(),
-                    interpolation: *interpolation,
-                },
-            }
-            .apply(project)?;
-        }
     }
     Ok(())
 }
@@ -2323,7 +2500,34 @@ fn build_project(
             }
         }
 
+        let uses_objects_list = matches!(
+            mob.kind,
+            Kind::ThreeD {
+                geom: ThreeDGeom::Arrow { .. },
+            }
+        );
+        let mut warned_arrow_center = false;
         for event in state.events.iter().filter(|e| e.clip == *name) {
+            let is_center_param = matches!(
+                &event.target,
+                Target::Param(param)
+                    if param == "center_x" || param == "center_y" || param == "center_z"
+            );
+            if uses_objects_list && is_center_param {
+                if !warned_arrow_center && !kept_3d.contains_key(name.as_str()) {
+                    warned_arrow_center = true;
+                    report.warn(
+                        pos.map_or(0, |p| p.0),
+                        pos.map_or(0, |p| p.1),
+                        format!(
+                            "3D mobject `{name}` cannot animate its position: Arrow3D uses a \
+                             two-object math-3d list where flat center keyframes do not apply"
+                        ),
+                        pos.map_or("", |p| p.2.as_str()),
+                    );
+                }
+                continue;
+            }
             let local_seconds = (event.time - appear).max(0.0);
             Command::AddKeyframe {
                 id: clip_id,
@@ -2456,33 +2660,109 @@ fn three_d_params(geom: &ThreeDGeom, mob: &Mobject, camera: &CameraState) -> ser
         "theta": camera.theta,
         "zoom": camera.zoom,
         "spin": camera.spin,
-        "center_x": mob.center.0,
-        "center_y": mob.center.1,
-        "center_z": mob.center_z,
     });
-    let object = match geom {
-        ThreeDGeom::Axes {
-            x_range,
-            y_range,
-            z_range,
-        } => {
-            params["axes"] = serde_json::json!(true);
-            params["object"] = serde_json::json!("none");
-            axes_ranges(&mut params, *x_range, *y_range, *z_range);
-            return params;
+    if let ThreeDGeom::Axes {
+        x_range,
+        y_range,
+        z_range,
+    } = geom
+    {
+        params["axes"] = serde_json::json!(true);
+        axes_ranges(&mut params, *x_range, *y_range, *z_range);
+    }
+    let mut entries = three_d_entries(geom, mob);
+    if let Some(entry) = (entries.len() == 1).then(|| entries.pop()).flatten() {
+        if let Some(map) = params.as_object_mut() {
+            map.extend(entry);
         }
+    } else {
+        let list = entries.into_iter().map(serde_json::Value::Object).collect();
+        params["objects"] = serde_json::Value::String(serde_json::Value::Array(list).to_string());
+    }
+    params
+}
+
+#[allow(clippy::too_many_lines)] // One arm per 3D primitive keeps the mapping together.
+fn three_d_entries(
+    geom: &ThreeDGeom,
+    mob: &Mobject,
+) -> Vec<serde_json::Map<String, serde_json::Value>> {
+    let center = (mob.center.0, mob.center.1, mob.center_z);
+    match geom {
+        ThreeDGeom::Axes { .. } => vec![object_entry("none", center)],
         ThreeDGeom::Sphere { radius } => {
-            params["size"] = serde_json::json!(radius * mob.scale);
-            "sphere"
+            let mut entry = object_entry("sphere", center);
+            entry.insert("size".to_owned(), serde_json::json!(radius * mob.scale));
+            vec![entry]
         }
         ThreeDGeom::Cube { side } => {
-            params["size"] = serde_json::json!(side * mob.scale);
-            "cube"
+            let mut entry = object_entry("cube", center);
+            entry.insert("size".to_owned(), serde_json::json!(side * mob.scale));
+            vec![entry]
         }
         ThreeDGeom::Torus { major, minor } => {
-            params["size"] = serde_json::json!(major * mob.scale);
-            params["tube_radius"] = serde_json::json!(minor.unwrap_or(major / 4.0) * mob.scale);
-            "torus"
+            let mut entry = object_entry("torus", center);
+            entry.insert("size".to_owned(), serde_json::json!(major * mob.scale));
+            entry.insert(
+                "tube_radius".to_owned(),
+                serde_json::json!(minor.unwrap_or(major / 4.0) * mob.scale),
+            );
+            vec![entry]
+        }
+        ThreeDGeom::Cylinder {
+            radius,
+            height,
+            direction,
+        } => vec![cylinder_entry(
+            *radius * mob.scale,
+            *height * mob.scale,
+            *direction,
+            center,
+        )],
+        ThreeDGeom::Cone {
+            base_radius,
+            height,
+            direction,
+        } => vec![cone_entry(
+            *base_radius * mob.scale,
+            *height * mob.scale,
+            *direction,
+            center,
+        )],
+        ThreeDGeom::Prism { dimensions } => vec![prism_entry(
+            (
+                dimensions.0 * mob.scale,
+                dimensions.1 * mob.scale,
+                dimensions.2 * mob.scale,
+            ),
+            center,
+        )],
+        ThreeDGeom::Line {
+            direction,
+            length,
+            thickness,
+        } => vec![line_3d_entry(
+            *thickness * mob.scale,
+            *length * mob.scale,
+            *direction,
+            center,
+        )],
+        ThreeDGeom::Arrow {
+            direction,
+            length,
+            thickness,
+            tip_height,
+            tip_radius,
+        } => {
+            let scaled_len = length * mob.scale;
+            let tip_h = tip_height.min(length * 0.5) * mob.scale;
+            let shaft_len = scaled_len - tip_h;
+            let shaft_center = offset_point(center, *direction, -0.5 * tip_h);
+            let tip_center = offset_point(center, *direction, 0.5 * shaft_len);
+            vec![
+                line_3d_entry(*thickness * mob.scale, shaft_len, *direction, shaft_center),
+                cone_entry(*tip_radius * mob.scale, tip_h, *direction, tip_center),
+            ]
         }
         ThreeDGeom::Surface {
             x_expr,
@@ -2490,19 +2770,263 @@ fn three_d_params(geom: &ThreeDGeom, mob: &Mobject, camera: &CameraState) -> ser
             z_expr,
             u_range,
             v_range,
-        } => {
-            params["x_expr"] = serde_json::json!(x_expr);
-            params["y_expr"] = serde_json::json!(y_expr);
-            params["z_expr"] = serde_json::json!(z_expr);
-            params["u_range"] =
-                serde_json::json!(format!("{}, {}", fmt_num(u_range.0), fmt_num(u_range.1)));
-            params["v_range"] =
-                serde_json::json!(format!("{}, {}", fmt_num(v_range.0), fmt_num(v_range.1)));
-            "parametric"
-        }
+        } => vec![parametric_entry(
+            x_expr,
+            y_expr,
+            z_expr,
+            &format!("{}, {}", fmt_num(u_range.0), fmt_num(u_range.1)),
+            &format!("{}, {}", fmt_num(v_range.0), fmt_num(v_range.1)),
+            center,
+        )],
+    }
+}
+
+fn object_entry(kind: &str, center: (f64, f64, f64)) -> serde_json::Map<String, serde_json::Value> {
+    let mut entry = serde_json::Map::new();
+    entry.insert("object".to_owned(), serde_json::json!(kind));
+    entry.insert("center_x".to_owned(), serde_json::json!(center.0));
+    entry.insert("center_y".to_owned(), serde_json::json!(center.1));
+    entry.insert("center_z".to_owned(), serde_json::json!(center.2));
+    entry
+}
+
+fn parametric_entry(
+    x_expr: &str,
+    y_expr: &str,
+    z_expr: &str,
+    u_range: &str,
+    v_range: &str,
+    center: (f64, f64, f64),
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut entry = object_entry("parametric", center);
+    entry.insert("x_expr".to_owned(), serde_json::json!(x_expr));
+    entry.insert("y_expr".to_owned(), serde_json::json!(y_expr));
+    entry.insert("z_expr".to_owned(), serde_json::json!(z_expr));
+    entry.insert("u_range".to_owned(), serde_json::json!(u_range));
+    entry.insert("v_range".to_owned(), serde_json::json!(v_range));
+    entry
+}
+
+fn is_z_aligned(dir: (f64, f64, f64)) -> bool {
+    dir.0.abs() <= 1e-9 && dir.1.abs() <= 1e-9
+}
+
+fn offset_point(center: (f64, f64, f64), dir: (f64, f64, f64), distance: f64) -> (f64, f64, f64) {
+    (
+        center.0 + dir.0 * distance,
+        center.1 + dir.1 * distance,
+        center.2 + dir.2 * distance,
+    )
+}
+
+fn cylinder_entry(
+    radius: f64,
+    height: f64,
+    direction: (f64, f64, f64),
+    center: (f64, f64, f64),
+) -> serde_json::Map<String, serde_json::Value> {
+    if is_z_aligned(direction) {
+        let mut entry = object_entry("cylinder", center);
+        entry.insert("size".to_owned(), serde_json::json!(radius));
+        entry.insert("height".to_owned(), serde_json::json!(height));
+        return entry;
+    }
+    let (e1, e2) = basis_for_axis(direction);
+    let half_h = 0.5 * height;
+    let radial_u = "cos(u) * (3 - abs(v - 1) - abs(v - 2)) / 2";
+    let radial_v = "sin(u) * (3 - abs(v - 1) - abs(v - 2)) / 2";
+    let axial = "(abs(v - 1) - abs(v - 2))";
+    let x_expr = format_linear_expr(&[
+        (radius * e1.0, radial_u),
+        (radius * e2.0, radial_v),
+        (half_h * direction.0, axial),
+    ]);
+    let y_expr = format_linear_expr(&[
+        (radius * e1.1, radial_u),
+        (radius * e2.1, radial_v),
+        (half_h * direction.1, axial),
+    ]);
+    let z_expr = format_linear_expr(&[
+        (radius * e1.2, radial_u),
+        (radius * e2.2, radial_v),
+        (half_h * direction.2, axial),
+    ]);
+    let u_range = format!("0, {}", fmt_num(std::f64::consts::TAU));
+    parametric_entry(&x_expr, &y_expr, &z_expr, &u_range, "0, 3", center)
+}
+
+fn cone_entry(
+    base_radius: f64,
+    height: f64,
+    direction: (f64, f64, f64),
+    center: (f64, f64, f64),
+) -> serde_json::Map<String, serde_json::Value> {
+    if is_z_aligned(direction) && direction.2 > 0.0 {
+        let mut entry = object_entry("cone", center);
+        entry.insert("size".to_owned(), serde_json::json!(base_radius));
+        entry.insert("height".to_owned(), serde_json::json!(height));
+        return entry;
+    }
+    let (e1, e2) = basis_for_axis(direction);
+    let half_h = 0.5 * height;
+    let radial_u = "cos(u) * (1 - abs(v - 1))";
+    let radial_v = "sin(u) * (1 - abs(v - 1))";
+    let axial = "(v - 2 + abs(v - 1))";
+    let x_expr = format_linear_expr(&[
+        (base_radius * e1.0, radial_u),
+        (base_radius * e2.0, radial_v),
+        (half_h * direction.0, axial),
+    ]);
+    let y_expr = format_linear_expr(&[
+        (base_radius * e1.1, radial_u),
+        (base_radius * e2.1, radial_v),
+        (half_h * direction.1, axial),
+    ]);
+    let z_expr = format_linear_expr(&[
+        (base_radius * e1.2, radial_u),
+        (base_radius * e2.2, radial_v),
+        (half_h * direction.2, axial),
+    ]);
+    let u_range = format!("0, {}", fmt_num(std::f64::consts::TAU));
+    parametric_entry(&x_expr, &y_expr, &z_expr, &u_range, "0, 2", center)
+}
+
+fn prism_entry(
+    dimensions: (f64, f64, f64),
+    center: (f64, f64, f64),
+) -> serde_json::Map<String, serde_json::Value> {
+    let (dx, dy, dz) = dimensions;
+    if (dx - dy).abs() <= 1e-9 && (dy - dz).abs() <= 1e-9 {
+        let mut entry = object_entry("cube", center);
+        entry.insert("size".to_owned(), serde_json::json!(dx));
+        return entry;
+    }
+    let (hx, hy, hz) = (0.5 * dx, 0.5 * dy, 0.5 * dz);
+    let x_expr = format_linear_expr(&[(
+        hx,
+        "(1 - u + abs(u - 1) + abs(u - 2) - abs(u - 3)) * (3 - abs(v - 1) - abs(v - 2)) / 2",
+    )]);
+    let y_expr = format_linear_expr(&[(
+        hy,
+        "(u - 3 - abs(u - 1) + abs(u - 2) + abs(u - 3)) * (3 - abs(v - 1) - abs(v - 2)) / 2",
+    )]);
+    let z_expr = format_linear_expr(&[(hz, "(abs(v - 1) - abs(v - 2))")]);
+    parametric_entry(&x_expr, &y_expr, &z_expr, "0, 4", "0, 3", center)
+}
+
+fn line_3d_entry(
+    thickness: f64,
+    length: f64,
+    direction: (f64, f64, f64),
+    center: (f64, f64, f64),
+) -> serde_json::Map<String, serde_json::Value> {
+    if is_z_aligned(direction) {
+        let mut entry = object_entry("cylinder", center);
+        entry.insert("size".to_owned(), serde_json::json!(thickness));
+        entry.insert("height".to_owned(), serde_json::json!(length));
+        return entry;
+    }
+    let (e1, e2) = basis_for_axis(direction);
+    let half_len = 0.5 * length;
+    // Same capped sweep as `cylinder_entry`: v in [1, 2] is the wall and the
+    // outer quarters pinch the radius to zero, closing the ends. Manim's
+    // Line3D inherits Cylinder's show_ends=True, which the z-aligned fast
+    // path already gets from the plugin's native capped cylinder.
+    let radial_u = "cos(u) * (3 - abs(v - 1) - abs(v - 2)) / 2";
+    let radial_v = "sin(u) * (3 - abs(v - 1) - abs(v - 2)) / 2";
+    let axial = "(abs(v - 1) - abs(v - 2))";
+    let x_expr = format_linear_expr(&[
+        (thickness * e1.0, radial_u),
+        (thickness * e2.0, radial_v),
+        (half_len * direction.0, axial),
+    ]);
+    let y_expr = format_linear_expr(&[
+        (thickness * e1.1, radial_u),
+        (thickness * e2.1, radial_v),
+        (half_len * direction.1, axial),
+    ]);
+    let z_expr = format_linear_expr(&[
+        (thickness * e1.2, radial_u),
+        (thickness * e2.2, radial_v),
+        (half_len * direction.2, axial),
+    ]);
+    let u_range = format!("0, {}", fmt_num(std::f64::consts::TAU));
+    parametric_entry(&x_expr, &y_expr, &z_expr, &u_range, "0, 3", center)
+}
+
+fn basis_for_axis(d: (f64, f64, f64)) -> ((f64, f64, f64), (f64, f64, f64)) {
+    let helper = if d.2.abs() < 0.9 {
+        (0.0, 0.0, 1.0)
+    } else {
+        (1.0, 0.0, 0.0)
     };
-    params["object"] = serde_json::json!(object);
-    params
+    let e1 = normalize3(cross3(d, helper));
+    let e2 = normalize3(cross3(d, e1));
+    (e1, e2)
+}
+
+fn cross3(a: (f64, f64, f64), b: (f64, f64, f64)) -> (f64, f64, f64) {
+    (
+        a.1 * b.2 - a.2 * b.1,
+        a.2 * b.0 - a.0 * b.2,
+        a.0 * b.1 - a.1 * b.0,
+    )
+}
+
+fn normalize3(v: (f64, f64, f64)) -> (f64, f64, f64) {
+    let len = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt();
+    if len > 1e-12 && len.is_finite() {
+        (v.0 / len, v.1 / len, v.2 / len)
+    } else {
+        (0.0, 0.0, 1.0)
+    }
+}
+
+fn format_linear_expr(terms: &[(f64, &str)]) -> String {
+    let mut out = String::new();
+    for &(coeff, factor) in terms {
+        if !coeff.is_finite() || coeff.abs() <= 1e-12 {
+            continue;
+        }
+        let mag = fmt_clean(coeff.abs());
+        if mag == "0" {
+            continue;
+        }
+        if out.is_empty() {
+            if coeff < 0.0 {
+                out.push('-');
+            }
+        } else if coeff < 0.0 {
+            out.push_str(" - ");
+        } else {
+            out.push_str(" + ");
+        }
+        if factor == "1" {
+            out.push_str(&mag);
+        } else if mag == "1" {
+            out.push_str(factor);
+        } else {
+            out.push_str(&mag);
+            out.push_str(" * ");
+            out.push_str(factor);
+        }
+    }
+    if out.is_empty() {
+        out.push('0');
+    }
+    out
+}
+
+fn fmt_clean(value: f64) -> String {
+    if !value.is_finite() || value.abs() < 1e-12 {
+        return "0".to_owned();
+    }
+    let rounded = (value * 1e9).round() / 1e9;
+    if rounded.abs() < 1e-12 {
+        fmt_num(value)
+    } else {
+        fmt_num(rounded)
+    }
 }
 
 /// Write the axis ranges the script gave, as `math-3d` range strings; ranges

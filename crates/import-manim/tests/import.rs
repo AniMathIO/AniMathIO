@@ -1124,8 +1124,8 @@ fn keeps_one_clean_warning_for_unmapped_3d_mobjects() {
     let source = r"
 class S(ThreeDScene):
     def construct(self):
-        tube = Cylinder(radius=1, height=2)
-        self.add(tube)
+        curve = ParametricFunction(lambda t: (t, t, t))
+        self.add(curve)
         self.wait(1)
 ";
     let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
@@ -1134,7 +1134,7 @@ class S(ThreeDScene):
     assert!(
         warnings[0]
             .message
-            .contains("3D mobject `Cylinder` is not supported by the math-3d mapping"),
+            .contains("3D mobject `ParametricFunction` is not supported by the math-3d mapping"),
         "got {:?}",
         warnings[0].message
     );
@@ -2059,4 +2059,353 @@ class S(ThreeDScene):
             .any(|w| w.message.contains("Surface") && w.message.contains("out of range")),
         "expected non-finite literal warning: {warnings:?}"
     );
+}
+
+#[test]
+fn maps_cylinder_defaults_scaling_and_tilted_direction() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        default_cyl = Cylinder()
+        scaled_cyl = Cylinder(radius=0.5, height=3).shift([1, 2, -1]).scale(2)
+        tilted_cyl = Cylinder(radius=0.5, height=4, direction=RIGHT)
+        self.add(default_cyl)
+        self.wait(1)
+        self.remove(default_cyl)
+        self.add(scaled_cyl)
+        self.wait(1)
+        self.remove(scaled_cyl)
+        self.add(tilted_cyl)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    let (_, params) = plugin_params(&project, "default_cyl");
+    assert_eq!(params["object"], "cylinder");
+    assert_json_close(&params, "/size", 1.0);
+    assert_json_close(&params, "/height", 2.0);
+
+    let (_, params) = plugin_params(&project, "scaled_cyl");
+    assert_eq!(params["object"], "cylinder");
+    assert_json_close(&params, "/size", 1.0);
+    assert_json_close(&params, "/height", 6.0);
+    assert_json_close(&params, "/center_x", 1.0);
+    assert_json_close(&params, "/center_y", 2.0);
+    assert_json_close(&params, "/center_z", -1.0);
+
+    let (_, params) = plugin_params(&project, "tilted_cyl");
+    assert_eq!(params["object"], "parametric");
+    assert_eq!(params["v_range"], "0, 3");
+    assert!(params["x_expr"].as_str().unwrap().contains("2 * "));
+    assert!(params["y_expr"].as_str().unwrap().contains("0.5 * cos(u)"));
+}
+
+#[test]
+fn maps_cone_defaults_and_tilted_direction() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        default_cone = Cone()
+        tilted_cone = Cone(base_radius=1.5, height=2.5, direction=UP).shift(OUT)
+        diagonal_cone = Cone(base_radius=1.2, height=2.0, direction=[3, 4, 0])
+        self.add(default_cone)
+        self.wait(1)
+        self.remove(default_cone)
+        self.add(tilted_cone)
+        self.wait(1)
+        self.remove(tilted_cone)
+        self.add(diagonal_cone)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    // Manim Cone defaults to base_radius=1, height=1 (distinct from math-3d's height=2).
+    // Manim's Cone is apex-at-origin: the base sits at -height * direction, so the
+    // bbox center (what move_to/shift target) is at -(height/2) * direction and a
+    // bare Cone() centers at (0, 0, -0.5) with apex at the origin.
+    let (_, params) = plugin_params(&project, "default_cone");
+    assert_eq!(params["object"], "cone");
+    assert_json_close(&params, "/size", 1.0);
+    assert_json_close(&params, "/height", 1.0);
+    assert_json_close(&params, "/center_z", -0.5);
+
+    let (_, params) = plugin_params(&project, "tilted_cone");
+    assert_eq!(params["object"], "parametric");
+    assert_eq!(params["v_range"], "0, 2");
+    assert!(params["y_expr"].as_str().unwrap().contains("1.25 * "));
+    assert!(params["x_expr"].as_str().unwrap().contains("1.5 * cos(u)"));
+    // Natural center -(2.5/2) * UP = (0, -1.25, 0): apex at the origin, base at
+    // y = -2.5, like Manim. .shift(OUT) then adds z + 1, moving the bbox center.
+    assert_json_close(&params, "/center_x", 0.0);
+    assert_json_close(&params, "/center_y", -1.25);
+    assert_json_close(&params, "/center_z", 1.0);
+
+    // A non-z-aligned direction keeps the parametric path; the natural center is
+    // -(height/2) along the normalized direction ([3, 4, 0] -> (0.6, 0.8, 0)).
+    let (_, params) = plugin_params(&project, "diagonal_cone");
+    assert_eq!(params["object"], "parametric");
+    assert_json_close(&params, "/center_x", -0.6);
+    assert_json_close(&params, "/center_y", -0.8);
+    assert_json_close(&params, "/center_z", 0.0);
+}
+
+#[test]
+fn maps_prism_dimensions_and_uniform_cube_fast_path() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        default_prism = Prism()
+        cubic_prism = Prism(dimensions=[2, 2, 2]).scale(0.5)
+        self.add(default_prism)
+        self.wait(1)
+        self.remove(default_prism)
+        self.add(cubic_prism)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    // Manim Prism defaults to dimensions=[3, 2, 1].
+    let (_, params) = plugin_params(&project, "default_prism");
+    assert_eq!(params["object"], "parametric");
+    assert_eq!(params["u_range"], "0, 4");
+    assert_eq!(params["v_range"], "0, 3");
+    assert!(params["x_expr"].as_str().unwrap().starts_with("1.5 * "));
+    assert!(!params["y_expr"].as_str().unwrap().starts_with("1 * "));
+    assert!(params["z_expr"].as_str().unwrap().starts_with("0.5 * "));
+
+    let (_, params) = plugin_params(&project, "cubic_prism");
+    assert_eq!(params["object"], "cube");
+    assert_json_close(&params, "/size", 1.0);
+}
+
+#[test]
+fn maps_dot3d_point_and_radius_defaults() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        origin_dot = Dot3D()
+        placed_dot = Dot3D([1, -2, 3], radius=0.15)
+        self.add(origin_dot)
+        self.wait(1)
+        self.remove(origin_dot)
+        self.add(placed_dot)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    let (_, params) = plugin_params(&project, "origin_dot");
+    assert_eq!(params["object"], "sphere");
+    assert_json_close(&params, "/size", 0.08);
+    assert_json_close(&params, "/center_x", 0.0);
+    assert_json_close(&params, "/center_y", 0.0);
+    assert_json_close(&params, "/center_z", 0.0);
+
+    let (_, params) = plugin_params(&project, "placed_dot");
+    assert_eq!(params["object"], "sphere");
+    assert_json_close(&params, "/size", 0.15);
+    assert_json_close(&params, "/center_x", 1.0);
+    assert_json_close(&params, "/center_y", -2.0);
+    assert_json_close(&params, "/center_z", 3.0);
+}
+
+#[test]
+fn maps_line3d_defaults_endpoints_and_z_aligned_fast_path() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        horiz = Line3D()
+        vert = Line3D([0, 0, 0], [0, 0, 4], thickness=0.05)
+        shifted = Line3D([1, 2, 3], [3, 2, 3])
+        self.add(horiz)
+        self.wait(1)
+        self.remove(horiz)
+        self.add(vert)
+        self.wait(1)
+        self.remove(vert)
+        self.add(shifted)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    let (_, params) = plugin_params(&project, "horiz");
+    assert_eq!(params["object"], "parametric");
+    // The tilted tube is capped like the z-aligned native cylinder: v in [1, 2]
+    // sweeps the wall, the outer quarters pinch the radius to zero.
+    assert_eq!(params["x_expr"], "(abs(v - 1) - abs(v - 2))");
+    assert_eq!(params["v_range"], "0, 3");
+    assert_json_close(&params, "/center_x", 0.0);
+
+    let (_, params) = plugin_params(&project, "vert");
+    assert_eq!(params["object"], "cylinder");
+    assert_json_close(&params, "/size", 0.05);
+    assert_json_close(&params, "/height", 4.0);
+    assert_json_close(&params, "/center_z", 2.0);
+
+    let (_, params) = plugin_params(&project, "shifted");
+    assert_eq!(params["object"], "parametric");
+    assert_json_close(&params, "/center_x", 2.0);
+    assert_json_close(&params, "/center_y", 2.0);
+    assert_json_close(&params, "/center_z", 3.0);
+}
+
+#[test]
+fn maps_arrow3d_shaft_and_cone_tip_and_warns_on_solo_animated_center() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        horiz = Arrow3D()
+        vert = Arrow3D([0, 0, 0], [0, 0, 2])
+        self.add(horiz)
+        self.wait(1)
+        self.remove(horiz)
+        self.add(vert)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    let (_, params) = plugin_params(&project, "horiz");
+    let objs = group_objects(&params);
+    assert_eq!(objs.len(), 2);
+    assert_eq!(objs[0]["object"], "parametric");
+    assert_eq!(objs[0]["v_range"], "0, 3");
+    assert_json_close(&objs[0], "/center_x", -0.15);
+    assert_eq!(objs[1]["object"], "parametric");
+    assert_eq!(objs[1]["v_range"], "0, 2");
+    assert_json_close(&objs[1], "/center_x", 0.85);
+
+    let (_, params) = plugin_params(&project, "vert");
+    let objs = group_objects(&params);
+    assert_eq!(objs.len(), 2);
+    assert_eq!(objs[0]["object"], "cylinder");
+    assert_json_close(&objs[0], "/size", 0.02);
+    assert_json_close(&objs[0], "/height", 1.7);
+    assert_json_close(&objs[0], "/center_z", 0.85);
+    assert_eq!(objs[1]["object"], "cone");
+    assert_json_close(&objs[1], "/size", 0.08);
+    assert_json_close(&objs[1], "/height", 0.3);
+    assert_json_close(&objs[1], "/center_z", 1.85);
+
+    let animated = r"
+class S(ThreeDScene):
+    def construct(self):
+        arr = Arrow3D()
+        self.play(arr.animate.shift(RIGHT))
+        self.wait(1)
+";
+    let (project, _, report) =
+        import_manim_with_options(animated, &ManimOptions::default()).unwrap();
+    project.validate().unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].message.contains("Arrow3D") && warnings[0].message.contains("position"),
+        "got {:?}",
+        warnings[0].message
+    );
+}
+
+#[test]
+fn groups_all_new_3d_primitives_with_a_sphere_and_resolves_through_math_3d() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        self.set_camera_orientation(phi=65 * DEGREES, theta=-45 * DEGREES)
+        ball = Sphere(radius=0.6).shift([-2, 0, 0])
+        cyl = Cylinder(radius=0.4, height=1.5, direction=RIGHT).shift([0, 2, 0])
+        cone = Cone(base_radius=0.5, height=1.2).shift([2, 0, 0])
+        prism = Prism(dimensions=[1.2, 0.8, 0.5]).shift([0, -2, 0])
+        dot = Dot3D([1, 1, 1], radius=0.1)
+        line = Line3D([-1, -1, 0], [1, 1, 1], thickness=0.03)
+        arrow = Arrow3D([0, 0, -1], [0, 0, 1])
+        self.add(ball, cyl, cone, prism, dot, line)
+        self.play(Create(arrow))
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    let clips = tracks(&project);
+    assert_eq!(clips.len(), 1);
+    let (_, params) = plugin_params(&project, "ball + cyl + cone + prism + dot + line + arrow");
+    let objs = group_objects(&params);
+    // 6 single-entry primitives + 2 entries (shaft + tip) for Arrow3D.
+    assert_eq!(objs.len(), 8);
+    assert_eq!(objs[0]["object"], "sphere");
+    assert_eq!(objs[1]["object"], "parametric");
+    assert_eq!(objs[2]["object"], "cone");
+    assert_eq!(objs[3]["object"], "parametric");
+    assert_eq!(objs[4]["object"], "sphere");
+    assert_eq!(objs[5]["object"], "parametric");
+    assert_eq!(objs[6]["object"], "cylinder");
+    assert_eq!(objs[7]["object"], "cone");
+    assert_eq!(objs[6]["opacity"], "(t - 0) / 1");
+    assert_eq!(objs[7]["opacity"], "(t - 0) / 1");
+
+    // Verify that `org.animathio.math-3d` accepts and rasterizes every emitted entry.
+    let scene = animathio_core::evaluate(&project, Time(ticks(1.5)));
+    let resolved = animathio_plugin_host::test_support::resolve(&scene, (160, 90));
+    assert_eq!(resolved.clips.len(), 1);
+    assert!(
+        matches!(&resolved.clips[0].kind, ClipKind::Raster(_)),
+        "expected math-3d to render all mapped primitives, got {:?}",
+        resolved.clips[0].kind
+    );
+}
+
+#[test]
+fn splits_arrow3d_groups_by_object_slot_count_and_warns_on_bad_args() {
+    let mut script = String::from("class S(ThreeDScene):\n    def construct(self):\n");
+    let names: Vec<String> = (0..9).map(|i| format!("a{i}")).collect();
+    for name in &names {
+        let _ = writeln!(script, "        {name} = Arrow3D()");
+    }
+    let _ = writeln!(script, "        self.add({})", names.join(", "));
+    let _ = writeln!(script, "        self.wait(1)");
+    let (project, _, report) =
+        import_manim_with_options(&script, &ManimOptions::default()).unwrap();
+    project.validate().unwrap();
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].message.contains("at most 16 objects")
+            && warnings[0].message.contains("split into 2 clips"),
+        "got {:?}",
+        warnings[0].message
+    );
+    let clips = tracks(&project);
+    assert_eq!(clips.len(), 2);
+    let (_, p1) = plugin_params(&project, "a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7");
+    let (_, p2) = plugin_params(&project, "a8");
+    assert_eq!(group_objects(&p1).len(), 16);
+    assert_eq!(group_objects(&p2).len(), 2);
+
+    let bad = r"
+class S(ThreeDScene):
+    def construct(self):
+        c = Cylinder(direction=ORIGIN)
+        p = Prism(dimensions=[1, 2])
+        l = Line3D([0, 0, 0], [0, 0, 0])
+        self.add(c, p, l)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(bad, &ManimOptions::default()).unwrap();
+    assert!(tracks(&project).is_empty());
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(warnings[0].message.contains("Cylinder"));
+    assert!(warnings[1].message.contains("Prism"));
+    assert!(warnings[2].message.contains("Line3D"));
 }
