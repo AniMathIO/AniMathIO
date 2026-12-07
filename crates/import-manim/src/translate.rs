@@ -2113,6 +2113,34 @@ fn three_d_slot_count(kind: &Kind) -> usize {
     }
 }
 
+type GroupChunk = Vec<(String, ShareKind, f64, f64)>;
+
+fn chunk_group_members(
+    members: &[(String, ShareKind, f64, f64)],
+    state: &State,
+) -> (Vec<GroupChunk>, usize) {
+    let mut chunks: Vec<GroupChunk> = Vec::new();
+    let mut current_slots = 0_usize;
+    let mut total_slots = 0_usize;
+    for member in members {
+        let slots = state
+            .mobjects
+            .get(&member.0)
+            .map_or(1, |mob| three_d_slot_count(&mob.kind).max(1));
+        if chunks.is_empty() || current_slots + slots > MAX_OBJECTS_PER_CLIP {
+            chunks.push(Vec::new());
+            current_slots = 0;
+        }
+        chunks
+            .last_mut()
+            .expect("chunks always has an entry after pushing")
+            .push(member.clone());
+        current_slots += slots;
+        total_slots += slots;
+    }
+    (chunks, total_slots)
+}
+
 /// Emit one shared-depth group as one or more math-3d clips: a group past the
 /// plugin's `objects` limit splits into same-camera chunks, with a warning
 /// saying occlusion is then only correct within each chunk. Members carry no
@@ -2137,25 +2165,7 @@ fn emit_shared_depth_group(
     let end = group.members.iter().map(|m| m.3).fold(0.0_f64, f64::max);
     let start_ticks = secs_to_ticks(appear);
     let end_ticks = secs_to_ticks(end);
-    let mut chunks: Vec<Vec<(String, ShareKind, f64, f64)>> = Vec::new();
-    let mut current_slots = 0_usize;
-    let mut total_slots = 0_usize;
-    for member in &group.members {
-        let slots = state
-            .mobjects
-            .get(&member.0)
-            .map_or(1, |mob| three_d_slot_count(&mob.kind).max(1));
-        if chunks.is_empty() || current_slots + slots > MAX_OBJECTS_PER_CLIP {
-            chunks.push(Vec::new());
-            current_slots = 0;
-        }
-        chunks
-            .last_mut()
-            .expect("chunks always has an entry after pushing")
-            .push(member.clone());
-        current_slots += slots;
-        total_slots += slots;
-    }
+    let (chunks, total_slots) = chunk_group_members(&group.members, state);
     if total_slots > MAX_OBJECTS_PER_CLIP {
         let count_label = if total_slots == group.members.len() {
             format!("{} 3D mobjects", group.members.len())
