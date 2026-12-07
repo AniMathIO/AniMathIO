@@ -131,6 +131,19 @@ jobs:
       - name: Flatpak cargo sources
         if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
         run: python3 scripts/check-flatpak-sources.py
+      # cargo's partial re-resolution (Renovate's `cargo update -p X
+      # --precise`, a hand-run `cargo update`, ...) can silently rewrite
+      # dependency-list refs in Cargo.lock onto older windows-family slots
+      # that exist for unrelated crates (sysinfo pins windows 0.57.0). A
+      # demoted gpu-allocator then compiles against a different windows crate
+      # than wgpu-hal and Windows CI fails inside wgpu-hal's dx12 backend
+      # (E0308/E0277 in dx12/suballocation.rs) while Linux never notices; the
+      # lockfile stays valid, so --locked checks cannot catch it. Pure Python,
+      # well under a second; the repair recipe is in
+      # docs/dependency-advisories.md.
+      - name: Windows lockfile windows-refs
+        if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
+        run: python3 scripts/check-windows-lock.py
       - name: Install Linux development headers
         if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
         run: |
