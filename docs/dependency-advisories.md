@@ -3,6 +3,9 @@
 Reviewed 2026-11-16 against all 15 tracked Cargo lockfiles, including plugins,
 fuzz targets and historical spikes. Run `scripts/check-advisories.sh` to repeat
 both RustSec scanners using the reason-bearing exceptions in `deny.toml`.
+Re-reviewed 2026-12-08 against all 20 tracked Cargo lockfiles at v2.8.1: the
+only new finding is RUSTSEC-2026-0543 (chrono unmaintained), covered by a new
+exception below.
 GitHub-only advisories must also be checked with the Dependabot alerts API;
 RustSec does not currently contain the grid GHSA.
 
@@ -24,8 +27,8 @@ GitHub has closed them before merge and rescan.
 The authoritative, reason-bearing exception list is in `deny.toml`. The
 reachability evidence below supplements that policy.
 
-There are 15 RustSec advisory IDs in the workspace (three vulnerability IDs
-and twelve maintenance notices), and three additional maintenance IDs in the
+There are 16 RustSec advisory IDs in the workspace (three vulnerability IDs
+and thirteen maintenance notices), and three additional maintenance IDs in the
 viewport spike. All have explicit exceptions; none is silently disabled by
 category. The grid GHSA adds one GitHub-only exception. Other lockfiles had
 no RustSec findings. Exceptions are not patched dependency versions and must
@@ -47,6 +50,26 @@ cannot supply external CSL styles or XML namespaces through this adapter.
 MiTeX receives `convert_math(source, None)`: its default specification comes
 from `mitex-spec-gen`'s compile-time `include_bytes!`, not project archive
 bytes. An upstream API migration is required to remove these dependencies.
+
+## chrono unmaintained via gpui-pre (RUSTSEC-2026-0543)
+
+Added 2026-12-08 after the daily Security Audit went red on 2026-12-05
+(serde_json, RUSTSEC-2026-0649/0650, was fixed by PR #464). The re-review with
+`scripts/check-advisories.sh` at v2.8.1 left chrono as the only open finding
+across all 20 lockfiles.
+
+RUSTSEC-2026-0543 is an unmaintained notice for chrono 0.4.45, not a
+vulnerability (RustSec suggests jiff or time as alternatives). `cargo tree -i
+chrono` resolves chrono 0.4.45 ← gpui-pre 0.3.15 ← the pinned GPUI stack
+(`gpui-pre-platform`, `gpui-base`, `gpui-component`, `gpui-kit-assets`) and
+nothing else: no shipped code calls chrono directly and no other tracked
+lockfile contains it. gpui-pre 0.3.16 no longer depends on chrono (it migrated
+to jiff; the crates.io dependency lists of 0.3.15 and 0.3.16 were compared).
+
+Renovate PR #461 updates the exact-pinned GPUI stack to `=0.3.16` and is
+blocked upstream until gpui-kit publishes a release pinning gpui-pre 0.3.16.
+Remove this exception when PR #461 merges; until then the daily audit stays
+green without hiding any vulnerability.
 
 ## Windows slot demotion guard
 
