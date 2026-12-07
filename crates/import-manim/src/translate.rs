@@ -1591,12 +1591,9 @@ fn mobject_geometry(decl: &MobjectDecl) -> MobGeometry {
             (1.0, 1.0),
             (0.0, 0.0, 0.0),
         ),
-        DeclKind::Unsupported3D { .. } => (
-            Kind::Unsupported3D,
-            IMAGE_SIZE,
-            (1.0, 1.0),
-            (0.0, 0.0, 0.0),
-        ),
+        DeclKind::Unsupported3D { .. } => {
+            (Kind::Unsupported3D, IMAGE_SIZE, (1.0, 1.0), (0.0, 0.0, 0.0))
+        }
     }
 }
 
@@ -2163,7 +2160,10 @@ fn emit_shared_depth_group(
         let count_label = if total_slots == group.members.len() {
             format!("{} 3D mobjects", group.members.len())
         } else {
-            format!("{} 3D mobjects ({total_slots} objects)", group.members.len())
+            format!(
+                "{} 3D mobjects ({total_slots} objects)",
+                group.members.len()
+            )
         };
         report.warn(
             pos.map_or(0, |p| p.0),
@@ -2766,11 +2766,7 @@ fn is_z_aligned(dir: (f64, f64, f64)) -> bool {
     dir.0.abs() <= 1e-9 && dir.1.abs() <= 1e-9
 }
 
-fn offset_point(
-    center: (f64, f64, f64),
-    dir: (f64, f64, f64),
-    distance: f64,
-) -> (f64, f64, f64) {
+fn offset_point(center: (f64, f64, f64), dir: (f64, f64, f64), distance: f64) -> (f64, f64, f64) {
     (
         center.0 + dir.0 * distance,
         center.1 + dir.1 * distance,

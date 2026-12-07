@@ -263,9 +263,13 @@ pub(crate) enum DeclKind {
         direction: (f64, f64, f64),
     },
     /// `Prism(dimensions=[dx, dy, dz])`.
-    Prism { dimensions: (f64, f64, f64) },
+    Prism {
+        dimensions: (f64, f64, f64),
+    },
     /// `Dot3D(point=p, radius=r)`.
-    Dot3D { radius: f64 },
+    Dot3D {
+        radius: f64,
+    },
     /// `Line3D(start=a, end=b, thickness=t)`.
     Line3D {
         start: (f64, f64, f64),
@@ -860,7 +864,10 @@ fn arrow3d_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl
     let (dx, dy, dz) = (end.0 - start.0, end.1 - start.1, end.2 - start.2);
     let len = (dx * dx + dy * dy + dz * dz).sqrt();
     if !len.is_finite() || len <= 1e-9 {
-        return unsupported_3d("Arrow3D", "`start` and `end` must be distinct finite points");
+        return unsupported_3d(
+            "Arrow3D",
+            "`start` and `end` must be distinct finite points",
+        );
     }
     MobjectDecl {
         kind: DeclKind::Arrow3D {
