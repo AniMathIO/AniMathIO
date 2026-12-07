@@ -853,7 +853,8 @@ pub struct PluginHost {
     font_data: Vec<u8>,
     typeset: Arc<TypesetEngine>,
     output_cache: LruCache<[u8; 32], VectorScene>,
-    /// Frames rendered by raster-source plugins, bounded by entries and pixel bytes.
+    /// Frames rendered by raster-source plugins, bounded by entries and pixel bytes, plus
+    /// one dedicated slot that retains a single oversized frame up to a hard ceiling.
     raster_cache: raster::RasterCache,
     cache_hits: AtomicUsize,
     cache_misses: AtomicUsize,
@@ -1435,7 +1436,10 @@ impl PluginHost {
     /// Execute a raster-source plugin under sandbox protection and return its RGBA8 frame.
     ///
     /// Memory and fuel scale with `canvas_size` (see [`SandboxLimits::max_raster_pixels`]);
-    /// frames are cached by component, parameters, time and size.
+    /// frames are cached by component, parameters, time and size. A frame larger than the
+    /// whole cache budget is retained alone in a dedicated slot, up to a hard ceiling (one
+    /// 8K RGBA frame), so oversized renders are reused; frames above the ceiling are never
+    /// retained.
     pub fn render_raster_clip(
         &mut self,
         plugin_id: &str,

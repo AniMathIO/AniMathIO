@@ -4,7 +4,9 @@
 //! `raster-source` interface (`render-frame`). Like pixel effects, every call runs in a fresh
 //! store whose memory and fuel scale with the requested pixel count, so a 4K frame gets a
 //! larger sandbox than a thumbnail while both stay bounded. Frames are cached by component,
-//! parameters, time and size in an LRU bounded by entries and bytes. A plugin that declares
+//! parameters, time and size in an LRU bounded by entries and bytes, plus a dedicated
+//! slot that retains one frame larger than the budget (up to a hard ceiling), so an 8K
+//! render is cached too. A plugin that declares
 //! the `asset-read` capability (API 1.5) also gets bounded reads of the assets its
 //! parameters name; see [`crate::asset_read`].
 
@@ -30,8 +32,14 @@ const RASTER_BASE_MEMORY: usize = 64 * 1024 * 1024;
 const RASTER_MEMORY_PER_PIXEL: usize = 48;
 /// Most frames retained by the raster cache.
 pub(crate) const RASTER_CACHE_ENTRIES: usize = 64;
-/// Bytes of RGBA8 pixels retained per host (64 MiB, two UHD 4K frames).
+/// Bytes of RGBA8 pixels retained in the raster cache's LRU (64 MiB, two UHD 4K frames).
+/// One frame past this budget may still be retained alone, up to
+/// [`RASTER_CACHE_OVERSIZE_BYTES`].
 pub(crate) const RASTER_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Hard ceiling for the dedicated slot holding one oversized raster frame (256 MiB: one
+/// 8K RGBA frame at ~127 MiB fits, two do not). Frames above it are never retained, so
+/// total cache memory stays bounded at `RASTER_CACHE_BYTES` plus this.
+pub(crate) const RASTER_CACHE_OVERSIZE_BYTES: usize = 256 * 1024 * 1024;
 
 /// A loaded raster-source plugin: its pre-resolved imports.
 #[derive(Clone)]
@@ -209,34 +217,69 @@ pub(crate) fn raster_limiter(memory: usize, max_table_elements: usize) -> StoreL
         .build()
 }
 
-/// LRU of rendered frames, bounded by entry count and by retained pixel bytes.
+/// LRU of rendered frames, bounded by entry count and by retained pixel bytes, plus one
+/// dedicated slot for a single oversized frame (see `RasterCache::put`).
 pub(crate) struct RasterCache {
     entries: LruCache<[u8; 32], RasterFrame>,
+    /// The one retained frame larger than `max_bytes` and at most `oversize_bytes`, with
+    /// its cache key. Inserting replaces it; a key never lives here and in `entries`.
+    oversized: Option<([u8; 32], RasterFrame)>,
     bytes: usize,
     max_bytes: usize,
+    oversize_bytes: usize,
 }
 
 impl RasterCache {
     pub(crate) fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self::with_oversize_ceiling(max_entries, max_bytes, RASTER_CACHE_OVERSIZE_BYTES)
+    }
+
+    /// A cache whose oversized slot retains frames up to `oversize_bytes` (tests use a
+    /// small ceiling; the host applies [`RASTER_CACHE_OVERSIZE_BYTES`]).
+    pub(crate) fn with_oversize_ceiling(
+        max_entries: usize,
+        max_bytes: usize,
+        oversize_bytes: usize,
+    ) -> Self {
         Self {
             entries: LruCache::new(NonZeroUsize::new(max_entries.max(1)).expect("positive")),
+            oversized: None,
             bytes: 0,
             max_bytes,
+            oversize_bytes,
         }
     }
 
     /// A cached frame; cloning shares its pixels.
     pub(crate) fn get(&mut self, key: &[u8; 32]) -> Option<RasterFrame> {
-        self.entries.get(key).cloned()
+        if let Some(frame) = self.entries.get(key) {
+            return Some(frame.clone());
+        }
+        match &self.oversized {
+            Some((slot_key, frame)) if slot_key == key => Some(frame.clone()),
+            _ => None,
+        }
     }
 
     /// Retain `frame`, evicting least recently used frames past the byte budget. A frame
-    /// larger than the whole budget is not retained.
+    /// larger than the whole budget is retained alone in a dedicated slot: inserting
+    /// replaces the previously retained oversized frame (never more than one is kept) and
+    /// never evicts regular entries, so total memory stays bounded at `max_bytes` plus
+    /// `oversize_bytes`. A frame above the ceiling is not retained.
     pub(crate) fn put(&mut self, key: [u8; 32], frame: RasterFrame) {
         let size = frame.pixels().len();
+        // Whatever this key now holds replaces an oversized frame stored under it.
+        if self.oversized.as_ref().is_some_and(|(k, _)| *k == key) {
+            self.oversized = None;
+        }
         if size > self.max_bytes {
+            // A stale entry under this key cannot exist (a key always renders the same
+            // size); drop a regular one anyway if a nondeterministic plugin produced it.
             if let Some(old) = self.entries.pop(&key) {
                 self.forget(&old);
+            }
+            if size <= self.oversize_bytes {
+                self.oversized = Some((key, frame));
             }
             return;
         }
@@ -258,17 +301,22 @@ impl RasterCache {
 
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.oversized = None;
         self.bytes = 0;
     }
 
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + usize::from(self.oversized.is_some())
     }
 
     #[cfg(test)]
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
+            + self
+                .oversized
+                .as_ref()
+                .map_or(0, |(_, frame)| frame.pixels().len())
     }
 }
 
@@ -310,7 +358,9 @@ mod tests {
 
     #[test]
     fn cache_is_bounded_by_entries_and_bytes() {
-        let mut cache = RasterCache::new(3, 40);
+        // The oversized slot is capped at 48 bytes here: a 44-byte frame still fits it,
+        // a 52-byte one does not (see the oversized-slot tests below).
+        let mut cache = RasterCache::with_oversize_ceiling(3, 40, 48);
         cache.put([1; 32], frame(4));
         cache.put([2; 32], frame(4));
         assert_eq!((cache.len(), cache.bytes()), (2, 32));
@@ -327,9 +377,94 @@ mod tests {
         cache.put([5; 32], frame(1));
         assert_eq!(cache.len(), 3);
         assert!(cache.bytes() <= 40);
-        // A frame larger than the budget is not retained and drops a stale entry.
+        // A frame larger than the budget moves to the dedicated oversized slot and drops
+        // the stale regular entry under its key.
         cache.put([4; 32], frame(11));
+        assert_eq!(cache.get(&[4; 32]).map(|f| f.pixels().len()), Some(44));
+        assert_eq!((cache.len(), cache.bytes()), (3, 24 + 44));
+        cache.clear();
+        assert_eq!((cache.len(), cache.bytes()), (0, 0));
         assert!(cache.get(&[4; 32]).is_none());
+    }
+
+    /// A frame larger than the whole byte budget but within the ceiling is retained in
+    /// the dedicated slot and served from cache on the second request (#291).
+    #[test]
+    fn oversized_frame_is_served_from_cache_on_the_second_request() {
+        let mut cache = RasterCache::with_oversize_ceiling(3, 40, 48);
+        cache.put([1; 32], frame(11)); // 44 bytes: past the budget, within the ceiling
+        let first = cache.get(&[1; 32]).expect("oversized frame is retained");
+        assert_eq!(first.pixels().len(), 44);
+        assert_eq!(cache.len(), 1);
+        let second = cache.get(&[1; 32]).expect("served again");
+        assert!(std::sync::Arc::ptr_eq(
+            second.shared_pixels(),
+            first.shared_pixels()
+        ));
+        // Regular traffic neither evicts the slot nor grows past the bound.
+        cache.put([2; 32], frame(4));
+        cache.put([3; 32], frame(4));
+        cache.put([4; 32], frame(4));
+        cache.put([5; 32], frame(4));
+        assert!(cache.get(&[1; 32]).is_some());
+        assert!(cache.bytes() <= 40 + 48);
+    }
+
+    /// At most one oversized frame is retained: the next one replaces the previous slot
+    /// contents instead of accumulating.
+    #[test]
+    fn a_second_oversized_frame_replaces_the_first() {
+        let mut cache = RasterCache::with_oversize_ceiling(3, 40, 48);
+        cache.put([1; 32], frame(11));
+        cache.put([2; 32], frame(12)); // 48 bytes: exactly the ceiling, still retained
+        assert!(cache.get(&[1; 32]).is_none());
+        assert_eq!(cache.get(&[2; 32]).map(|f| f.pixels().len()), Some(48));
+        assert_eq!((cache.len(), cache.bytes()), (1, 48));
+        // A regular frame sits alongside the slot.
+        cache.put([4; 32], frame(4));
+        assert!(cache.get(&[2; 32]).is_some());
+        // Inserting another oversized frame replaces the slot contents.
+        cache.put([3; 32], frame(11));
+        assert!(cache.get(&[2; 32]).is_none());
+        assert_eq!((cache.len(), cache.bytes()), (2, 16 + 44));
+        cache.clear();
+        assert_eq!((cache.len(), cache.bytes()), (0, 0));
+    }
+
+    /// A frame above the hard ceiling is not retained, and it leaves the previously
+    /// retained oversized frame in place.
+    #[test]
+    fn a_frame_above_the_ceiling_is_not_retained() {
+        let mut cache = RasterCache::with_oversize_ceiling(3, 40, 48);
+        cache.put([1; 32], frame(13)); // 52 bytes: past the ceiling
+        assert!(cache.get(&[1; 32]).is_none());
+        assert_eq!((cache.len(), cache.bytes()), (0, 0));
+        cache.put([2; 32], frame(12));
+        cache.put([3; 32], frame(13));
+        assert!(cache.get(&[2; 32]).is_some());
+        assert_eq!(cache.len(), 1);
+    }
+
+    /// Retained memory stays bounded: the LRU budget plus at most one oversized frame.
+    #[test]
+    fn memory_accounting_stays_bounded_at_budget_plus_ceiling() {
+        let mut cache = RasterCache::with_oversize_ceiling(3, 40, 48);
+        let bound = 40 + 48;
+        for key in 0u8..12 {
+            // Alternate oversized and regular frames; both slots keep churning.
+            let width = if key % 2 == 0 { 11 } else { 4 };
+            cache.put([key; 32], frame(width));
+            assert!(
+                cache.bytes() <= bound,
+                "{} bytes retained after key {key}",
+                cache.bytes()
+            );
+            assert!(
+                cache.len() <= 4,
+                "{} frames retained after key {key}",
+                cache.len()
+            );
+        }
         cache.clear();
         assert_eq!((cache.len(), cache.bytes()), (0, 0));
     }
