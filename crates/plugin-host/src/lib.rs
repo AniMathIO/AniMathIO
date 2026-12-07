@@ -408,7 +408,7 @@ impl Drop for EpochTicker {
 pub struct HostState {
     table: ResourceTable,
     wasi: WasiCtx,
-    font_data: Vec<u8>,
+    font_data: Arc<[u8]>,
     typeset: Arc<TypesetEngine>,
     limiter: StoreLimits,
     logs: Vec<String>,
@@ -819,7 +819,7 @@ fn write_verified_entry(
 fn build_store(
     engine: &Engine,
     wasi: WasiCtx,
-    font_data: Vec<u8>,
+    font_data: Arc<[u8]>,
     typeset: Arc<TypesetEngine>,
     limiter: StoreLimits,
     budget: (u64, u64),
@@ -850,7 +850,7 @@ pub struct PluginHost {
     disk_cache: ComponentDiskCache,
     plugins: BTreeMap<String, LoadedPlugin>,
     limits: SandboxLimits,
-    font_data: Vec<u8>,
+    font_data: Arc<[u8]>,
     typeset: Arc<TypesetEngine>,
     output_cache: LruCache<[u8; 32], VectorScene>,
     /// Frames rendered by raster-source plugins, bounded by entries and pixel bytes, plus
@@ -1003,7 +1003,7 @@ impl PluginHost {
 
     /// Set font data used for host-side text shaping.
     pub fn set_font_data(&mut self, font_bytes: Vec<u8>) {
-        self.font_data = font_bytes;
+        self.font_data = Arc::from(font_bytes);
     }
 
     /// Number of cache hits recorded.
@@ -1476,6 +1476,7 @@ impl PluginHost {
         let frame = raster.render(
             &self.engine,
             &self.typeset,
+            &self.font_data,
             self.limits,
             &wit_params,
             time_ticks,
@@ -1594,9 +1595,9 @@ impl PluginHost {
             let params = build_wit_params(&manifest, &params, &opaque_params);
             Ok(if let Some(raster) = raster {
                 let grant = raster.asset_grant(&params, &assets, &limits);
-                ClipKind::Raster(
-                    raster.render(&engine, &typeset, limits, &params, time_ticks, size, grant)?,
-                )
+                ClipKind::Raster(raster.render(
+                    &engine, &typeset, &font_data, limits, &params, time_ticks, size, grant,
+                )?)
             } else {
                 let pre = compat::Pre::new(linker.instantiate_pre(&component)?, legacy);
                 let store = build_store(
@@ -2061,9 +2062,9 @@ fn wit_manifest_to_inspector(manifest: &wit_types::Manifest) -> InspectorSchema 
 /// Font used by the host `shape_text` import. It is embedded (the same file the
 /// renderer uses) rather than discovered on the system so that text layout is
 /// identical on every machine and goldens stay portable.
-fn default_font_bytes() -> Vec<u8> {
+fn default_font_bytes() -> Arc<[u8]> {
     const FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
-    FONT.to_vec()
+    Arc::from(FONT)
 }
 
 /// Truncate a string to at most `max` bytes on a UTF-8 character boundary.

@@ -271,7 +271,7 @@ impl EffectRuntime {
         build_store(
             &self.engine,
             WasiCtxBuilder::new().build(),
-            Vec::new(),
+            Arc::new([]),
             Arc::clone(&self.typeset),
             limiter,
             (fuel, self.limits.effect_epoch_deadline_ticks),

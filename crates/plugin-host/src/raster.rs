@@ -97,6 +97,7 @@ impl RasterPlugin {
         &self,
         engine: &Engine,
         typeset: &Arc<TypesetEngine>,
+        font_data: &Arc<[u8]>,
         limits: SandboxLimits,
         params: &[wit_types::ParamEntry],
         time_ticks: i64,
@@ -117,7 +118,7 @@ impl RasterPlugin {
         }
         // Bounded by max_raster_pixels, which fits in usize.
         let pixel_count = pixels as usize;
-        let (mut store, memory) = raster_store(engine, typeset, limits, pixel_count);
+        let (mut store, memory) = raster_store(engine, typeset, font_data, limits, pixel_count);
         if let Some(mut grant) = assets {
             grant.set_initial_memory(memory);
             store.data_mut().asset_grant = Some(grant);
@@ -183,6 +184,7 @@ fn typed_render<'a>(
 fn raster_store(
     engine: &Engine,
     typeset: &Arc<TypesetEngine>,
+    font_data: &Arc<[u8]>,
     limits: SandboxLimits,
     pixels: usize,
 ) -> (Store<HostState>, usize) {
@@ -196,7 +198,7 @@ fn raster_store(
     let store = build_store(
         engine,
         WasiCtxBuilder::new().build(),
-        Vec::new(),
+        Arc::clone(font_data),
         Arc::clone(typeset),
         raster_limiter(memory, limits.max_table_elements),
         (fuel, limits.raster_epoch_deadline_ticks),

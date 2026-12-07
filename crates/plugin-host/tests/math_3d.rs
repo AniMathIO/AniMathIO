@@ -387,6 +387,19 @@ fn axis_labels_are_opt_in_and_respect_axes_range_and_color() {
         ),
         with_labels
     );
+    let ClipKind::Raster(prepared) = host
+        .prepare_source_render(
+            MATH_3D,
+            BTreeMap::new(),
+            json!({ "object": "none", "axis_labels": true, "axis_color": orange }),
+            0,
+            size,
+        )
+        .unwrap()()
+    .unwrap() else {
+        panic!("expected raster frame from prepare_source_render");
+    };
+    assert_eq!(prepared.pixels(), with_labels.as_slice());
     let without_labels = frame(
         &mut host,
         json!({ "object": "none", "axis_labels": false, "axis_color": orange }),

@@ -199,7 +199,7 @@ impl AudioRuntime {
             let mut store = build_store(
                 &self.engine,
                 WasiCtxBuilder::new().build(),
-                Vec::new(),
+                Arc::new([]),
                 Arc::clone(&self.typeset),
                 self.limiter(samples),
                 (self.fuel(samples), self.limits.audio_epoch_deadline_ticks),
