@@ -938,6 +938,23 @@ pub(crate) fn adjacent_key(
         .reduce(|a, b| if forward { a.min(b) } else { a.max(b) })
 }
 
+/// Nearest key on any animated property of `clip`, in project ticks.
+pub(crate) fn adjacent_clip_key(clip: &Clip, playhead: Time, forward: bool) -> Option<Time> {
+    clip.animations
+        .iter()
+        .flat_map(|animation| animation.keys.keys().keys())
+        .filter_map(|local| local.0.checked_add(clip.range.start.0).map(Time))
+        .filter(|time| *time >= clip.range.start && *time <= clip.range.end)
+        .filter(|time| {
+            if forward {
+                *time > playhead
+            } else {
+                *time < playhead
+            }
+        })
+        .reduce(|a, b| if forward { a.min(b) } else { a.max(b) })
+}
+
 /// Reset chosen transform properties, including their animation, in one command.
 pub(crate) fn reset_transform(clip: &Clip, opacity: bool) -> Command {
     let mut commands = Vec::new();
@@ -1127,5 +1144,50 @@ mod viewer_inspector_tests {
         );
         history.undo(&mut project).unwrap();
         assert_eq!(project, original);
+    }
+
+    #[test]
+    fn adjacent_clip_key_steps_across_all_targets() {
+        let mut clip = Clip::new(
+            ClipId(1),
+            ClipKind::Error("fixture".into()),
+            TimeRange::new(Time(1000), Time(5000)).unwrap(),
+        );
+        for (target, local, val) in [
+            (Target::Transform(TransformProperty::X), 0, 0.2),
+            (Target::Transform(TransformProperty::Rotation), 1500, 1.0),
+            (Target::Transform(TransformProperty::Opacity), 4000, 0.5),
+        ] {
+            let mut anim = Animation::new(target);
+            anim.keys.insert(
+                Time(local),
+                Keyframe {
+                    value: val.into(),
+                    interpolation: Interpolation::Linear,
+                },
+            );
+            clip.animations.push(anim);
+        }
+        // Outside keys before start / after end are ignored.
+        clip.animations[0].keys.insert(
+            Time(4500),
+            Keyframe {
+                value: 0.9.into(),
+                interpolation: Interpolation::Linear,
+            },
+        );
+        assert_eq!(adjacent_clip_key(&clip, Time(500), true), Some(Time(1000)));
+        assert_eq!(adjacent_clip_key(&clip, Time(1000), true), Some(Time(2500)));
+        assert_eq!(adjacent_clip_key(&clip, Time(2500), true), Some(Time(5000)));
+        assert_eq!(adjacent_clip_key(&clip, Time(5000), true), None);
+        assert_eq!(
+            adjacent_clip_key(&clip, Time(5000), false),
+            Some(Time(2500))
+        );
+        assert_eq!(
+            adjacent_clip_key(&clip, Time(2500), false),
+            Some(Time(1000))
+        );
+        assert_eq!(adjacent_clip_key(&clip, Time(1000), false), None);
     }
 }
