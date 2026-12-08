@@ -88,7 +88,7 @@ impl Guest for LatexPlugin {
             version: "1.3.0".to_string(),
             description: "LaTeX/Typst math typeset by the host into vector outlines".to_string(),
             kinds: vec!["clip-source".into()],
-            metadata: vec![],
+            metadata: vec![("time_independent".into(), "true".into())],
             params: vec![
                 ParamSpec {
                     id: "strict_errors".into(),
