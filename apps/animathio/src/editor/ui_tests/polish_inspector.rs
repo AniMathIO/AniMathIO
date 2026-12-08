@@ -1170,7 +1170,7 @@ fn commit_inspector_field(ui: &mut Ui, input_key: &str, text: &str) {
     ui.settle();
 }
 
-fn click_keyframe_diamond(ui: &mut Ui, selector: &str) {
+fn click_keyframe_diamond(ui: &mut Ui, selector: &'static str) {
     ui.update(|_, window, _| window.refresh());
     ui.settle();
     let bounds = ui
