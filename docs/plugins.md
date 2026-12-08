@@ -1005,7 +1005,7 @@ an `objects` list (see below), others one clip each, timed exactly like the 2D m
   intervals are integrated linearly into `theta` keyframes in each clip's local time so clips
   that appear at different times stay in phase.
 
-Other 3D mobjects (`ParametricFunction`, `Cuboid`, ...) and camera options (`gamma` roll,
+Other 3D mobjects (`ParametricFunction`, ...) and camera options (`gamma` roll,
 `focal_distance`, focus position, `move_camera`) are skipped with one clear warning naming the
 mobject or option; constructor `color` and `opacity` kwargs on 3D mobjects are not mapped yet.
 `GrowFromCenter` on a 3D mobject approximates to an opacity fade (a transform scale would zoom
