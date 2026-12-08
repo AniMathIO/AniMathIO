@@ -40,6 +40,7 @@ mod style_guard;
 mod subtitle_job;
 mod timecode;
 mod timeline;
+mod wake;
 mod window_state;
 
 use animathio_core::AssetMap;
@@ -58,12 +59,18 @@ fn main() {
     let (project, assets, path, recovered) = initial_project();
     let bench = bench_viewport_enabled();
     let control = if control_enabled() {
-        let (bridge, rx) = control::ControlBridge::new();
+        let wake = wake::WakeSignal::default();
+        let (bridge, rx) = control::ControlBridge::with_wake(wake.clone());
         let (server, error) = match control::start(bridge) {
             Ok(server) => (Some(server), None),
             Err(error) => (None, Some(error)),
         };
-        Some(control::ControlRuntime { rx, server, error })
+        Some(control::ControlRuntime {
+            rx,
+            wake,
+            server,
+            error,
+        })
     } else {
         None
     };

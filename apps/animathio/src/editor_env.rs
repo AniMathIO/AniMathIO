@@ -59,6 +59,9 @@ pub(crate) struct EditorEnv {
     /// The AI assist client behind the Math dialog's Convert button. Production uses the real
     /// HTTP client; tests inject a mock, and the headless default never touches the network.
     pub(crate) assist: Arc<dyn Converter>,
+    /// Whether background threads (render worker, control bridge) spawn an immediate async wake
+    /// listener on the UI loop. Off in the headless test harness to keep `TestScheduler` deterministic.
+    pub(crate) immediate_wake: bool,
     /// Where microphone recordings come from. Production opens the real input devices unless
     /// `ANIMATHIO_AUDIO` turns audio off; the headless default never opens one, and tests inject
     /// a `SyntheticCapture`.
@@ -110,6 +113,7 @@ impl EditorEnv {
             updates: true,
             adaptive_density: true,
             assist: Arc::new(HttpConverter::new()),
+            immediate_wake: true,
             capture: production_capture(),
         }
     }
@@ -126,6 +130,7 @@ impl EditorEnv {
             updates: false,
             adaptive_density: false,
             assist: Arc::new(OfflineConverter),
+            immediate_wake: false,
             capture: Arc::new(NullCapture::new(NO_INPUT_REASON)),
         }
     }
