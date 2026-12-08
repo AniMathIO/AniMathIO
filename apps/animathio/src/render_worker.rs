@@ -1,7 +1,7 @@
 use crate::wake::WakeSignal;
 use animathio_core::AssetMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use animathio_core::Scene;
@@ -12,6 +12,8 @@ use gpui::RenderImage;
 /// One immutable frame job; plugin resolution and rasterization run on the worker.
 pub(crate) struct RenderRequest {
     pub(crate) generation: u64,
+    pub(crate) cache_key: Option<[u8; 32]>,
+    pub(crate) cache_epoch: u64,
     pub(crate) scene: Scene,
     pub(crate) size: (u32, u32),
 }
@@ -20,6 +22,9 @@ pub(crate) struct RenderRequest {
 /// produced it so stale results can be dropped.
 pub(crate) struct RenderResult {
     pub(crate) generation: u64,
+    pub(crate) cache_key: Option<[u8; 32]>,
+    pub(crate) cache_epoch: u64,
+    pub(crate) size: (u32, u32),
     pub(crate) failed_effect_clips: std::collections::BTreeSet<animathio_core::ClipId>,
     /// First effect failure of this frame. The frame itself still rendered, with the
     /// failing effects passed through, so the preview never goes black over a missing plugin.
@@ -43,6 +48,7 @@ pub(crate) struct RenderWorker {
     tx: Sender<WorkerMsg>,
     rx: Receiver<RenderResult>,
     active: Arc<AtomicU8>,
+    epoch: AtomicU64,
 }
 
 /// What the worker is really rendering the preview with, as opposed to what was requested.
@@ -86,7 +92,12 @@ impl RenderWorker {
             .name("animathio-render".into())
             .spawn(move || worker_loop(&worker_rx, &result_tx, &worker_active, &wake))
             .map_err(|error| format!("spawn render worker: {error}"))?;
-        Ok(Self { tx, rx, active })
+        Ok(Self {
+            tx,
+            rx,
+            active,
+            epoch: AtomicU64::new(0),
+        })
     }
 
     /// An inert worker for when the render thread could not start: posts are
@@ -99,7 +110,13 @@ impl RenderWorker {
             tx,
             rx,
             active: Arc::new(AtomicU8::new(ActiveBackend::Cpu.code())),
+            epoch: AtomicU64::new(0),
         }
+    }
+
+    /// Monotonic epoch bumped on every asset, backend or plugin change.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Relaxed)
     }
 
     /// The backend the preview is really rendered with right now.
@@ -108,14 +125,17 @@ impl RenderWorker {
     }
 
     pub(crate) fn load(&self, assets: Arc<AssetMap>) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
         let _ = self.tx.send(WorkerMsg::Load(assets));
     }
 
     pub(crate) fn set_backend(&self, kind: BackendKind) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
         let _ = self.tx.send(WorkerMsg::Backend(kind));
     }
 
     pub(crate) fn sync_community_plugins(&self, store: CommunityStore) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
         let _ = self.tx.send(WorkerMsg::SyncCommunity(store));
     }
 
@@ -223,6 +243,9 @@ fn worker_loop(
             let _ = tx.send(RenderResult {
                 failed_effect_clips,
                 generation: request.generation,
+                cache_key: request.cache_key,
+                cache_epoch: request.cache_epoch,
+                size: request.size,
                 effect_error,
                 image,
                 #[cfg(test)]
