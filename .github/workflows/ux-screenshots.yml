@@ -26,8 +26,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Linux dependencies and Xvfb tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get update -o Acquire::http::Timeout=15 -o Acquire::Retries=3
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            -o Acquire::http::Timeout=15 -o Acquire::Retries=3 \
             libasound2-dev \
             libfontconfig-dev \
             libwayland-dev \
@@ -46,10 +47,9 @@ jobs:
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             ffmpeg \
-            cmake \
-            libclang-dev \
             pkg-config \
             xvfb \
+            xauth \
             imagemagick \
             xdotool
       - name: Install stable toolchain
