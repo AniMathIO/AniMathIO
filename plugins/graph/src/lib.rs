@@ -816,7 +816,7 @@ impl Guest for GraphPlugin {
             version: "1.5.0".to_string(),
             description: "Mafs-like coordinate plane with plots and shapes".to_string(),
             kinds: vec!["clip-source".into()],
-            metadata: vec![],
+            metadata: vec![("time_independent".into(), "true".into())],
             params: vec![
                 ParamSpec {
                     id: "strict_errors".into(),

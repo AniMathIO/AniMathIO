@@ -192,7 +192,7 @@ impl Guest for ShapesPlugin {
             description: "Basic vector shapes: rect, ellipse, polygon, star, arrow, line"
                 .to_string(),
             kinds: vec!["clip-source".into()],
-            metadata: vec![],
+            metadata: vec![("time_independent".into(), "when-normalized".into())],
             params: vec![
                 ParamSpec {
                     id: "units".into(),

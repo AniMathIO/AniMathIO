@@ -397,3 +397,71 @@ fn failed_packages_are_reported_not_silently_skipped() {
     assert_eq!(host.load_failures().len(), 1);
     assert!(host.load_failures()[0].contains("broken.amplugin"));
 }
+
+#[test]
+fn time_independent_plugins_hit_output_cache_across_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = PluginHost::new(tmp.path()).unwrap();
+    let latex = load_plugin(&mut host, "latex");
+    let text = load_plugin(&mut host, "text");
+    let shapes = load_plugin(&mut host, "shapes");
+
+    // LaTeX is always time-independent for identical params/size.
+    let latex_params = json!({ "source": r"\frac{1}{2}" });
+    host.render_clip(&latex, &BTreeMap::new(), &latex_params, 0, (320, 180))
+        .unwrap();
+    host.render_clip(
+        &latex,
+        &BTreeMap::new(),
+        &latex_params,
+        705_600_000,
+        (320, 180),
+    )
+    .unwrap();
+    assert_eq!(host.cache_misses(), 1);
+    assert_eq!(host.cache_hits(), 1);
+
+    // Plain text is time-independent across frames; animated captions still miss per frame.
+    let plain_text = json!({ "text": "Hello", "units": "normalized" });
+    host.render_clip(&text, &BTreeMap::new(), &plain_text, 0, (320, 180))
+        .unwrap();
+    host.render_clip(
+        &text,
+        &BTreeMap::new(),
+        &plain_text,
+        705_600_000,
+        (320, 180),
+    )
+    .unwrap();
+    assert_eq!(host.cache_misses(), 2);
+    assert_eq!(host.cache_hits(), 2);
+
+    let caption = json!({
+        "text": "Hello world",
+        "units": "normalized",
+        "fit_width": 0.8,
+        "fit_height": 0.2,
+        "caption_style": "karaoke",
+    });
+    host.render_clip(&text, &BTreeMap::new(), &caption, 0, (320, 180))
+        .unwrap();
+    host.render_clip(&text, &BTreeMap::new(), &caption, 705_600_000, (320, 180))
+        .unwrap();
+    assert_eq!(host.cache_misses(), 4);
+    assert_eq!(host.cache_hits(), 2);
+
+    // Normalized shapes are time-independent.
+    let norm_poly = json!({ "shape": "polygon", "points": 5.0, "units": "normalized" });
+    host.render_clip(&shapes, &BTreeMap::new(), &norm_poly, 0, (200, 200))
+        .unwrap();
+    host.render_clip(
+        &shapes,
+        &BTreeMap::new(),
+        &norm_poly,
+        705_600_000,
+        (200, 200),
+    )
+    .unwrap();
+    assert_eq!(host.cache_misses(), 5);
+    assert_eq!(host.cache_hits(), 3);
+}

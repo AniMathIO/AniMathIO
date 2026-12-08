@@ -820,7 +820,10 @@ impl Guest for TextPlugin {
                 "Host-shaped text with size, colour, alignment, animated caption styles and per-character slides"
                     .to_string(),
             kinds: vec!["clip-source".into()],
-            metadata: vec![],
+            metadata: vec![(
+                "time_independent".into(),
+                "unless-animated-caption".into(),
+            )],
             params: vec![
                 ParamSpec {
                     id: "fit_width".into(),
@@ -1243,12 +1246,7 @@ struct SlideUnit {
 /// `shape-text` contours per character: one host call per `char` of `text`, bounded by
 /// [`glyph_slide::MAX_GLYPHS`] over the whole text (the slide is dropped above that many
 /// characters) and only mid-animation.
-fn slide_units(
-    text: &str,
-    size: f32,
-    face: Typeface,
-    whole: &[Vec<PathVerb>],
-) -> Vec<SlideUnit> {
+fn slide_units(text: &str, size: f32, face: Typeface, whole: &[Vec<PathVerb>]) -> Vec<SlideUnit> {
     if face.outlined() {
         if let Ok(shaper) = Shaper::get(face.weight) {
             return shaper
@@ -1915,7 +1913,11 @@ fn weighted_slide(
                 contours: unit
                     .contours
                     .iter()
-                    .map(|c| c.iter().map(|v| offset_verb(v, line.x, line.baseline)).collect())
+                    .map(|c| {
+                        c.iter()
+                            .map(|v| offset_verb(v, line.x, line.baseline))
+                            .collect()
+                    })
                     .collect(),
                 line: index,
                 left: unit.left + line.x,
@@ -2030,10 +2032,14 @@ mod weight_tests {
             }
             acc
         };
-        let fills: Vec<_> = scene.elements.iter().filter_map(|element| match element {
-            DrawCommand::FillPath((verbs, color)) => Some((span(verbs), *color)),
-            _ => None,
-        }).collect();
+        let fills: Vec<_> = scene
+            .elements
+            .iter()
+            .filter_map(|element| match element {
+                DrawCommand::FillPath((verbs, color)) => Some((span(verbs), *color)),
+                _ => None,
+            })
+            .collect();
         // The pill is the only accent-coloured fill: the active word's glyphs are
         // drawn in the contrast colour on top of it, the other words in `color`.
         let same = |a: &Color, b: &Color| (a.r, a.g, a.b, a.a) == (b.r, b.g, b.b, b.a);
@@ -2136,7 +2142,11 @@ mod weight_tests {
                 .collect();
             // The units regroup the very same verbs as the plain outline (marks merged).
             let count = |paths: &[Vec<PathVerb>]| paths.iter().map(Vec::len).sum::<usize>();
-            assert_eq!(count(&whole), count(&shaper.outline(text, 40.0)), "{text:?}");
+            assert_eq!(
+                count(&whole),
+                count(&shaper.outline(text, 40.0)),
+                "{text:?}"
+            );
         }
     }
 
@@ -2321,7 +2331,12 @@ mod weight_tests {
             contours.push(ring(x, 8.0, 0.0));
             contours.push(ring(x + 2.0, 4.0, 2.0));
         }
-        let color = Color { r: 0, g: 0, b: 0, a: 255 };
+        let color = Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
         let elements = fill_contours(contours.clone(), color);
         assert!(elements.len() > 1, "above the cap the fill is chunked");
         let mut glyph_contours = 0;
@@ -2330,7 +2345,10 @@ mod weight_tests {
                 panic!("paths expected")
             };
             assert!(verbs.len() <= MAX_VERBS_PER_ELEMENT + 200);
-            let closes = verbs.iter().filter(|v| matches!(v, PathVerb::Close)).count();
+            let closes = verbs
+                .iter()
+                .filter(|v| matches!(v, PathVerb::Close))
+                .count();
             assert_eq!(closes % 2, 0, "outer contour and counter split apart");
             glyph_contours += closes;
         }

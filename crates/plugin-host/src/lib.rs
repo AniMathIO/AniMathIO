@@ -527,6 +527,61 @@ impl HostState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimeIndependence {
+    Never,
+    Always,
+    UnlessAnimatedCaption,
+    WhenNormalized,
+}
+
+impl TimeIndependence {
+    fn from_metadata(metadata: &[(String, String)]) -> Self {
+        match metadata
+            .iter()
+            .find(|(k, _)| k == "time_independent")
+            .map(|(_, v)| v.as_str())
+        {
+            Some("true") => Self::Always,
+            Some("unless-animated-caption") => Self::UnlessAnimatedCaption,
+            Some("when-normalized") => Self::WhenNormalized,
+            _ => Self::Never,
+        }
+    }
+
+    fn applies(
+        self,
+        params: &BTreeMap<String, animathio_core::ParamValue>,
+        opaque: &serde_json::Value,
+    ) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Always => true,
+            Self::UnlessAnimatedCaption => {
+                let style = param_str(params, opaque, "caption_style").unwrap_or("off");
+                matches!(style, "off" | "classic" | "")
+            }
+            Self::WhenNormalized => param_str(params, opaque, "units") == Some("normalized"),
+        }
+    }
+}
+
+fn param_str<'a>(
+    params: &'a BTreeMap<String, animathio_core::ParamValue>,
+    opaque: &'a serde_json::Value,
+    key: &str,
+) -> Option<&'a str> {
+    if let Some(value) = params.get(key) {
+        return match value {
+            animathio_core::ParamValue::Enum(s) | animathio_core::ParamValue::String(s) => {
+                Some(s.as_str())
+            }
+            _ => None,
+        };
+    }
+    opaque.as_object()?.get(key)?.as_str()
+}
+
 /// Loaded precompiled plugin entry.
 pub struct LoadedPlugin {
     /// Package manifest.
@@ -541,6 +596,10 @@ pub struct LoadedPlugin {
     pub inspector_schema: InspectorSchema,
     /// Full WIT manifest returned by describe().
     pub wit_manifest: wit_types::Manifest,
+    /// Pre-instantiated linker bindings for `ClipSource` plugins.
+    pub(crate) pre: Option<compat::Pre>,
+    /// Whether `render_clip` output is independent of `time_ticks` for a given parameter set.
+    pub(crate) time_independence: TimeIndependence,
 }
 
 /// Disk cache for compiled WebAssembly components.
@@ -1272,6 +1331,7 @@ impl PluginHost {
 
         // Describe plugin to extract WIT manifest and parameter schema
         let mut store = self.create_store(CapabilityGrants::default())?;
+        let mut cached_pre = None;
         let mut wit_manifest = if package.manifest.kinds.contains(&PluginKind::AudioEffect) {
             self.audio_effects
                 .register(&package.manifest, &component, &mut store, legacy)
@@ -1324,10 +1384,12 @@ impl PluginHost {
             instance.validate_source(&mut store)?;
             let manifest = instance.describe(&mut store, false)?;
             validate_manifest(&package.manifest, &manifest)?;
+            cached_pre = Some(pre);
             manifest
         };
 
         bound_manifest(&mut wit_manifest);
+        let time_independence = TimeIndependence::from_metadata(&wit_manifest.metadata);
         let inspector_schema = wit_manifest_to_inspector(&wit_manifest);
 
         self.generation += 1;
@@ -1340,6 +1402,8 @@ impl PluginHost {
                 wasm_hash,
                 inspector_schema,
                 wit_manifest,
+                pre: cached_pre,
+                time_independence,
             },
         );
 
@@ -1506,10 +1570,15 @@ impl PluginHost {
             )));
         }
 
-        // 1. Check output cache
+        // 1. Check output cache (normalize time to 0 when the plugin output does not depend on time).
+        let cache_time = if plugin.time_independence.applies(params, opaque_params) {
+            0
+        } else {
+            time_ticks
+        };
         let cache_key = compute_cache_key(
             &plugin.wasm_hash,
-            time_ticks,
+            cache_time,
             canvas_size,
             params,
             opaque_params,
@@ -1524,11 +1593,14 @@ impl PluginHost {
 
         // 2. Prepare WIT parameters (typed against the plugin's declared schema)
         let wit_params = build_wit_params(&plugin.wit_manifest, params, opaque_params);
+        let pre = match &plugin.pre {
+            Some(pre) => pre.clone(),
+            None => compat::Pre::new(
+                self.linker.instantiate_pre(&plugin.component)?,
+                plugin.manifest.api_version.starts_with("0."),
+            ),
+        };
         let store = self.create_store(CapabilityGrants::default())?;
-        let pre = compat::Pre::new(
-            self.linker.instantiate_pre(&plugin.component)?,
-            plugin.manifest.api_version.starts_with("0."),
-        );
         let core_scene = render_vector_source(&pre, store, &wit_params, time_ticks, canvas_size)?;
         self.output_cache.put(cache_key, core_scene.clone());
         Ok(core_scene)
@@ -1580,6 +1652,7 @@ impl PluginHost {
             .ok_or_else(|| HostError::NotFound(plugin_id.to_owned()))?;
         let raster = self.rasters.get(plugin_id).cloned();
         let component = plugin.component.clone();
+        let cached_pre = plugin.pre.clone();
         let legacy = plugin.manifest.api_version.starts_with("0.");
         let manifest = plugin.wit_manifest.clone();
         let engine = self.engine.clone();
@@ -1599,7 +1672,10 @@ impl PluginHost {
                     &engine, &typeset, &font_data, limits, &params, time_ticks, size, grant,
                 )?)
             } else {
-                let pre = compat::Pre::new(linker.instantiate_pre(&component)?, legacy);
+                let pre = match cached_pre {
+                    Some(pre) => pre,
+                    None => compat::Pre::new(linker.instantiate_pre(&component)?, legacy),
+                };
                 let store = build_store(
                     &engine,
                     WasiCtxBuilder::new().build(),
@@ -1712,13 +1788,11 @@ fn compute_cache_key(
     hasher.update(&size.0.to_le_bytes());
     hasher.update(&size.1.to_le_bytes());
 
-    // Length-delimited structured encoding includes the variant and avoids ambiguous strings.
-    hasher.update(&serde_json::to_vec(params).expect("serializable parameter values"));
+    // Stream JSON directly into the hasher to avoid two heap allocations per cache lookup.
+    serde_json::to_writer(&mut hasher, params).expect("serializable parameter values");
 
-    if !opaque_params.is_null()
-        && let Ok(s) = serde_json::to_string(opaque_params)
-    {
-        hasher.update(s.as_bytes());
+    if !opaque_params.is_null() {
+        let _ = serde_json::to_writer(&mut hasher, opaque_params);
     }
 
     *hasher.finalize().as_bytes()
