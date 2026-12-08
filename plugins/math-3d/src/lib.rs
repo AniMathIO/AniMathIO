@@ -35,6 +35,10 @@ const FRAME_HEIGHT: f32 = 8.0;
 const MAX_VECTORS: usize = 16;
 /// Ticks drawn per axis at most; a finer step is coarsened.
 const MAX_TICKS: f64 = 200.0;
+/// Tick positions visited per axis at most: a huge `min` over a small step can
+/// pin the loop counter past `f64`'s integer precision, where `k += 1.0` no
+/// longer advances it, so visits need their own clamp.
+const MAX_TICKS_VISITS: usize = MAX_TICKS as usize;
 /// Reference font size (pixels) used when shaping axis tick labels via `host::shape_text`.
 const LABEL_REF_SIZE: f32 = 64.0;
 /// Curve flattening tolerance in reference font pixels.
@@ -233,7 +237,7 @@ impl Guest for Math3d {
         let unit = |id: &str, unit: &str| (format!("param.{id}.unit"), unit.to_owned());
         Manifest {
             name: "Math 3D".into(),
-            version: "1.2.0".into(),
+            version: "1.2.1".into(),
             description: "3D math scenes: parametric surfaces and solids, 3D axes and vectors, \
                           keyframeable orbit camera"
                 .into(),
@@ -977,11 +981,13 @@ fn flatten_paths(paths: &[Vec<PathVerb>], tol: f32) -> LabelGlyph {
     LabelGlyph { edges, bbox }
 }
 
-fn draw_axes(scene: &mut Scene, params: &Params, t: f64) -> Result<(), Diagnostic> {
+/// Draws the three axes with their ticks; returns how many ticks it drew.
+fn draw_axes(scene: &mut Scene, params: &Params, t: f64) -> Result<usize, Diagnostic> {
     let color = rgba(params.color("axis_color", AXIS_COLOR), 1.0);
     let show_labels = params.flag("axis_labels", false) && color.a > 0.0;
     let mut labels = show_labels.then(LabelCache::default);
     let mut crossings = Vec::new();
+    let mut drawn = 0_usize;
     let short = (scene.canvas.width().min(scene.canvas.height()) / scene.px).max(1.0);
     let font_px = (short * 0.025).clamp(7.0, 48.0);
     let scale_out = scene.camera.scale() / scene.px;
@@ -1025,11 +1031,20 @@ fn draw_axes(scene: &mut Scene, params: &Params, t: f64) -> Result<(), Diagnosti
                 None
             };
             let stride = ((font_px * 0.9 / (step as f32 * scale_out)).ceil() as i64).max(1);
+            // The step scaling keeps healthy ranges to ~MAX_TICKS visits, but a
+            // huge `min` over a small step can push `k` beyond f64's integer
+            // precision, where `k += 1.0` no longer advances it and the loop
+            // spins until the host's fuel backstop traps the frame. Clamp the
+            // visits too; past the clamp, ticks are repeats of a stalled
+            // position or sit within a step of `max`, which the filter below
+            // skips anyway.
+            let mut visited = 0_usize;
             let mut k = (min / step).ceil();
-            while k * step <= max {
+            while k * step <= max && visited < MAX_TICKS_VISITS {
                 let at = k * step;
                 // The origin and the arrow tip get no tick.
                 if at.abs() > step * 1e-6 && at < max - step * 1e-6 {
+                    drawn += 1;
                     let p = dir * at as f32;
                     scene.segment(p - across * 0.08, p + across * 0.08, 2.0, color);
                     let show_this = stride == 1
@@ -1066,11 +1081,12 @@ fn draw_axes(scene: &mut Scene, params: &Params, t: f64) -> Result<(), Diagnosti
                         }
                     }
                 }
+                visited += 1;
                 k += 1.0;
             }
         }
     }
-    Ok(())
+    Ok(drawn)
 }
 
 impl RasterSource for Math3d {
@@ -1211,6 +1227,92 @@ mod tests {
         assert_eq!(tick_label(-0.25, 0.25), "-0.25");
         assert_eq!(tick_label(0.125, 0.125), "0.125");
         assert_eq!(tick_label(-1e-12, 0.5), "0");
+    }
+
+    /// A `Scene` as `render_frame` builds it (default camera, 320x240, no AA),
+    /// so the tick tests exercise the real projection path.
+    fn axes_scene() -> Scene {
+        let canvas = Canvas::new(320, 240, 1);
+        let camera = Camera::new(
+            70.0_f64.to_radians() as f32,
+            (-60.0_f64).rem_euclid(360.0).to_radians() as f32,
+            20.0,
+            FRAME_HEIGHT,
+            canvas.width(),
+            canvas.height(),
+        );
+        let light = Light {
+            dir: vec3(-7.0, -9.0, 10.0).normalized(),
+            eye: camera.toward() * 20.0,
+        };
+        Scene {
+            canvas,
+            camera,
+            light,
+            px: 1.0,
+        }
+    }
+
+    /// Axis ranges for a `Params`; note the expression language has no `1e9`
+    /// literals (`e` is Euler's number), so huge values are written in full.
+    fn axis_ranges(x: &str, y: &str, z: &str) -> Vec<ParamEntry> {
+        [("x_range", x), ("y_range", y), ("z_range", z)]
+            .into_iter()
+            .map(|(id, value)| ParamEntry {
+                id: id.into(),
+                value: ParamValue::String(value.into()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn huge_axis_range_draws_at_most_max_ticks_per_axis() {
+        // The reported hang shape: a huge min against a unit step. The step
+        // coarsening keeps the loop at MAX_TICKS visits, and the drawn count
+        // stays inside the same bound. `y`/`z` get ranges whose step is coarser
+        // than their extent, so every drawn tick below belongs to the x axis.
+        let start = std::time::Instant::now();
+        let params = axis_ranges("-1000000000, 1, 1", "-0.5, 0.5, 1", "-0.5, 0.5, 1");
+        let mut scene = axes_scene();
+        let drawn = draw_axes(&mut scene, &Params(&params), 0.0).expect("axes draw");
+        assert!(drawn > 0, "huge range drew no ticks");
+        assert!(
+            drawn <= MAX_TICKS_VISITS,
+            "huge range drew {drawn} ticks, limit is {MAX_TICKS_VISITS}"
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "huge range took {:?}; the tick loop is not bounded",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn degenerate_axis_range_with_unrepresentable_step_stays_bounded() {
+        // Regression: against the range below, `k` starts at about -1.76e18,
+        // past f64's integer precision, so `k += 1.0` stops advancing it and
+        // the unclamped loop spun until the host's fuel backstop trapped the
+        // frame. Without the visit clamp this test never finishes.
+        let params = axis_ranges(
+            "-9000000000000000000, -8999999999999998976, 1",
+            "-0.5, 0.5, 1",
+            "-0.5, 0.5, 1",
+        );
+        let mut scene = axes_scene();
+        let drawn = draw_axes(&mut scene, &Params(&params), 0.0).expect("axes draw");
+        assert!(
+            drawn <= MAX_TICKS_VISITS,
+            "degenerate range drew {drawn} ticks, limit is {MAX_TICKS_VISITS}"
+        );
+    }
+
+    #[test]
+    fn default_axis_range_tick_count_is_unchanged() {
+        let params = axis_ranges("-4, 4, 1", "-4, 4, 1", "-3, 3, 1");
+        let mut scene = axes_scene();
+        let drawn = draw_axes(&mut scene, &Params(&params), 0.0).expect("axes draw");
+        // 7 x-ticks + 7 y-ticks + 5 z-ticks: origins and arrow tips get none.
+        assert_eq!(drawn, 19);
     }
 
     #[test]

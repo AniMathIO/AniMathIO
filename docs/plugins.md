@@ -886,7 +886,7 @@ Two examples use it. Neither is shipped as a bundle:
 
 ## First-party 3D: `plugins/math-3d`
 
-`org.animathio.math-3d` (1.2.0, `api_version = "1.4.0"`) is the shipped raster-source plugin for
+`org.animathio.math-3d` (1.2.1, `api_version = "1.4.0"`) is the shipped raster-source plugin for
 3D math scenes: one or several solids or parametric surfaces sharing one depth buffer, 3D axes
 and vectors from the origin, seen through a keyframeable orbit camera. It rasterizes z-buffered
 triangles in the sandbox (Gouraud lighting with manim's default light position, two-sided
@@ -1521,7 +1521,7 @@ still declares the older minor and keeps loading on a 1.2 host. LaTeX selects
 `source-plugin`. Plugin versions: animations 1.2.0, audio-basic 1.2.0, effects-basic 1.1.0
 (the clipped slide), graph 1.5.0, import-manim 1.1.0 (on-screen 3D mobjects grouped into one
 shared-depth clip), latex 1.3.0 (per-path inline color,
-normalized sizing, strict validation and preserved glyph holes), math-3d 1.2.0 (several objects
+normalized sizing, strict validation and preserved glyph holes), math-3d 1.2.1 (several objects
 in one shared depth buffer, opt-in axis tick labels), shapes 1.1.0, text 1.4.1
 (per-character slide, weighted and Inter text, word highlight that keeps the spaces), trap 1.0.0
 and the examples 1.0.0. The frozen 1.0
