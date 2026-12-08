@@ -459,8 +459,11 @@ impl Editor {
             Field::Param(name) => Target::Param(name.clone()),
         };
         // Outside the clip there is no "value at the playhead" to key; set the
-        // base value instead of adding a key before or after the clip.
-        let inside = clip.range.start <= self.position && self.position < clip.range.end;
+        // base value instead of adding a key before or after the clip, unless a
+        // keyframe already sits at the playhead (for example at or past the end).
+        let on_key = inspector::keyframed(clip, &target, self.position);
+        let inside =
+            (clip.range.start <= self.position && self.position <= clip.range.end) || on_key;
         if !inside {
             return Some(match field {
                 Field::Transform(property) => Command::SetTransform {

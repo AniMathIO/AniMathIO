@@ -927,7 +927,7 @@ pub(crate) fn adjacent_key(
         .filter(|animation| &animation.target == target)
         .flat_map(|animation| animation.keys.keys().keys())
         .filter_map(|local| local.0.checked_add(clip.range.start.0).map(Time))
-        .filter(|time| *time >= clip.range.start && *time < clip.range.end)
+        .filter(|time| *time >= clip.range.start && *time <= clip.range.end)
         .filter(|time| {
             if forward {
                 *time > playhead
@@ -1028,6 +1028,52 @@ mod viewer_inspector_tests {
                 true
             ),
             None
+        );
+    }
+
+    #[test]
+    fn adjacent_key_includes_keyframe_at_clip_end_and_skips_trimmed_tail() {
+        let mut project = Project::default();
+        Command::AddTrack {
+            track: Track::new(TrackId(1), "Visual"),
+            index: 0,
+        }
+        .apply(&mut project)
+        .unwrap();
+        let clip = Clip::new(
+            ClipId(1),
+            ClipKind::Error("fixture".into()),
+            TimeRange::new(Time(100), Time(300)).unwrap(),
+        );
+        Command::AddClip {
+            track: TrackId(1),
+            clip,
+        }
+        .apply(&mut project)
+        .unwrap();
+        let target = Target::Transform(TransformProperty::Rotation);
+        for (local, value) in [(0, 0.0), (200, std::f64::consts::TAU), (250, 1.0)] {
+            Command::AddKeyframe {
+                id: ClipId(1),
+                target: target.clone(),
+                time: Time(local),
+                keyframe: Keyframe {
+                    value: value.into(),
+                    interpolation: Interpolation::Linear,
+                },
+            }
+            .apply(&mut project)
+            .unwrap();
+        }
+        let clip = project.tracks()[0].clips().values().next().unwrap();
+        assert_eq!(
+            adjacent_key(clip, &target, Time(100), true),
+            Some(Time(300))
+        );
+        assert_eq!(adjacent_key(clip, &target, Time(300), true), None);
+        assert_eq!(
+            adjacent_key(clip, &target, Time(300), false),
+            Some(Time(100))
         );
     }
 

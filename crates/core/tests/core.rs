@@ -1388,3 +1388,50 @@ fn history_cap_keeps_batches_as_single_undo_steps() {
     assert!(history.redo(&mut project).unwrap());
     assert_eq!(project, after_batch);
 }
+
+#[test]
+fn rotation_keyframes_interpolate_linearly_without_wrapping() {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+
+    for (target_deg, expected_mid_rad) in [
+        (90.0_f64, FRAC_PI_4),
+        (180.0_f64, FRAC_PI_2),
+        (360.0_f64, PI),
+        (720.0_f64, TAU),
+        (-90.0_f64, -FRAC_PI_4),
+    ] {
+        let mut project = base();
+        for (time, radians) in [(0, 0.0), (100, target_deg.to_radians())] {
+            Command::AddKeyframe {
+                id: ClipId(0),
+                target: Target::Transform(TransformProperty::Rotation),
+                time: Time(time),
+                keyframe: Keyframe {
+                    value: ParamValue::Number(radians),
+                    interpolation: Interpolation::Linear,
+                },
+            }
+            .apply(&mut project)
+            .unwrap();
+        }
+        let clip_at = |t| {
+            evaluate(&project, Time(t))
+                .clips
+                .into_iter()
+                .find(|c| c.id == ClipId(0))
+                .expect("clip active inside range")
+                .transform
+                .rotation
+        };
+        assert!((clip_at(0) - 0.0).abs() < 1e-12, "{target_deg}");
+        assert!(
+            (clip_at(50) - expected_mid_rad).abs() < 1e-12,
+            "{target_deg}: got {}",
+            clip_at(50)
+        );
+        assert!(
+            (clip_at(99) - target_deg.to_radians() * 0.99).abs() < 1e-12,
+            "{target_deg}"
+        );
+    }
+}
