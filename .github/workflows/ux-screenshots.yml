@@ -59,7 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: .
-          save-if: false
+          save-if: true
       - name: Build plugins
         shell: bash
         run: ./scripts/build-plugins.sh
@@ -69,7 +69,22 @@ jobs:
         run: |
           mkdir -p target/ux-screenshots
           ./target/debug/examples/screenshot_project target/screenshot-project.amio
-          cp crates/format/tests/fixtures/v0.json target/empty-project.json
+          python3 - <<'PY'
+          import json, zipfile
+          project = {
+              "format": "animathio",
+              "schemaVersion": 8,
+              "width": 1920,
+              "height": 1080,
+              "frame_rate": {"numerator": 30, "denominator": 1},
+              "background": [0, 0, 0, 255],
+              "duration": 0,
+              "tracks": [{"id": 1, "name": "Video 1", "clips": {}}],
+              "assets": {},
+          }
+          with zipfile.ZipFile("target/empty-project.amio", "w", zipfile.ZIP_DEFLATED) as z:
+              z.writestr("project.json", json.dumps(project))
+          PY
       - name: Render editor states under Xvfb
         env:
           ANIMATHIO_PLUGIN_DIR: ${{ github.workspace }}/target/plugins
@@ -80,7 +95,7 @@ jobs:
           set -euo pipefail
           bin=./target/debug/animathio
           sample=target/screenshot-project.amio
-          empty=target/empty-project.json
+          empty=target/empty-project.amio
           latex=examples/feature-gallery/projects/latex-inline-color.amio
           out=target/ux-screenshots
 
