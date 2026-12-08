@@ -646,7 +646,7 @@ mod tests {
 
     #[test]
     fn video_config_defaults_to_auto_threads_and_validates_thread_limit() {
-        let rate = FrameRate::from_ints(30, 1).expect("30 fps is valid");
+        let rate = FrameRate::new(30, 1).expect("30 fps is valid");
         let mut cfg = VideoConfig::new(32, 32, rate);
         assert_eq!(cfg.threads, 0);
 
