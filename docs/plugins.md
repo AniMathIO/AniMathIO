@@ -979,7 +979,8 @@ an `objects` list (see below), others one clip each, timed exactly like the 2D m
   construction origin (base at `-height * direction`, bbox centre at `-(height/2) * direction`),
   so `move_to` / `shift` move that centre. `Prism(dimensions=[dx, dy, dz])` (`[3, 2, 1]`) maps
   to `object = cube` when all three dimensions match, or a closed `object = parametric` box when
-  they differ. `Line3D(start=a, end=b, thickness=t)` (`LEFT`, `RIGHT`, `0.02`) maps to a
+  they differ. `Cuboid(dimensions=[dx, dy, dz])` (`[1, 1, 1]`) is manim's `Prism` subclass and
+  maps the same way. `Line3D(start=a, end=b, thickness=t)` (`LEFT`, `RIGHT`, `0.02`) maps to a
   cylinder along z or a capped `parametric` tube between `start` and `end`, centred on their
   midpoint.
   `Arrow3D(start=a, end=b, thickness=t, height=h, base_radius=r)` (`LEFT`, `RIGHT`, `0.02`,
@@ -1005,7 +1006,8 @@ an `objects` list (see below), others one clip each, timed exactly like the 2D m
   intervals are integrated linearly into `theta` keyframes in each clip's local time so clips
   that appear at different times stay in phase.
 
-Other 3D mobjects (`ParametricFunction`, `Cuboid`, ...) and camera options (`gamma` roll,
+Other 3D mobjects (`ParametricFunction` — a space curve, with no matching object in the
+plugin's solid/parametric-surface list) and camera options (`gamma` roll,
 `focal_distance`, focus position, `move_camera`) are skipped with one clear warning naming the
 mobject or option; constructor `color` and `opacity` kwargs on 3D mobjects are not mapped yet.
 `GrowFromCenter` on a 3D mobject approximates to an opacity fade (a transform scale would zoom

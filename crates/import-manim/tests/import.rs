@@ -2185,6 +2185,44 @@ class S(ThreeDScene):
 }
 
 #[test]
+fn maps_cuboid_dimensions_and_uniform_fast_path() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        default_cuboid = Cuboid()
+        box = Cuboid(dimensions=[2, 1, 0.5]).shift([0, 0, 1])
+        self.add(default_cuboid)
+        self.wait(1)
+        self.remove(default_cuboid)
+        self.add(box)
+        self.wait(1)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    // Manim's Cuboid is Prism with default dimensions=[1, 1, 1], so the
+    // uniform fast path keeps it a native cube.
+    let (_, params) = plugin_params(&project, "default_cuboid");
+    assert_eq!(params["object"], "cube");
+    assert_json_close(&params, "/size", 1.0);
+    assert_json_close(&params, "/center_x", 0.0);
+    assert_json_close(&params, "/center_y", 0.0);
+    assert_json_close(&params, "/center_z", 0.0);
+
+    let (_, params) = plugin_params(&project, "box");
+    assert_eq!(params["object"], "parametric");
+    assert_eq!(params["u_range"], "0, 4");
+    assert_eq!(params["v_range"], "0, 3");
+    assert!(params["x_expr"].as_str().unwrap().starts_with("(1 - u "));
+    assert!(params["y_expr"].as_str().unwrap().starts_with("0.5 * "));
+    assert!(params["z_expr"].as_str().unwrap().starts_with("0.25 * "));
+    assert_json_close(&params, "/center_x", 0.0);
+    assert_json_close(&params, "/center_y", 0.0);
+    assert_json_close(&params, "/center_z", 1.0);
+}
+
+#[test]
 fn maps_dot3d_point_and_radius_defaults() {
     let source = r"
 class S(ThreeDScene):

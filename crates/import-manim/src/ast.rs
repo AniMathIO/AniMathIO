@@ -646,7 +646,8 @@ fn parse_factory(call: &Node<'_>, _name: &str, source: &str) -> Option<MobjectDe
         },
         "Cylinder" => return Some(cylinder_decl(&positional, &kwargs)),
         "Cone" => return Some(cone_decl(&positional, &kwargs)),
-        "Prism" => return Some(prism_decl(&positional, &kwargs)),
+        "Prism" => return Some(prism_decl("Prism", (3.0, 2.0, 1.0), &positional, &kwargs)),
+        "Cuboid" => return Some(prism_decl("Cuboid", (1.0, 1.0, 1.0), &positional, &kwargs)),
         "Dot3D" => return Some(dot3d_decl(&positional, &kwargs)),
         "Line3D" => return Some(line3d_decl(&positional, &kwargs)),
         "Arrow3D" => return Some(arrow3d_decl(&positional, &kwargs)),
@@ -773,10 +774,17 @@ fn cone_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
     }
 }
 
-fn prism_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
+/// `Prism(dimensions=[dx, dy, dz])`; `Cuboid` is Manim's `Prism` subclass with
+/// `[1, 1, 1]` defaults, so both factories share this mapping.
+fn prism_decl(
+    name: &str,
+    default_dimensions: (f64, f64, f64),
+    positional: &[Value],
+    kwargs: &[(String, Value)],
+) -> MobjectDecl {
     let value = kwarg(kwargs, "dimensions").or_else(|| positional.first());
     let dimensions = match value {
-        None => (3.0, 2.0, 1.0),
+        None => default_dimensions,
         Some(Value::Vec3 { x, y, z })
             if x.is_finite()
                 && y.is_finite()
@@ -788,7 +796,7 @@ fn prism_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
             (*x, *y, *z)
         }
         Some(_) => {
-            return unsupported_3d("Prism", "`dimensions` must be three positive numbers");
+            return unsupported_3d(name, "`dimensions` must be three positive numbers");
         }
     };
     MobjectDecl {
@@ -883,8 +891,11 @@ fn arrow3d_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl
 
 /// Well-known Manim 3D factories the mapping does not cover; they get one
 /// clear skip warning instead of the generic unsupported-assignment note.
+/// `ParametricFunction` stays here: it draws a space curve, and the `math-3d`
+/// object list (solids and filled parametric surfaces) has no curve object to
+/// map it onto exactly.
 fn is_unmapped_3d_factory(name: &str) -> bool {
-    matches!(name, "Cuboid" | "ParametricFunction")
+    matches!(name, "ParametricFunction")
 }
 
 /// `ThreeDAxes(x_range=[min, max[, step]], ...)`: per-axis ranges become
