@@ -583,6 +583,7 @@ fn param_str<'a>(
 }
 
 /// Loaded precompiled plugin entry.
+#[derive(Clone)]
 pub struct LoadedPlugin {
     /// Package manifest.
     pub manifest: PluginManifestToml,
@@ -610,6 +611,7 @@ pub struct LoadedPlugin {
 /// itself must be a private (`0700`, current-uid, non-symlink) directory; if
 /// it is not, the disk cache is disabled and components are compiled fresh on
 /// every load.
+#[derive(Clone)]
 pub struct ComponentDiskCache {
     cache_dir: PathBuf,
     /// `None` disables the disk cache (unsafe directory or unavailable key).
@@ -1050,6 +1052,43 @@ impl PluginHost {
             community_ids: BTreeSet::new(),
             generation: 0,
         })
+    }
+
+    /// Create an independent host sharing the compiled WASM components, linker, typeset engine,
+    /// and epoch ticker, with fresh per-caller output/raster caches and asset tables.
+    ///
+    /// Font data is shared by `Arc` at clone time; a later [`Self::set_font_data`] replaces only
+    /// that one host's font bytes, so it does not reach clones created earlier (or the original).
+    #[must_use]
+    pub fn clone_shared(&self) -> Self {
+        Self {
+            engine: self.engine.clone(),
+            linker: Arc::clone(&self.linker),
+            disk_cache: self.disk_cache.clone(),
+            plugins: self.plugins.clone(),
+            limits: self.limits,
+            font_data: Arc::clone(&self.font_data),
+            typeset: Arc::clone(&self.typeset),
+            // Same output-cache capacity as `PluginHost::new`; the raster cache
+            // sizes come from the shared `raster::RASTER_CACHE_*` constants.
+            output_cache: LruCache::new(NonZeroUsize::new(512).unwrap()),
+            raster_cache: raster::RasterCache::new(
+                raster::RASTER_CACHE_ENTRIES,
+                raster::RASTER_CACHE_BYTES,
+            ),
+            cache_hits: AtomicUsize::new(0),
+            cache_misses: AtomicUsize::new(0),
+            effects: Arc::new(self.effects.clone_registry()),
+            audio_effects: Arc::new(self.audio_effects.clone_registry()),
+            presets: self.presets.clone(),
+            importers: self.importers.clone(),
+            rasters: self.rasters.clone(),
+            assets: animathio_core::AssetMap::new(),
+            epoch_ticker: Arc::clone(&self.epoch_ticker),
+            load_failures: self.load_failures.clone(),
+            community_ids: self.community_ids.clone(),
+            generation: self.generation,
+        }
     }
 
     /// Set the project assets that raster-source plugins with the `asset-read` capability
@@ -3364,5 +3403,19 @@ mod abi_tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn clone_shared_isolates_caches_while_sharing_runtime() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut original = PluginHost::new(cache.path()).unwrap();
+        let cloned = original.clone_shared();
+        assert_eq!(original.generation(), cloned.generation());
+        assert_eq!(original.loaded_plugin_ids(), cloned.loaded_plugin_ids());
+        assert_eq!(cloned.cache_hits(), 0);
+        assert_eq!(cloned.cache_misses(), 0);
+        // Updating assets on the original must not affect an empty cloned host.
+        original.set_font_data(vec![1, 2, 3]);
+        assert!(Arc::ptr_eq(&original.typeset, &cloned.typeset));
     }
 }

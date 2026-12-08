@@ -152,6 +152,7 @@ pub(crate) struct SiblingGrant {
     remaining_files: usize,
 }
 
+#[derive(Clone)]
 pub(crate) struct ImporterPlugin {
     pre: Pre,
     importers: Vec<ImporterDescriptor>,

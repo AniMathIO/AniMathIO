@@ -82,15 +82,21 @@ impl ActiveBackend {
 }
 
 impl RenderWorker {
-    /// Start the render thread, notifying `wake` whenever a finished frame is sent.
-    pub(crate) fn spawn_with_wake(wake: WakeSignal) -> Result<Self, String> {
+    /// Start the render thread with an already-loaded host clone, avoiding a second plugin
+    /// scan and WASM load at startup, notifying `wake` whenever a finished frame is sent.
+    /// Fails when the OS refuses the thread (low resource hosts); callers fall back to
+    /// [`RenderWorker::disabled`] and an error state instead of crashing.
+    pub(crate) fn spawn_with_wake(
+        host: Option<animathio_plugin_host::PluginHost>,
+        wake: WakeSignal,
+    ) -> Result<Self, String> {
         let (tx, worker_rx) = channel::<WorkerMsg>();
         let (result_tx, rx) = channel::<RenderResult>();
         let active = Arc::new(AtomicU8::new(ActiveBackend::Unknown.code()));
         let worker_active = active.clone();
         std::thread::Builder::new()
             .name("animathio-render".into())
-            .spawn(move || worker_loop(&worker_rx, &result_tx, &worker_active, &wake))
+            .spawn(move || worker_loop(&worker_rx, &result_tx, &worker_active, host, &wake))
             .map_err(|error| format!("spawn render worker: {error}"))?;
         Ok(Self {
             tx,
@@ -166,10 +172,10 @@ fn worker_loop(
     rx: &Receiver<WorkerMsg>,
     tx: &Sender<RenderResult>,
     active: &AtomicU8,
+    mut host: Option<animathio_plugin_host::PluginHost>,
     wake: &WakeSignal,
 ) {
     let mut ctx = RenderCtx::default();
-    let (mut host, _, _) = crate::editor::load_plugins();
     if let Some(host) = &host {
         ctx.set_effect_processor(host.effect_processor().for_preview());
     }

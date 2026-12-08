@@ -3,6 +3,7 @@ use animathio_control::{ControlError, ExportParams};
 use animathio_core::AssetMap;
 use animathio_core::{Project, TimeRange};
 use animathio_export::{Exporter, Progress};
+use animathio_plugin_host::PluginHost;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{
@@ -27,6 +28,7 @@ impl ExportTask {
         project: Project,
         assets: Arc<AssetMap>,
         params: ExportParams,
+        host: Option<PluginHost>,
         reply: Option<SyncSender<Result<Value, ControlError>>>,
     ) -> Result<Self, String> {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -51,7 +53,7 @@ impl ExportTask {
                     .map_err(|e| e.to_string())?;
                     let mut exporter =
                         Exporter::new(&project, &assets).map_err(|e| e.to_string())?;
-                    let (mut host, _, _) = crate::editor::load_plugins();
+                    let mut host = host;
                     if let Some(host) = &mut host {
                         exporter.set_effect_processor(host.effect_processor());
                         exporter.set_audio_effect_processor(host.audio_effect_processor());
