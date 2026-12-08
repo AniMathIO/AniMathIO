@@ -1782,6 +1782,18 @@ fn compute_cache_key(
     params: &BTreeMap<String, animathio_core::ParamValue>,
     opaque_params: &serde_json::Value,
 ) -> [u8; 32] {
+    struct HashWriter<'a>(&'a mut blake3::Hasher);
+    impl std::io::Write for HashWriter<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     let mut hasher = blake3::Hasher::new();
     hasher.update(plugin_hash);
     hasher.update(&time_ticks.to_le_bytes());
@@ -1789,10 +1801,10 @@ fn compute_cache_key(
     hasher.update(&size.1.to_le_bytes());
 
     // Stream JSON directly into the hasher to avoid two heap allocations per cache lookup.
-    serde_json::to_writer(&mut hasher, params).expect("serializable parameter values");
+    serde_json::to_writer(HashWriter(&mut hasher), params).expect("serializable parameter values");
 
     if !opaque_params.is_null() {
-        let _ = serde_json::to_writer(&mut hasher, opaque_params);
+        let _ = serde_json::to_writer(HashWriter(&mut hasher), opaque_params);
     }
 
     *hasher.finalize().as_bytes()
