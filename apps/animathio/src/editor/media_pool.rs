@@ -237,16 +237,9 @@ impl Editor {
             cx.notify();
             return;
         };
-        let Some(track) = timeline::display_tracks(&self.project)
+        let track = timeline::display_tracks(&self.project)
             .first()
-            .map(|track| track.id())
-        else {
-            self.error = Some(
-                "There is no track to place the clip on. Use Add track in the timeline.".into(),
-            );
-            cx.notify();
-            return;
-        };
+            .map(|track| track.id());
         let start = self.position;
         let Some(end) = start.0.checked_add(DEFAULT_MEDIA_TICKS) else {
             return;
@@ -298,13 +291,6 @@ impl Editor {
             self.drop_plugin(plugin_id.clone(), row_track, time, cx);
             return;
         }
-        let Some(track) = track else {
-            self.error = Some(
-                "There is no track to place the clip on. Use Add track in the timeline.".into(),
-            );
-            cx.notify();
-            return;
-        };
         match drag {
             PoolDrag::Math(_) => unreachable!("math is placed above"),
             PoolDrag::Title(_) => unreachable!("titles create their own tracks"),
@@ -322,11 +308,11 @@ impl Editor {
         }
     }
 
-    /// Place an asset clip at an explicit timeline position and track.
+    /// Place an asset clip at an explicit timeline position and optional track.
     pub(super) fn drop_asset(
         &mut self,
         asset_id: AssetId,
-        track: TrackId,
+        track: Option<TrackId>,
         time: Time,
         cx: &mut Context<Self>,
     ) {
@@ -357,7 +343,7 @@ impl Editor {
         self.place_media_clip(track, clip, cx);
     }
 
-    fn place_media_clip(&mut self, track: TrackId, mut clip: Clip, cx: &mut Context<Self>) {
+    fn place_media_clip(&mut self, track: Option<TrackId>, mut clip: Clip, cx: &mut Context<Self>) {
         use animathio_media::MediaBackend;
         let mut commands = Vec::new();
         if matches!(clip.kind, ClipKind::Audio(_)) {
@@ -404,11 +390,12 @@ impl Editor {
         };
         let target = match &clip.kind {
             ClipKind::Audio(_) => {
-                if self
-                    .project
-                    .tracks()
-                    .iter()
-                    .any(|t| t.id() == track && free_on(t))
+                if let Some(track) = track
+                    && self
+                        .project
+                        .tracks()
+                        .iter()
+                        .any(|t| t.id() == track && free_on(t))
                 {
                     track
                 } else if let Some(free) = self.project.tracks().iter().find(|t| {
@@ -436,7 +423,7 @@ impl Editor {
                 } else {
                     "Video"
                 };
-                match animathio_control::visual_slot(&self.project, range, Some(track)) {
+                match animathio_control::visual_slot(&self.project, range, track) {
                     animathio_control::Slot::Existing(id) => id,
                     animathio_control::Slot::New(id) => {
                         next_track = next_track.max(id.0.saturating_add(1));
@@ -472,11 +459,15 @@ impl Editor {
                 clip: audio,
             });
         }
+        let clip_id = clip.id;
         commands.push(Command::AddClip {
             track: target,
             clip,
         });
         self.execute(&Command::Batch { commands }, cx);
+        if self.find_clip(clip_id).is_some() {
+            self.select_only(clip_id, cx);
+        }
     }
 
     /// Place a plugin clip at an explicit timeline position. `track` is the row it was dropped

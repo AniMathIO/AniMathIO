@@ -227,3 +227,51 @@ fn library_elements_plus_buttons_add_latex_text_and_shape_and_undo(cx: &mut Test
     ui.dispatch(actions::ShowEffects);
     assert!(ui.read(|e| e.left_tab == LeftTab::Effects));
 }
+
+#[gpui::test]
+fn viewer_empty_state_exposes_quick_actions_and_hides_after_first_clip(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    ui.dispatch(NewProject);
+    ui.press("enter");
+    assert_eq!(ui.read(clip_count), 0);
+    for selector in [
+        "viewer-empty-hint",
+        "empty-add-latex",
+        "empty-add-text",
+        "empty-import-media",
+    ] {
+        assert!(
+            ui.cx.debug_bounds(selector).is_some(),
+            "missing quick action {selector}"
+        );
+    }
+
+    // Adding an asset to the empty project creates a track, places the clip, selects it, and
+    // swaps the empty hint for the Viewer transform HUD (or audio clip).
+    let (sample_project, assets) = sample();
+    let (asset_id, asset) = sample_project
+        .assets()
+        .iter()
+        .find(|(_, a)| a.media_type.starts_with("image/"))
+        .map(|(id, a)| (id.clone(), a.clone()))
+        .expect("sample has an image");
+    ui.update(|editor, _, cx| {
+        if let Some(bytes) = assets.get(&asset_id) {
+            editor.assets.insert(asset_id.clone(), bytes.clone());
+        }
+        editor.execute(
+            &Command::AddAsset {
+                id: asset_id.clone(),
+                asset,
+            },
+            cx,
+        );
+        editor.add_asset_at_playhead(asset_id, cx);
+    });
+    ui.update(|_, window, _| window.refresh());
+    ui.settle();
+    assert_eq!(ui.read(clip_count), 1);
+    assert!(ui.read(|e| e.selected.is_some()));
+    assert!(ui.cx.debug_bounds("viewer-empty-hint").is_none());
+    assert!(ui.cx.debug_bounds("viewer-transform-hud").is_some());
+}

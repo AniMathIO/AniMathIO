@@ -555,3 +555,73 @@ fn repeated_audio_clicks_reuse_a_free_audio_track(cx: &mut TestAppContext) {
     assert_eq!(ui.read(|e| e.project.tracks().len()), tracks);
     ui.read(|editor| editor.project.validate().expect("the project stays valid"));
 }
+
+#[gpui::test]
+fn clicking_media_in_a_trackless_project_creates_a_track_and_selects_the_clip(
+    cx: &mut TestAppContext,
+) {
+    let (sample_project, mut assets) = sample();
+    let (asset_id, asset) = sample_project
+        .assets()
+        .iter()
+        .find(|(_, asset)| asset.media_type.starts_with("image/"))
+        .map(|(id, asset)| (id.clone(), asset.clone()))
+        .expect("sample has an image");
+    let mut project = Project::default();
+    Command::AddAsset {
+        id: asset_id.clone(),
+        asset,
+    }
+    .apply(&mut project)
+    .unwrap();
+    assets.retain(|id, _| id == &asset_id);
+
+    let mut ui = Ui::open(cx, project, assets);
+    assert!(ui.read(|e| e.project.tracks().is_empty()));
+    ui.update(|editor, _, cx| editor.add_asset_at_playhead(asset_id, cx));
+    assert_eq!(last_error(&ui), "", "no track-missing error");
+    assert_eq!(ui.read(|e| e.project.tracks().len()), 1);
+    assert_eq!(ui.read(clip_count), 1);
+    assert!(ui.read(|e| e.selected.is_some()));
+    ui.read(|editor| editor.project.validate().expect("the project stays valid"));
+}
+
+#[gpui::test]
+fn library_header_plus_follows_the_active_tab(cx: &mut TestAppContext) {
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| e.dock = crate::layout::DockLayout::default());
+    ui.cx
+        .simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+
+    ui.update(|e, _, cx| e.select_left_tab(LeftTab::Media, cx));
+    assert!(bounds_of(&mut ui, "library-import").is_some());
+    assert!(bounds_of(&mut ui, "library-add-latex").is_none());
+
+    ui.update(|e, _, cx| e.select_left_tab(LeftTab::Elements, cx));
+    assert!(bounds_of(&mut ui, "library-add-latex").is_some());
+    assert!(bounds_of(&mut ui, "library-import").is_none());
+
+    ui.update(|e, _, cx| e.select_left_tab(LeftTab::Titles, cx));
+    assert!(bounds_of(&mut ui, "library-import").is_none());
+    assert!(bounds_of(&mut ui, "library-add-latex").is_none());
+
+    ui.update(|e, _, cx| e.select_left_tab(LeftTab::Plugins, cx));
+    assert!(bounds_of(&mut ui, "library-install-plugin").is_some());
+}
+
+#[gpui::test]
+fn title_card_plus_button_adds_a_title_clip(cx: &mut TestAppContext) {
+    if !require_plugins("title_card_plus_button_adds_a_title_clip") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| e.select_left_tab(LeftTab::Titles, cx));
+    ui.settle();
+    let before = ui.read(clip_count);
+    let bounds = bounds_of(&mut ui, "title-add-centered_title").expect("title + button");
+    ui.click(bounds.center(), gpui::Modifiers::default());
+    assert_eq!(ui.read(clip_count), before + 1);
+    assert!(ui.read(|e| e.selected.is_some()));
+}
