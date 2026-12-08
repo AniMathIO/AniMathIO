@@ -884,7 +884,7 @@ fn arrow3d_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl
 /// Well-known Manim 3D factories the mapping does not cover; they get one
 /// clear skip warning instead of the generic unsupported-assignment note.
 fn is_unmapped_3d_factory(name: &str) -> bool {
-    matches!(name, "Cuboid" | "ParametricFunction")
+    matches!(name, "ParametricFunction")
 }
 
 /// `ThreeDAxes(x_range=[min, max[, step]], ...)`: per-axis ranges become
