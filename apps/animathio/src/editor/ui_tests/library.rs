@@ -590,24 +590,24 @@ fn clicking_media_in_a_trackless_project_creates_a_track_and_selects_the_clip(
 fn library_header_plus_follows_the_active_tab(cx: &mut TestAppContext) {
     let (project, assets) = sample();
     let mut ui = Ui::open(cx, project, assets);
-    ui.update(|e, _, cx| e.dock = crate::layout::DockLayout::default());
+    ui.update(|e, _, _| e.dock = crate::layout::DockLayout::default());
     ui.cx
         .simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
 
     ui.update(|e, _, cx| e.select_left_tab(LeftTab::Media, cx));
-    assert!(bounds_of(&mut ui, "library-import").is_some());
-    assert!(bounds_of(&mut ui, "library-add-latex").is_none());
+    assert!(bounds_of(&mut ui, "library-import".to_string()).is_some());
+    assert!(bounds_of(&mut ui, "library-add-latex".to_string()).is_none());
 
     ui.update(|e, _, cx| e.select_left_tab(LeftTab::Elements, cx));
-    assert!(bounds_of(&mut ui, "library-add-latex").is_some());
-    assert!(bounds_of(&mut ui, "library-import").is_none());
+    assert!(bounds_of(&mut ui, "library-add-latex".to_string()).is_some());
+    assert!(bounds_of(&mut ui, "library-import".to_string()).is_none());
 
     ui.update(|e, _, cx| e.select_left_tab(LeftTab::Titles, cx));
-    assert!(bounds_of(&mut ui, "library-import").is_none());
-    assert!(bounds_of(&mut ui, "library-add-latex").is_none());
+    assert!(bounds_of(&mut ui, "library-import".to_string()).is_none());
+    assert!(bounds_of(&mut ui, "library-add-latex".to_string()).is_none());
 
     ui.update(|e, _, cx| e.select_left_tab(LeftTab::Plugins, cx));
-    assert!(bounds_of(&mut ui, "library-install-plugin").is_some());
+    assert!(bounds_of(&mut ui, "library-install-plugin".to_string()).is_some());
 }
 
 #[gpui::test]
@@ -620,7 +620,8 @@ fn title_card_plus_button_adds_a_title_clip(cx: &mut TestAppContext) {
     ui.update(|e, _, cx| e.select_left_tab(LeftTab::Titles, cx));
     ui.settle();
     let before = ui.read(clip_count);
-    let bounds = bounds_of(&mut ui, "title-add-centered_title").expect("title + button");
+    let bounds =
+        bounds_of(&mut ui, "title-add-centered_title".to_string()).expect("title + button");
     ui.click(bounds.center(), gpui::Modifiers::default());
     assert_eq!(ui.read(clip_count), before + 1);
     assert!(ui.read(|e| e.selected.is_some()));

@@ -257,7 +257,7 @@ fn viewer_empty_state_exposes_quick_actions_and_hides_after_first_clip(cx: &mut 
         .expect("sample has an image");
     ui.update(|editor, _, cx| {
         if let Some(bytes) = assets.get(&asset_id) {
-            editor.assets.insert(asset_id.clone(), bytes.clone());
+            std::sync::Arc::make_mut(&mut editor.assets).insert(asset_id.clone(), bytes.clone());
         }
         editor.execute(
             &Command::AddAsset {
