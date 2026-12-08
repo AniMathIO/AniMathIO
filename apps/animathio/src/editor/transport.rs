@@ -86,19 +86,17 @@ impl Editor {
     }
 
     pub(super) fn step_keyframe(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let candidates = self
-            .selected
-            .and_then(|id| self.find_clip(id))
-            .map(|clip| inspector::adjacent_clip_key(clip, self.position, forward))
-            .unwrap_or_else(|| {
-                let times = self
-                    .project
-                    .tracks()
-                    .iter()
-                    .flat_map(|t| t.clips().values())
-                    .filter_map(|clip| inspector::adjacent_clip_key(clip, self.position, forward));
-                if forward { times.min() } else { times.max() }
-            });
+        let candidates = if let Some(clip) = self.selected.and_then(|id| self.find_clip(id)) {
+            inspector::adjacent_clip_key(clip, self.position, forward)
+        } else {
+            let times = self
+                .project
+                .tracks()
+                .iter()
+                .flat_map(|t| t.clips().values())
+                .filter_map(|clip| inspector::adjacent_clip_key(clip, self.position, forward));
+            if forward { times.min() } else { times.max() }
+        };
         if let Some(time) = candidates {
             self.seek_to(time, cx);
         }

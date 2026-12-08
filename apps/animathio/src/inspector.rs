@@ -1153,29 +1153,35 @@ mod viewer_inspector_tests {
             ClipKind::Error("fixture".into()),
             TimeRange::new(Time(1000), Time(5000)).unwrap(),
         );
-        for (target, local, val) in [
-            (Target::Transform(TransformProperty::X), 0, 0.2),
-            (Target::Transform(TransformProperty::Rotation), 1500, 1.0),
-            (Target::Transform(TransformProperty::Opacity), 4000, 0.5),
-        ] {
-            let mut anim = Animation::new(target);
-            anim.keys.insert(
-                Time(local),
-                Keyframe {
-                    value: val.into(),
-                    interpolation: Interpolation::Linear,
-                },
-            );
-            clip.animations.push(anim);
-        }
-        // Outside keys before start / after end are ignored.
-        clip.animations[0].keys.insert(
-            Time(4500),
-            Keyframe {
-                value: 0.9.into(),
-                interpolation: Interpolation::Linear,
-            },
-        );
+        // Keyframes are only mutable inside core, so build the curves through serde.
+        let animation = |target: Target, keys: &[(i64, f64)]| -> animathio_core::Animation {
+            let keys: serde_json::Map<String, serde_json::Value> = keys
+                .iter()
+                .map(|(local, value)| {
+                    let key = Keyframe {
+                        value: ParamValue::Number(*value),
+                        interpolation: Interpolation::Linear,
+                    };
+                    (local.to_string(), serde_json::to_value(key).unwrap())
+                })
+                .collect();
+            serde_json::from_value(json!({ "target": target, "keys": keys })).unwrap()
+        };
+        // Outside keys before start / after end are ignored (4500 local = 5500 > end).
+        clip.animations = vec![
+            animation(
+                Target::Transform(TransformProperty::X),
+                &[(0, 0.2), (4500, 0.9)],
+            ),
+            animation(
+                Target::Transform(TransformProperty::Rotation),
+                &[(1500, 1.0)],
+            ),
+            animation(
+                Target::Transform(TransformProperty::Opacity),
+                &[(4000, 0.5)],
+            ),
+        ];
         assert_eq!(adjacent_clip_key(&clip, Time(500), true), Some(Time(1000)));
         assert_eq!(adjacent_clip_key(&clip, Time(1000), true), Some(Time(2500)));
         assert_eq!(adjacent_clip_key(&clip, Time(2500), true), Some(Time(5000)));
