@@ -1193,7 +1193,7 @@ fn rotation_keyframes_at_start_and_clip_end_animate_across_turns(cx: &mut TestAp
     let start = Time(TICKS_PER_SECOND);
     let end = Time(3 * TICKS_PER_SECOND);
     let duration = Time(end.0 - start.0);
-    let midpoint = Time((start.0 + end.0) / 2);
+    let midpoint = Time(i64::midpoint(start.0, end.0));
     let (project, assets) = single_image_clip_project(start, end);
     let mut ui = Ui::open(cx, project, assets);
     ui.cx.simulate_resize(size(px(1280.), px(900.)));
@@ -1263,7 +1263,7 @@ fn rotation_keyframe_past_clip_end_updates_when_keyframed_and_base_when_not(
     commit_inspector_field(&mut ui, "c1:f:Rotation", "45");
     ui.read(|editor| {
         let clip = editor.find_clip(ClipId(1)).expect("clip exists");
-        assert!(clip.animations.is_empty());
+        assert_eq!(clip.animations, [] as [animathio_core::Animation; 0]);
         assert!((clip.transform.rotation - 45.0_f64.to_radians()).abs() < 1e-12);
     });
 
