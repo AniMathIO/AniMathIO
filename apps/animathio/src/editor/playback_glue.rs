@@ -77,14 +77,12 @@ impl Editor {
         let now = Instant::now();
         if let Some(stats) = &mut self.playback_stats
             && stats.active
+            && let Some(prev) = stats.last_ui_render_at.replace(now)
+            && stats.ui_frame_times_ms.len() < MAX_PLAYBACK_SAMPLES
         {
-            if let Some(prev) = stats.last_ui_render_at.replace(now)
-                && stats.ui_frame_times_ms.len() < MAX_PLAYBACK_SAMPLES
-            {
-                stats
-                    .ui_frame_times_ms
-                    .push(now.saturating_duration_since(prev).as_secs_f64() * 1000.0);
-            }
+            stats
+                .ui_frame_times_ms
+                .push(now.saturating_duration_since(prev).as_secs_f64() * 1000.0);
         }
     }
 

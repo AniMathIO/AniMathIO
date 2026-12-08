@@ -354,7 +354,7 @@ pub enum Call {
         /// Minimum `request_generation` to wait for; defaults to the editor's current generation.
         #[serde(default)]
         generation: Option<u64>,
-        /// Maximum wait time in milliseconds before returning an error (default 30_000).
+        /// Maximum wait time in milliseconds before returning an error (default `30_000`).
         #[serde(default)]
         timeout_ms: Option<u64>,
     },

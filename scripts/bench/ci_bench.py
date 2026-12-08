@@ -224,6 +224,7 @@ def build_math_heavy(cli: Path, env: dict, out: Path, work: Path) -> Path:
 class EditorSession:
     def __init__(self, editor_bin: Path, plugins: Path, home: Path, runtime: Path, log_path: Path, project: Path | None = None) -> None:
         self.runtime = runtime
+        self.log_path = log_path
         self.sock = runtime / "animathio" / "animathio-control.sock"
         self.token = runtime / "animathio" / "animathio-control.token"
         self._clear_control()
@@ -237,6 +238,13 @@ class EditorSession:
         self.log = open(log_path, "ab")
         self.proc = subprocess.Popen(argv, env=env, stdout=self.log, stderr=self.log, start_new_session=True)
         self.conn: control_client.ControlConnection | None = None
+
+    def _log_tail(self) -> str:
+        try:
+            self.log.flush()
+            return self.log_path.read_text(encoding="utf-8", errors="replace")[-1500:]
+        except OSError:
+            return ""
 
     def _clear_control(self) -> None:
         for p in (self.sock, self.token):
@@ -254,14 +262,14 @@ class EditorSession:
         last_err: Exception | None = None
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                raise RuntimeError(f"animathio exited early with code {self.proc.returncode}")
+                raise RuntimeError(f"animathio exited early with code {self.proc.returncode}:\n{self._log_tail()}")
             try:
                 self.conn = control_client.ControlConnection(str(self.sock), str(self.token))
                 return self.conn
             except (FileNotFoundError, ConnectionRefusedError, ConnectionError, PermissionError) as err:
                 last_err = err
                 time.sleep(0.01)
-        raise TimeoutError(f"control socket never came up: {last_err}")
+        raise TimeoutError(f"control socket never came up ({last_err}):\n{self._log_tail()}")
 
     def close(self) -> None:
         try:
@@ -279,13 +287,15 @@ class EditorSession:
             self.log.close()
 
 
-def wait_project_and_ui(conn: control_client.ControlConnection, min_clips: int = 0, timeout_s: float = 120.0) -> tuple[dict, float, float]:
+def wait_project_and_ui(sess: EditorSession, conn: control_client.ControlConnection, min_clips: int = 0, timeout_s: float = 120.0) -> tuple[dict, float, dict]:
     """Poll until project.get reports min_clips and UI has rendered, returning
-    (project_state, automation_ready_elapsed_placeholder, status)."""
+    (project_state, automation_ready_timestamp, status)."""
     deadline = time.monotonic() + timeout_s
     auto_at: float | None = None
-    state = None
+    last_err: Exception | None = None
     while time.monotonic() < deadline:
+        if sess.proc.poll() is not None:
+            raise RuntimeError(f"animathio exited ({sess.proc.returncode}):\n{sess._log_tail()}")
         try:
             state = conn.call("project.get", None, timeout=30.0)
             if auto_at is None:
@@ -298,10 +308,10 @@ def wait_project_and_ui(conn: control_client.ControlConnection, min_clips: int =
                 else:
                     if status["presented_generation"] >= 1:
                         return state, auto_at, status
-        except Exception:
-            pass
+        except Exception as err:
+            last_err = err
         time.sleep(0.01)
-    raise TimeoutError("timed out waiting for usable window")
+    raise TimeoutError(f"timed out waiting for usable window ({last_err}):\n{sess._log_tail()}")
 
 
 def measure_cold_start(editor_bin: Path, plugins: Path, home: Path, runtime_base: Path, log_path: Path, run_idx: int) -> dict:
@@ -311,7 +321,7 @@ def measure_cold_start(editor_bin: Path, plugins: Path, home: Path, runtime_base
     sess = EditorSession(editor_bin, plugins, home, runtime, log_path)
     try:
         conn = sess.connect()
-        _, auto_t, status = wait_project_and_ui(conn, min_clips=0)
+        _, auto_t, status = wait_project_and_ui(sess, conn, min_clips=0)
         usable_t = time.perf_counter()
         return {
             "run": run_idx,
@@ -331,7 +341,7 @@ def measure_project_load(editor_bin: Path, plugins: Path, home: Path, runtime_ba
     sess = EditorSession(editor_bin, plugins, home, runtime, log_path, project=project)
     try:
         conn = sess.connect()
-        state, _, status = wait_project_and_ui(conn, min_clips=expected_clips)
+        state, _, status = wait_project_and_ui(sess, conn, min_clips=expected_clips)
         launch_load_s = time.perf_counter() - t0
 
         # Also measure in-session project.open -> frame presented.
@@ -365,7 +375,7 @@ def measure_playback_scrub_inspector(
     sess = EditorSession(editor_bin, plugins, home, runtime, log_path, project=math_heavy)
     try:
         conn = sess.connect()
-        state, _, status = wait_project_and_ui(conn, min_clips=60)
+        state, _, status = wait_project_and_ui(sess, conn, min_clips=60)
         max_ticks = control_client.duration_ticks(state) or (10 * TICKS_PER_SECOND)
         backend = status["backend"]
 
@@ -607,7 +617,7 @@ def main() -> None:
     warm_sess = EditorSession(editor_bin, plugins, home, warm_rt, logs / "warmup-gui.log", project=math_heavy)
     try:
         conn = warm_sess.connect()
-        wait_project_and_ui(conn, min_clips=60)
+        wait_project_and_ui(warm_sess, conn, min_clips=60)
     finally:
         warm_sess.close()
 
