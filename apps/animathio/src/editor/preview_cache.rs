@@ -163,7 +163,7 @@ mod tests {
         let b = test_image(2);
         let c = test_image(3);
 
-        assert!(
+        assert_eq!(
             cache
                 .insert(
                     key(1),
@@ -174,9 +174,10 @@ mod tests {
                         bytes: 64,
                     },
                 )
-                .is_empty()
+                .len(),
+            0
         );
-        assert!(
+        assert_eq!(
             cache
                 .insert(
                     key(2),
@@ -187,7 +188,8 @@ mod tests {
                         bytes: 64,
                     },
                 )
-                .is_empty()
+                .len(),
+            0
         );
         // Touching key(1) makes key(2) the oldest entry.
         assert!(cache.get(&key(1)).is_some());
@@ -221,7 +223,7 @@ mod tests {
                 bytes: 64,
             },
         );
-        assert!(cache.sync_epoch(0).is_empty());
+        assert_eq!(cache.sync_epoch(0).len(), 0);
         assert!(cache.get(&key(9)).is_some());
 
         let retired = cache.sync_epoch(1);
