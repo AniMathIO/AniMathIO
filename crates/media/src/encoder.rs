@@ -524,10 +524,12 @@ fn yuv_band(src: &[u8], w: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
         let (src0, src1) = src_pair.split_at(row_bytes);
         let (y0, y1) = y_pair.split_at_mut(w);
         for ((((s0, s1), ys0), ys1), (us, vs)) in src0
-            .chunks_exact(8)
-            .zip(src1.chunks_exact(8))
-            .zip(y0.chunks_exact_mut(2))
-            .zip(y1.chunks_exact_mut(2))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(src1.as_chunks::<8>().0)
+            .zip(y0.as_chunks_mut::<2>().0)
+            .zip(y1.as_chunks_mut::<2>().0)
             .zip(u_row.iter_mut().zip(v_row.iter_mut()))
         {
             let (r00, g00, b00) = (
