@@ -34,12 +34,12 @@ pub struct VideoConfig {
     pub frame_rate: FrameRate,
     /// Quality target.
     pub quality: Quality,
-    /// Encoder worker threads.
+    /// Encoder worker threads (`0` = auto-detect available cores).
     pub threads: usize,
 }
 
 impl VideoConfig {
-    /// A 1280×720, 30 fps, CRF 23 configuration.
+    /// A 1280×720, 30 fps, CRF 23 configuration (`threads: 0` = auto).
     #[must_use]
     pub fn new(width: u32, height: u32, frame_rate: FrameRate) -> Self {
         Self {
@@ -47,7 +47,7 @@ impl VideoConfig {
             height,
             frame_rate,
             quality: Quality::Crf(23.0),
-            threads: 2,
+            threads: 0,
         }
     }
 }
@@ -126,6 +126,9 @@ pub struct Mp4Encoder {
     audio_track: Option<usize>,
     frame_index: u64,
     audio_buf: Vec<f32>,
+    yuv_y: Vec<u8>,
+    yuv_u: Vec<u8>,
+    yuv_v: Vec<u8>,
     encoded_bytes: usize,
 }
 
@@ -136,7 +139,7 @@ impl Mp4Encoder {
         let video = config.video;
         let audio_config = config.audio;
         crate::limits::frame_bytes(video.width, video.height)?;
-        if video.threads > 3
+        if video.threads > 64
             || matches!(video.quality, Quality::Crf(v) if !v.is_finite() || !(0.0..=51.0).contains(&v))
         {
             return Err(MediaError::Invalid("invalid encoder threads or CRF".into()));
@@ -167,7 +170,11 @@ impl Mp4Encoder {
         h264_cfg.keyint = fps_num.saturating_mul(2).max(1);
         h264_cfg.bframes = 2;
         h264_cfg.format = PacketFormat::LengthPrefixed;
-        h264_cfg.threads = video.threads.max(1);
+        h264_cfg.threads = if video.threads == 0 {
+            std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 16))
+        } else {
+            video.threads
+        };
         // Explicit BT.709, limited-range signalling (also the default, written here on purpose).
         h264_cfg.color = ColorConfig {
             primaries: 1,
@@ -227,6 +234,7 @@ impl Mp4Encoder {
             );
         }
 
+        let (w, h) = (video.width as usize, video.height as usize);
         Ok(Self {
             width: video.width,
             height: video.height,
@@ -240,6 +248,9 @@ impl Mp4Encoder {
             audio_track,
             frame_index: 0,
             audio_buf: Vec::new(),
+            yuv_y: vec![0u8; w * h],
+            yuv_u: vec![0u8; (w / 2) * (h / 2)],
+            yuv_v: vec![0u8; (w / 2) * (h / 2)],
             encoded_bytes: 0,
         })
     }
@@ -259,13 +270,20 @@ impl Mp4Encoder {
             )));
         }
         let convert = animathio_core::timing::Timer::new("encode-rgba-to-yuv");
-        let (y, u, v) = rgba_to_yuv420(rgba, self.width, self.height);
+        rgba_to_yuv420_into(
+            rgba,
+            self.width,
+            self.height,
+            &mut self.yuv_y,
+            &mut self.yuv_u,
+            &mut self.yuv_v,
+        );
         drop(convert);
         let _h264 = animathio_core::timing::Timer::new("encode-h264");
         let yuv = YuvFrame {
-            y: &y,
-            u: &u,
-            v: &v,
+            y: &self.yuv_y,
+            u: &self.yuv_u,
+            v: &self.yuv_v,
             y_stride: self.width as usize,
             uv_stride: (self.width / 2) as usize,
         };
@@ -415,13 +433,15 @@ impl Mp4Encoder {
 }
 
 /// `i / 255` for every byte value; the same `f64` the per-pixel division produced.
-fn unit_table() -> [f64; 256] {
+const UNIT_LUT: [f64; 256] = {
     let mut table = [0.0; 256];
-    for (value, slot) in table.iter_mut().enumerate() {
-        *slot = value as f64 / 255.0;
+    let mut value = 0;
+    while value < 256 {
+        table[value] = value as f64 / 255.0;
+        value += 1;
     }
     table
-}
+};
 
 /// Convert straight-alpha RGBA8 to planar 4:2:0 YUV with BT.709 limited-range coefficients and
 /// 2×2 chroma averaging. Output is independent of the worker count:
@@ -432,20 +452,41 @@ pub(crate) fn rgba_to_yuv420(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, 
     let mut y = vec![0u8; w * h];
     let mut u = vec![0u8; cw * ch];
     let mut v = vec![0u8; cw * ch];
-    let lut = unit_table();
+    rgba_to_yuv420_into(rgba, width, height, &mut y, &mut u, &mut v);
+    (y, u, v)
+}
+
+/// Convert straight-alpha RGBA8 into caller-provided 4:2:0 YUV plane buffers.
+pub(crate) fn rgba_to_yuv420_into(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    y: &mut [u8],
+    u: &mut [u8],
+    v: &mut [u8],
+) {
+    let (w, h) = (width as usize, height as usize);
+    let (cw, ch) = (w / 2, h / 2);
+    if cw == 0 || ch == 0 {
+        return;
+    }
+    debug_assert_eq!(rgba.len(), w * h * 4);
+    debug_assert_eq!(y.len(), w * h);
+    debug_assert_eq!(u.len(), cw * ch);
+    debug_assert_eq!(v.len(), cw * ch);
     // Small frames are not worth the thread spawn.
     let workers = if w * h >= 640 * 360 {
         std::thread::available_parallelism()
             .map_or(1, usize::from)
-            .clamp(1, 4)
+            .clamp(1, 8)
     } else {
         1
     };
     let bands = ch.div_ceil(workers).max(1);
     std::thread::scope(|scope| {
-        let mut y_rest = y.as_mut_slice();
-        let mut u_rest = u.as_mut_slice();
-        let mut v_rest = v.as_mut_slice();
+        let mut y_rest = y;
+        let mut u_rest = u;
+        let mut v_rest = v;
         let mut first = 0;
         while first < ch {
             let rows = bands.min(ch - first);
@@ -454,57 +495,77 @@ pub(crate) fn rgba_to_yuv420(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, 
             let (vb, vr) = v_rest.split_at_mut(rows * cw);
             (y_rest, u_rest, v_rest) = (yr, ur, vr);
             let src = &rgba[first * 2 * w * 4..(first + rows) * 2 * w * 4];
-            let lut = &lut;
             if first + rows == ch {
-                yuv_band(src, w, yb, ub, vb, lut);
+                yuv_band(src, w, yb, ub, vb);
             } else {
-                scope.spawn(move || yuv_band(src, w, yb, ub, vb, lut));
+                scope.spawn(move || yuv_band(src, w, yb, ub, vb));
             }
             first += rows;
         }
     });
-    (y, u, v)
 }
 
-/// Convert whole pairs of luma rows (`src` holds `2 * chroma_rows` rows of RGBA).
-fn yuv_band(src: &[u8], w: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8], lut: &[f64; 256]) {
+/// Convert a horizontal band of whole pairs of luma rows (`src` holds `2 * chroma_rows` rows of
+/// RGBA) in a single pass.
+fn yuv_band(src: &[u8], w: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
     let cw = w / 2;
-    let rgb = |row: usize, col: usize| {
-        let p = &src[(row * w + col) * 4..(row * w + col) * 4 + 3];
-        (
-            lut[usize::from(p[0])],
-            lut[usize::from(p[1])],
-            lut[usize::from(p[2])],
-        )
+    let lut = &UNIT_LUT;
+    let luma = |r: f64, g: f64, b: f64| -> u8 {
+        let yv = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        crate::color::round_u8(16.0 + 219.0 * yv)
     };
-    for (row, out) in y.chunks_exact_mut(w).enumerate() {
-        for (col, slot) in out.iter_mut().enumerate() {
-            let (rf, gf, bf) = rgb(row, col);
-            let yv = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
-            *slot = crate::color::round_u8(16.0 + 219.0 * yv);
-        }
-    }
-    for crow in 0..u.len() / cw.max(1) {
-        for ccol in 0..cw {
-            let (row, col) = (crow * 2, ccol * 2);
-            let (mut rf, mut gf, mut bf) = (0.0, 0.0, 0.0);
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let (r, g, b) = rgb(row + dy, col + dx);
-                    rf += r;
-                    gf += g;
-                    bf += b;
-                }
-            }
-            rf /= 4.0;
-            gf /= 4.0;
-            bf /= 4.0;
+    let row_bytes = w * 4;
+    for (((src_pair, y_pair), u_row), v_row) in src
+        .chunks_exact(row_bytes * 2)
+        .zip(y.chunks_exact_mut(w * 2))
+        .zip(u.chunks_exact_mut(cw))
+        .zip(v.chunks_exact_mut(cw))
+    {
+        let (src0, src1) = src_pair.split_at(row_bytes);
+        let (y0, y1) = y_pair.split_at_mut(w);
+        for ((((s0, s1), ys0), ys1), (us, vs)) in src0
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(src1.as_chunks::<8>().0)
+            .zip(y0.as_chunks_mut::<2>().0)
+            .zip(y1.as_chunks_mut::<2>().0)
+            .zip(u_row.iter_mut().zip(v_row.iter_mut()))
+        {
+            let (r00, g00, b00) = (
+                lut[usize::from(s0[0])],
+                lut[usize::from(s0[1])],
+                lut[usize::from(s0[2])],
+            );
+            let (r01, g01, b01) = (
+                lut[usize::from(s0[4])],
+                lut[usize::from(s0[5])],
+                lut[usize::from(s0[6])],
+            );
+            let (r10, g10, b10) = (
+                lut[usize::from(s1[0])],
+                lut[usize::from(s1[1])],
+                lut[usize::from(s1[2])],
+            );
+            let (r11, g11, b11) = (
+                lut[usize::from(s1[4])],
+                lut[usize::from(s1[5])],
+                lut[usize::from(s1[6])],
+            );
+
+            ys0[0] = luma(r00, g00, b00);
+            ys0[1] = luma(r01, g01, b01);
+            ys1[0] = luma(r10, g10, b10);
+            ys1[1] = luma(r11, g11, b11);
+
+            let rf = (r00 + r01 + r10 + r11) / 4.0;
+            let gf = (g00 + g01 + g10 + g11) / 4.0;
+            let bf = (b00 + b01 + b10 + b11) / 4.0;
             let yv = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
             let cb = (bf - yv) / 1.8556;
             let cr = (rf - yv) / 1.5748;
-            let idx = crow * cw + ccol;
-            u[idx] = crate::color::round_u8(128.0 + 224.0 * cb);
-            v[idx] = crate::color::round_u8(128.0 + 224.0 * cr);
+            *us = crate::color::round_u8(128.0 + 224.0 * cb);
+            *vs = crate::color::round_u8(128.0 + 224.0 * cr);
         }
     }
 }
@@ -581,5 +642,18 @@ mod tests {
                 "{w}x{h}"
             );
         }
+    }
+
+    #[test]
+    fn video_config_defaults_to_auto_threads_and_validates_thread_limit() {
+        let rate = FrameRate::new(30, 1).expect("30 fps is valid");
+        let mut cfg = VideoConfig::new(32, 32, rate);
+        assert_eq!(cfg.threads, 0);
+
+        cfg.threads = 4;
+        assert!(Mp4Encoder::new(EncoderConfig::video_only(cfg)).is_ok());
+
+        cfg.threads = 65;
+        assert!(Mp4Encoder::new(EncoderConfig::video_only(cfg)).is_err());
     }
 }
