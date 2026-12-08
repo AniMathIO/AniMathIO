@@ -176,6 +176,8 @@ pub struct Canvas {
     samples: usize,
     color: Vec<[u8; 4]>,
     depth: Vec<f32>,
+    /// Inclusive-exclusive `[min_x, min_y, max_x, max_y]` bounding box of written subpixels.
+    dirty: [usize; 4],
 }
 
 /// A directed line segment in reference glyph coordinates (y down).
@@ -203,6 +205,7 @@ impl Canvas {
             samples: samples as usize,
             color: vec![[0; 4]; w * h],
             depth: vec![0.0; w * h],
+            dirty: [w, h, 0, 0],
         }
     }
 
@@ -212,6 +215,14 @@ impl Canvas {
 
     pub fn height(&self) -> f32 {
         self.height as f32
+    }
+
+    #[inline]
+    fn mark_dirty(&mut self, min_x: usize, min_y: usize, max_x: usize, max_y: usize) {
+        self.dirty[0] = self.dirty[0].min(min_x);
+        self.dirty[1] = self.dirty[1].min(min_y);
+        self.dirty[2] = self.dirty[2].max(max_x);
+        self.dirty[3] = self.dirty[3].max(max_y);
     }
 
     /// Fill a triangle, interpolating vertex colors; `bias` pulls it towards the camera
@@ -225,6 +236,9 @@ impl Canvas {
         let max_x = (a.p.x.max(b.p.x).max(c.p.x).ceil().min(self.width as f32)) as usize;
         let min_y = a.p.y.min(b.p.y).min(c.p.y).floor().max(0.0) as usize;
         let max_y = (a.p.y.max(b.p.y).max(c.p.y).ceil().min(self.height as f32)) as usize;
+        if min_x >= max_x || min_y >= max_y {
+            return;
+        }
         let inv = 1.0 / area;
         // Top-left fill rule, so shared edges are drawn exactly once.
         let bias_of = |p: Projected, q: Projected| {
@@ -241,9 +255,53 @@ impl Canvas {
             }
         };
         let (bias_a, bias_b, bias_c) = (bias_of(b.p, c.p), bias_of(c.p, a.p), bias_of(a.p, b.p));
+        let (sa, sb, sc) = (
+            -(c.p.y - b.p.y) * inv,
+            -(a.p.y - c.p.y) * inv,
+            -(b.p.y - a.p.y) * inv,
+        );
+        let (ca, cb, cc) = (
+            (c.p.x - b.p.x, c.p.y - b.p.y),
+            (a.p.x - c.p.x, a.p.y - c.p.y),
+            (b.p.x - a.p.x, b.p.y - a.p.y),
+        );
+        let w = self.width;
+        let mut wrote_min_x = w;
+        let mut wrote_max_x = 0_usize;
+        let mut wrote_min_y = self.height;
+        let mut wrote_max_y = 0_usize;
+
         for y in min_y..max_y {
             let sy = y as f32 + 0.5;
-            for x in min_x..max_x {
+            // Narrow `[min_x..max_x)` analytically with +/- 1px padding so diagonal
+            // lines skip almost all empty bounding-box pixels while keeping exact math.
+            let mut x_lo = min_x as f32;
+            let mut x_hi = max_x as f32;
+            for (slope, dx, dy, p, edge_bias) in [
+                (sa, ca.0, ca.1, b.p, bias_a),
+                (sb, cb.0, cb.1, c.p, bias_b),
+                (sc, cc.0, cc.1, a.p, bias_c),
+            ] {
+                if slope.abs() > 1e-12 {
+                    let row_const = (dx * (sy - p.y) + dy * p.x) * inv + edge_bias;
+                    let x_cross = -row_const / slope;
+                    if x_cross.is_finite() {
+                        if slope > 0.0 {
+                            x_lo = x_lo.max((x_cross - 1.5).floor());
+                        } else {
+                            x_hi = x_hi.min((x_cross + 0.5).ceil());
+                        }
+                    }
+                }
+            }
+            let span_min = (x_lo.clamp(min_x as f32, max_x as f32) as usize).min(max_x);
+            let span_max = (x_hi.clamp(span_min as f32, max_x as f32) as usize).min(max_x);
+            if span_min >= span_max {
+                continue;
+            }
+            let row = y * w;
+            let mut row_wrote = false;
+            for x in span_min..span_max {
                 let sx = x as f32 + 0.5;
                 let wa = edge(b.p, c.p, sx, sy) * inv;
                 let wb = edge(c.p, a.p, sx, sy) * inv;
@@ -252,21 +310,29 @@ impl Canvas {
                     continue;
                 }
                 let key = (wa * a.p.key + wb * b.p.key + wc * c.p.key) * (1.0 + bias);
-                let index = y * self.width + x;
+                let index = row + x;
                 if key <= self.depth[index] {
                     continue;
                 }
                 self.depth[index] = key;
-                let mix =
-                    |f: fn(&Rgba) -> f32| wa * f(&a.color) + wb * f(&b.color) + wc * f(&c.color);
                 let src = Rgba {
-                    r: mix(|c| c.r),
-                    g: mix(|c| c.g),
-                    b: mix(|c| c.b),
-                    a: mix(|c| c.a).clamp(0.0, 1.0),
+                    r: wa * a.color.r + wb * b.color.r + wc * c.color.r,
+                    g: wa * a.color.g + wb * b.color.g + wc * c.color.g,
+                    b: wa * a.color.b + wb * b.color.b + wc * c.color.b,
+                    a: (wa * a.color.a + wb * b.color.a + wc * c.color.a).clamp(0.0, 1.0),
                 };
                 self.color[index] = over(src, self.color[index]);
+                wrote_min_x = wrote_min_x.min(x);
+                wrote_max_x = wrote_max_x.max(x + 1);
+                row_wrote = true;
             }
+            if row_wrote {
+                wrote_min_y = wrote_min_y.min(y);
+                wrote_max_y = y + 1;
+            }
+        }
+        if wrote_min_x < wrote_max_x && wrote_min_y < wrote_max_y {
+            self.mark_dirty(wrote_min_x, wrote_min_y, wrote_max_x, wrote_max_y);
         }
     }
 
@@ -352,12 +418,17 @@ impl Canvas {
                     let start_x = (x0 - 0.5).ceil().max(0.0) as usize;
                     let end_x = ((x1 - 0.5).ceil().min(self.width as f32)).max(0.0) as usize;
                     let row = y * self.width;
+                    let mut row_wrote = false;
                     for x in start_x.max(min_x)..end_x.min(max_x) {
                         let index = row + x;
                         if key > self.depth[index] {
                             self.depth[index] = key;
                             self.color[index] = over(color, self.color[index]);
+                            row_wrote = true;
                         }
+                    }
+                    if row_wrote {
+                        self.mark_dirty(start_x.max(min_x), y, end_x.min(max_x), y + 1);
                     }
                 }
             }
@@ -368,10 +439,81 @@ impl Canvas {
     pub fn resolve(&self) -> Vec<u8> {
         let s = self.samples;
         let (w, h) = (self.width / s, self.height / s);
-        let n = (s * s) as u32;
         let mut out = vec![0_u8; w * h * 4];
-        for y in 0..h {
-            for x in 0..w {
+        if self.dirty[0] >= self.dirty[2] || self.dirty[1] >= self.dirty[3] {
+            return out;
+        }
+        let ox0 = self.dirty[0] / s;
+        let ox1 = self.dirty[2].div_ceil(s).min(w);
+        let oy0 = self.dirty[1] / s;
+        let oy1 = self.dirty[3].div_ceil(s).min(h);
+        if s == 2 {
+            for y in oy0..oy1 {
+                let row0 = &self.color[y * 2 * self.width..];
+                let row1 = &self.color[(y * 2 + 1) * self.width..];
+                let out_row = &mut out[y * w * 4..(y + 1) * w * 4];
+                for x in ox0..ox1 {
+                    let c00 = row0[x * 2];
+                    let c01 = row0[x * 2 + 1];
+                    let c10 = row1[x * 2];
+                    let c11 = row1[x * 2 + 1];
+                    let (a0, a1, a2, a3) = (
+                        u32::from(c00[3]),
+                        u32::from(c01[3]),
+                        u32::from(c10[3]),
+                        u32::from(c11[3]),
+                    );
+                    let a = a0 + a1 + a2 + a3;
+                    if a == 0 {
+                        continue;
+                    }
+                    let offset = x * 4;
+                    if a == 255 * 4 {
+                        out_row[offset] = ((u32::from(c00[0])
+                            + u32::from(c01[0])
+                            + u32::from(c10[0])
+                            + u32::from(c11[0])
+                            + 2)
+                            >> 2) as u8;
+                        out_row[offset + 1] = ((u32::from(c00[1])
+                            + u32::from(c01[1])
+                            + u32::from(c10[1])
+                            + u32::from(c11[1])
+                            + 2)
+                            >> 2) as u8;
+                        out_row[offset + 2] = ((u32::from(c00[2])
+                            + u32::from(c01[2])
+                            + u32::from(c10[2])
+                            + u32::from(c11[2])
+                            + 2)
+                            >> 2) as u8;
+                        out_row[offset + 3] = 255;
+                    } else {
+                        let r = u32::from(c00[0]) * a0
+                            + u32::from(c01[0]) * a1
+                            + u32::from(c10[0]) * a2
+                            + u32::from(c11[0]) * a3;
+                        let g = u32::from(c00[1]) * a0
+                            + u32::from(c01[1]) * a1
+                            + u32::from(c10[1]) * a2
+                            + u32::from(c11[1]) * a3;
+                        let b = u32::from(c00[2]) * a0
+                            + u32::from(c01[2]) * a1
+                            + u32::from(c10[2]) * a2
+                            + u32::from(c11[2]) * a3;
+                        let half = a / 2;
+                        out_row[offset] = ((r + half) / a) as u8;
+                        out_row[offset + 1] = ((g + half) / a) as u8;
+                        out_row[offset + 2] = ((b + half) / a) as u8;
+                        out_row[offset + 3] = ((a + 2) >> 2) as u8;
+                    }
+                }
+            }
+            return out;
+        }
+        let n = (s * s) as u32;
+        for y in oy0..oy1 {
+            for x in ox0..ox1 {
                 let (mut r, mut g, mut b, mut a) = (0_u32, 0_u32, 0_u32, 0_u32);
                 for sy in 0..s {
                     for sx in 0..s {
@@ -383,8 +525,11 @@ impl Canvas {
                         a += alpha;
                     }
                 }
+                if a == 0 {
+                    continue;
+                }
                 let offset = (y * w + x) * 4;
-                let average = |sum: u32| (sum + a / 2).checked_div(a).unwrap_or(0) as u8;
+                let average = |sum: u32| ((sum + a / 2) / a) as u8;
                 out[offset] = average(r);
                 out[offset + 1] = average(g);
                 out[offset + 2] = average(b);
@@ -426,4 +571,188 @@ fn over(src: Rgba, dst: [u8; 4]) -> [u8; 4] {
 
 fn to_byte(value: f32) -> u8 {
     (value * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_triangle(canvas: &mut Canvas, a: Vertex, b: Vertex, c: Vertex, bias: f32) {
+        let area = edge(a.p, b.p, c.p.x, c.p.y);
+        if !(area.abs() > 1e-6) {
+            return;
+        }
+        let min_x = a.p.x.min(b.p.x).min(c.p.x).floor().max(0.0) as usize;
+        let max_x = (a.p.x.max(b.p.x).max(c.p.x).ceil().min(canvas.width as f32)) as usize;
+        let min_y = a.p.y.min(b.p.y).min(c.p.y).floor().max(0.0) as usize;
+        let max_y = (a.p.y.max(b.p.y).max(c.p.y).ceil().min(canvas.height as f32)) as usize;
+        let inv = 1.0 / area;
+        let bias_of = |p: Projected, q: Projected| {
+            let (dx, dy) = (q.x - p.x, q.y - p.y);
+            let top_left = if area > 0.0 {
+                dy < 0.0 || (dy == 0.0 && dx > 0.0)
+            } else {
+                dy > 0.0 || (dy == 0.0 && dx < 0.0)
+            };
+            if top_left {
+                0.0
+            } else {
+                -f32::EPSILON
+            }
+        };
+        let (bias_a, bias_b, bias_c) = (bias_of(b.p, c.p), bias_of(c.p, a.p), bias_of(a.p, b.p));
+        for y in min_y..max_y {
+            let sy = y as f32 + 0.5;
+            for x in min_x..max_x {
+                let sx = x as f32 + 0.5;
+                let wa = edge(b.p, c.p, sx, sy) * inv;
+                let wb = edge(c.p, a.p, sx, sy) * inv;
+                let wc = edge(a.p, b.p, sx, sy) * inv;
+                if wa + bias_a < 0.0 || wb + bias_b < 0.0 || wc + bias_c < 0.0 {
+                    continue;
+                }
+                let key = (wa * a.p.key + wb * b.p.key + wc * c.p.key) * (1.0 + bias);
+                let index = y * canvas.width + x;
+                if key <= canvas.depth[index] {
+                    continue;
+                }
+                canvas.depth[index] = key;
+                let src = Rgba {
+                    r: wa * a.color.r + wb * b.color.r + wc * c.color.r,
+                    g: wa * a.color.g + wb * b.color.g + wc * c.color.g,
+                    b: wa * a.color.b + wb * b.color.b + wc * c.color.b,
+                    a: (wa * a.color.a + wb * b.color.a + wc * c.color.a).clamp(0.0, 1.0),
+                };
+                canvas.color[index] = over(src, canvas.color[index]);
+            }
+        }
+    }
+
+    fn reference_resolve(canvas: &Canvas) -> Vec<u8> {
+        let s = canvas.samples;
+        let (w, h) = (canvas.width / s, canvas.height / s);
+        let n = (s * s) as u32;
+        let mut out = vec![0_u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let (mut r, mut g, mut b, mut a) = (0_u32, 0_u32, 0_u32, 0_u32);
+                for sy in 0..s {
+                    for sx in 0..s {
+                        let [cr, cg, cb, ca] =
+                            canvas.color[(y * s + sy) * canvas.width + x * s + sx];
+                        let alpha = u32::from(ca);
+                        r += u32::from(cr) * alpha;
+                        g += u32::from(cg) * alpha;
+                        b += u32::from(cb) * alpha;
+                        a += alpha;
+                    }
+                }
+                let offset = (y * w + x) * 4;
+                let average = |sum: u32| (sum + a / 2).checked_div(a).unwrap_or(0) as u8;
+                out[offset] = average(r);
+                out[offset + 1] = average(g);
+                out[offset + 2] = average(b);
+                out[offset + 3] = ((a + n / 2) / n) as u8;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn optimized_triangle_and_resolve_match_reference_bit_for_bit() {
+        let mut fast = Canvas::new(120, 90, 2);
+        let mut ref_c = Canvas::new(120, 90, 2);
+        let tris = [
+            (
+                Vertex {
+                    p: Projected {
+                        x: 12.2,
+                        y: 10.7,
+                        key: 0.1,
+                    },
+                    color: Rgba {
+                        r: 0.9,
+                        g: 0.2,
+                        b: 0.3,
+                        a: 1.0,
+                    },
+                },
+                Vertex {
+                    p: Projected {
+                        x: 210.8,
+                        y: 38.4,
+                        key: 0.12,
+                    },
+                    color: Rgba {
+                        r: 0.1,
+                        g: 0.8,
+                        b: 0.4,
+                        a: 1.0,
+                    },
+                },
+                Vertex {
+                    p: Projected {
+                        x: 45.1,
+                        y: 162.9,
+                        key: 0.15,
+                    },
+                    color: Rgba {
+                        r: 0.2,
+                        g: 0.3,
+                        b: 0.95,
+                        a: 1.0,
+                    },
+                },
+            ),
+            // Translucent overlapping diagonal sliver (mesh line style)
+            (
+                Vertex {
+                    p: Projected {
+                        x: 5.0,
+                        y: 5.0,
+                        key: 0.2,
+                    },
+                    color: Rgba {
+                        r: 0.73,
+                        g: 0.73,
+                        b: 0.73,
+                        a: 0.45,
+                    },
+                },
+                Vertex {
+                    p: Projected {
+                        x: 225.0,
+                        y: 170.0,
+                        key: 0.18,
+                    },
+                    color: Rgba {
+                        r: 0.73,
+                        g: 0.73,
+                        b: 0.73,
+                        a: 0.45,
+                    },
+                },
+                Vertex {
+                    p: Projected {
+                        x: 226.4,
+                        y: 168.0,
+                        key: 0.18,
+                    },
+                    color: Rgba {
+                        r: 0.73,
+                        g: 0.73,
+                        b: 0.73,
+                        a: 0.45,
+                    },
+                },
+            ),
+        ];
+        for (a, b, c) in tris {
+            fast.triangle(a, b, c, 0.004);
+            reference_triangle(&mut ref_c, a, b, c, 0.004);
+        }
+        assert_eq!(fast.color, ref_c.color);
+        assert_eq!(fast.depth, ref_c.depth);
+        assert_eq!(fast.resolve(), reference_resolve(&ref_c));
+    }
 }
