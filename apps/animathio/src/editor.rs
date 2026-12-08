@@ -961,7 +961,7 @@ impl Editor {
         let audio_ids = audio_asset_ids(&project);
         let initial_next_id = next_id(&project);
         let clock = env.make_clock(&project, &pool, &playback_effects);
-        let wake = control.as_ref().map(|c| c.wake.clone()).unwrap_or_default();
+        let wake = control.as_ref().map_or_default(|c| c.wake.clone());
         let worker = match RenderWorker::spawn_with_wake(wake.clone()) {
             Ok(worker) => worker,
             Err(spawn_error) => {

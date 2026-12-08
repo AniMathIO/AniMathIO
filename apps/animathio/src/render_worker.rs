@@ -76,14 +76,6 @@ impl ActiveBackend {
 }
 
 impl RenderWorker {
-    /// Start the render thread. Fails when the OS refuses the thread (low
-    /// resource hosts); callers fall back to [`RenderWorker::disabled`] and an
-    /// error state instead of crashing.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn spawn() -> Result<Self, String> {
-        Self::spawn_with_wake(WakeSignal::default())
-    }
-
     /// Start the render thread, notifying `wake` whenever a finished frame is sent.
     pub(crate) fn spawn_with_wake(wake: WakeSignal) -> Result<Self, String> {
         let (tx, worker_rx) = channel::<WorkerMsg>();
