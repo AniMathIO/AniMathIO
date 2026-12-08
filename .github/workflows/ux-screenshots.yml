@@ -1,0 +1,122 @@
+name: UX Screenshots
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'ux/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ux-screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_BUILD_JOBS: 3
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  screenshots:
+    name: Render editor screenshots (Xvfb)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Linux dependencies and Xvfb tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev \
+            libfontconfig-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libvulkan1 \
+            mesa-vulkan-drivers \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-xkb-dev \
+            libxcb-randr0-dev \
+            libxcb-render0-dev \
+            libxcb-xinput-dev \
+            libxcb-sync-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            ffmpeg \
+            cmake \
+            libclang-dev \
+            pkg-config \
+            xvfb \
+            imagemagick \
+            xdotool
+      - name: Install stable toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Install wasm32-wasip2 target
+        run: rustup target add wasm32-wasip2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+          save-if: false
+      - name: Build plugins
+        shell: bash
+        run: ./scripts/build-plugins.sh
+      - name: Build editor and screenshot fixture
+        run: cargo build -p animathio --locked --bin animathio --example screenshot_project
+      - name: Generate screenshot fixtures
+        run: |
+          mkdir -p target/ux-screenshots
+          ./target/debug/examples/screenshot_project target/screenshot-project.amio
+          cp crates/format/tests/fixtures/v0.json target/empty-project.json
+      - name: Render editor states under Xvfb
+        env:
+          ANIMATHIO_PLUGIN_DIR: ${{ github.workspace }}/target/plugins
+          ANIMATHIO_UI_SCALE: 100
+          ANIMATHIO_AUDIO: none
+          ANIMATHIO_NO_UPDATE_CHECK: 1
+        run: |
+          set -euo pipefail
+          bin=./target/debug/animathio
+          sample=target/screenshot-project.amio
+          empty=target/empty-project.json
+          latex=examples/feature-gallery/projects/latex-inline-color.amio
+          out=target/ux-screenshots
+
+          capture() {
+            local file="$1" size="$2" delay="$3" crop="$4"
+            shift 4
+            rm -rf target/screenshot-config
+            mkdir -p target/screenshot-config
+            export XDG_CONFIG_HOME="$PWD/target/screenshot-config"
+            if [[ -n "$crop" ]]; then
+              scripts/virtual-display.sh --size "$size" --crop "$crop" --screenshot "$out/$file" "$delay" "$bin" "$@"
+            else
+              scripts/virtual-display.sh --size "$size" --screenshot "$out/$file" "$delay" "$bin" "$@"
+            fi
+          }
+
+          crop_1080="1728x972+96+54"
+
+          capture "01-launcher.png"              "1920x1080" 10 "$crop_1080"
+          capture "02-launcher-720p.png"         "1280x720"  10 ""
+          capture "03-empty-project.png"         "1920x1080" 10 "$crop_1080" "$empty"
+          capture "04-project-with-clips.png"    "1920x1080" 12 "$crop_1080" "$sample"
+          capture "05-clip-selected-keyframed.png" "1920x1080" 12 "$crop_1080" "--screenshot-panel=select-image" "$sample"
+          capture "06-clip-selected-latex.png"   "1920x1080" 14 "$crop_1080" "--screenshot-panel=select-latex" "$latex"
+          capture "07-clip-selected-720p.png"    "1280x720"  12 ""           "--screenshot-panel=select-image" "$sample"
+          capture "08-math-dialog.png"           "1920x1080" 12 "$crop_1080" "--screenshot-panel=math" "$sample"
+          capture "09-math-dialog-720p.png"      "1280x720"  12 ""           "--screenshot-panel=math" "$sample"
+          capture "10-export-dialog.png"         "1920x1080" 12 "$crop_1080" "--screenshot-panel=export" "$sample"
+          capture "11-library-media.png"         "1920x1080" 12 "$crop_1080" "--screenshot-panel=media" "$sample"
+          capture "12-library-elements.png"      "1920x1080" 14 "$crop_1080" "--screenshot-panel=elements" "$sample"
+          capture "13-library-titles.png"        "1920x1080" 14 "$crop_1080" "--screenshot-panel=titles" "$sample"
+          capture "14-library-effects.png"       "1920x1080" 12 "$crop_1080" "--screenshot-panel=effects" "$sample"
+          capture "15-library-plugins.png"       "1920x1080" 12 "$crop_1080" "--screenshot-panel=plugins" "$sample"
+      - name: Upload UX screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ux-screenshots
+          path: target/ux-screenshots/*.png
+          if-no-files-found: error
