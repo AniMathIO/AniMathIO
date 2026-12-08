@@ -404,6 +404,15 @@ pub(super) fn paint_clip(
         paint_icon(IconName::Lock, lock, cx.theme().foreground, window, cx);
     }
     // Keyframe diamonds: 8 px rotated squares with BG 1 px outline, resting TEXT and selected ACCENT.
+    // A selected animated clip shows a subtle lane hairline linking its keyframes.
+    if clip.selected && !clip.keyframes.is_empty() && x1 - x0 > px(12.0) {
+        let cy = bounds.top() + px(keyframe_center_y(layout, clip.row));
+        let lane = Bounds::new(
+            point(x0 + px(4.0), cy - px(0.5)),
+            size(x1 - x0 - px(8.0), px(1.0)),
+        );
+        window.paint_quad(fill(lane, style::tint(colors::ACCENT, style::Alpha::Edge)));
+    }
     for keyframe in &clip.keyframes {
         let kx = bounds.origin.x + px(timeline::time_to_x(layout, keyframe.time));
         let cy = bounds.top() + px(keyframe_center_y(layout, clip.row));

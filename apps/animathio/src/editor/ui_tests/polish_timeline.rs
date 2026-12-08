@@ -419,3 +419,73 @@ fn ruler_and_marker_lane_stay_fixed_when_tracks_scroll(cx: &mut TestAppContext) 
         );
     });
 }
+
+#[gpui::test]
+fn trim_move_and_keyframe_drags_publish_live_edit_feedback(cx: &mut TestAppContext) {
+    use crate::editor::{ClipDrag, KeyframeDrag, TimelineGesture, TrimDrag};
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    let (clip_id, track_id, start, end) = ui.read(|e| {
+        let track = &e.project.tracks()[0];
+        let clip = track.clips().values().next().unwrap();
+        (clip.id, track.id(), clip.range.start, clip.range.end)
+    });
+
+    ui.update(|e, _, cx| {
+        e.gesture = Some(TimelineGesture::Trim(TrimDrag {
+            tool: crate::editing::Tool::Select,
+            pointer_origin: end,
+            clip_id,
+            edge: timeline::TrimEdge::Right,
+            origin_start: start,
+            origin_end: end,
+            origin_source_offset: Time(0),
+            current: Time(end.0 + 500 * MS),
+            ripple: false,
+        }));
+        cx.notify();
+    });
+    assert!(
+        ui.read(crate::editor::Editor::edit_tool_feedback)
+            .starts_with("Duration "),
+        "Select trim shows duration and timecode range"
+    );
+
+    ui.update(|e, _, cx| {
+        e.gesture = Some(TimelineGesture::Drag(ClipDrag {
+            members: BTreeSet::from([clip_id]),
+            origin_track: track_id,
+            target_track: track_id,
+            origin_start: start,
+            group_start: start.0,
+            rows: (0, 0),
+            row_delta: 0,
+            grab_offset: 0,
+            current_start: Time(start.0 + 1000 * MS),
+            collapse_to: None,
+        }));
+        cx.notify();
+    });
+    assert!(
+        ui.read(crate::editor::Editor::edit_tool_feedback)
+            .starts_with("Move to "),
+        "Clip drag shows destination timecode and offset"
+    );
+
+    ui.update(|e, _, cx| {
+        e.gesture = None;
+        e.keyframe_drag = Some(KeyframeDrag {
+            clip_id,
+            target: Target::Transform(TransformProperty::Opacity),
+            clip_start: start,
+            origin: Time(start.0 + 250 * MS),
+            current: Time(start.0 + 750 * MS),
+        });
+        cx.notify();
+    });
+    assert!(
+        ui.read(crate::editor::Editor::edit_tool_feedback)
+            .starts_with("Keyframe at "),
+        "Keyframe drag shows active timestamp"
+    );
+}
