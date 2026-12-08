@@ -1,3 +1,4 @@
+use crate::wake::WakeSignal;
 use animathio_core::AssetMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -78,14 +79,20 @@ impl RenderWorker {
     /// Start the render thread. Fails when the OS refuses the thread (low
     /// resource hosts); callers fall back to [`RenderWorker::disabled`] and an
     /// error state instead of crashing.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn spawn() -> Result<Self, String> {
+        Self::spawn_with_wake(WakeSignal::default())
+    }
+
+    /// Start the render thread, notifying `wake` whenever a finished frame is sent.
+    pub(crate) fn spawn_with_wake(wake: WakeSignal) -> Result<Self, String> {
         let (tx, worker_rx) = channel::<WorkerMsg>();
         let (result_tx, rx) = channel::<RenderResult>();
         let active = Arc::new(AtomicU8::new(ActiveBackend::Unknown.code()));
         let worker_active = active.clone();
         std::thread::Builder::new()
             .name("animathio-render".into())
-            .spawn(move || worker_loop(&worker_rx, &result_tx, &worker_active))
+            .spawn(move || worker_loop(&worker_rx, &result_tx, &worker_active, &wake))
             .map_err(|error| format!("spawn render worker: {error}"))?;
         Ok(Self { tx, rx, active })
     }
@@ -143,7 +150,12 @@ impl RenderWorker {
     }
 }
 
-fn worker_loop(rx: &Receiver<WorkerMsg>, tx: &Sender<RenderResult>, active: &AtomicU8) {
+fn worker_loop(
+    rx: &Receiver<WorkerMsg>,
+    tx: &Sender<RenderResult>,
+    active: &AtomicU8,
+    wake: &WakeSignal,
+) {
     let mut ctx = RenderCtx::default();
     let (mut host, _, _) = crate::editor::load_plugins();
     if let Some(host) = &host {
@@ -224,6 +236,7 @@ fn worker_loop(rx: &Receiver<WorkerMsg>, tx: &Sender<RenderResult>, active: &Ato
                 #[cfg(test)]
                 scene: request.scene,
             });
+            wake.notify();
         }
     }
 }

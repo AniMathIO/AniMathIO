@@ -28,8 +28,24 @@ impl Editor {
         self.request_render_at(time, size);
     }
 
+    pub(super) fn request_playback_render(&mut self, time: Time) {
+        let size = if self.bench.is_some() {
+            BENCH_SIZE
+        } else {
+            project_size(&self.project)
+        };
+        self.request_render_inner(time, size, false);
+    }
+
     pub(super) fn request_render_at(&mut self, time: Time, size: (u32, u32)) {
+        self.request_render_inner(time, size, true);
+    }
+
+    fn request_render_inner(&mut self, time: Time, size: (u32, u32), invalidate_older: bool) {
         self.request_generation = self.request_generation.wrapping_add(1);
+        if invalidate_older {
+            self.min_valid_generation = self.request_generation;
+        }
         self.last_requested = Some(time);
         let scene = evaluate(&self.project, time);
         self.worker.request(RenderRequest {
@@ -53,48 +69,50 @@ impl Editor {
             )));
             changed = true;
         }
+        let mut newest = None;
+        let mut best_gen = self.image_generation;
         while let Some(result) = self.worker.try_result() {
-            if result.generation == self.request_generation {
-                changed = true;
-                if let Some(bench) = &mut self.bench {
-                    let now = Instant::now();
-                    if let Some(last) = bench.last_delivery.replace(now) {
-                        bench.cadence_ms.push((now - last).as_secs_f64() * 1000.0);
+            if should_accept_result(result.generation, self.min_valid_generation, best_gen) {
+                best_gen = result.generation;
+                newest = Some(result);
+            }
+        }
+        if let Some(result) = newest {
+            changed = true;
+            if let Some(bench) = &mut self.bench {
+                let now = Instant::now();
+                if let Some(last) = bench.last_delivery.replace(now) {
+                    bench.cadence_ms.push((now - last).as_secs_f64() * 1000.0);
+                }
+            }
+            self.failed_effect_clips = result.failed_effect_clips;
+            // A failing effect is passed through in the frame, but the warning badge
+            // and a one-time toast stay.
+            if let Some(error) = result.effect_error {
+                if self.effect_warning.as_ref() != Some(&error) {
+                    self.notices.push(crate::style::Toast::warning(format!(
+                        "Clip effect unavailable: {error}"
+                    )));
+                }
+                self.effect_warning = Some(error);
+            }
+            match result.image {
+                Ok(image) => {
+                    if self.failed_effect_clips.is_empty() {
+                        self.effect_warning = None;
+                    }
+                    self.image_generation = result.generation;
+                    if let Some(old) = self.image.replace(image) {
+                        let _ = window.drop_image(old);
                     }
                 }
-                self.failed_effect_clips = result.failed_effect_clips;
-                // A failing effect is passed through in the frame, but the warning badge
-                // and a one-time toast stay.
-                if let Some(error) = result.effect_error {
+                Err(error) => {
                     if self.effect_warning.as_ref() != Some(&error) {
                         self.notices.push(crate::style::Toast::warning(format!(
-                            "Clip effect unavailable: {error}"
+                            "Preview failed: {error}"
                         )));
                     }
                     self.effect_warning = Some(error);
-                    changed = true;
-                }
-                let image = match result.image {
-                    Ok(image) => {
-                        if self.failed_effect_clips.is_empty() {
-                            self.effect_warning = None;
-                        }
-                        image
-                    }
-                    Err(error) => {
-                        if self.effect_warning.as_ref() != Some(&error) {
-                            self.notices.push(crate::style::Toast::warning(format!(
-                                "Preview failed: {error}"
-                            )));
-                        }
-                        self.effect_warning = Some(error);
-                        // Redraw so the toast appears.
-                        changed = true;
-                        continue;
-                    }
-                };
-                if let Some(old) = self.image.replace(image) {
-                    let _ = window.drop_image(old);
                 }
             }
         }
@@ -159,5 +177,30 @@ impl Editor {
             self.request_render_at(Time(tick), BENCH_SIZE);
         }
         window.request_animation_frame();
+    }
+}
+
+fn should_accept_result(
+    result_generation: u64,
+    min_valid_generation: u64,
+    presented_generation: u64,
+) -> bool {
+    result_generation >= min_valid_generation && result_generation > presented_generation
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_accept_result;
+
+    #[test]
+    fn accepts_completed_playback_frame_even_when_newer_due_frame_was_requested() {
+        // Playback started at generation 10 (min_valid=10); frame 11 finished after 12 was requested.
+        assert!(should_accept_result(11, 10, 10));
+        // Older or duplicate frames are still ignored.
+        assert!(!should_accept_result(11, 10, 11));
+        assert!(!should_accept_result(9, 10, 8));
+        // Seek/edit bumps min_valid to 15, rejecting pre-seek generation 14.
+        assert!(!should_accept_result(14, 15, 11));
+        assert!(should_accept_result(15, 15, 11));
     }
 }

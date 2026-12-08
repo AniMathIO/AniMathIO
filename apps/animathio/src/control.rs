@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::wake::WakeSignal;
 use animathio_control::{
     Call, ControlError, ControlHandler, ControlReply, ControlServer, RunningServer,
 };
@@ -57,15 +58,22 @@ impl ControlMsg {
 /// The server-side half; enqueue under the handler lock, then wait outside it.
 pub(crate) struct ControlBridge {
     tx: SyncSender<ControlMsg>,
+    wake: WakeSignal,
     ack_deadline: Duration,
 }
 
 impl ControlBridge {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new() -> (Self, Receiver<ControlMsg>) {
+        Self::with_wake(WakeSignal::default())
+    }
+
+    pub(crate) fn with_wake(wake: WakeSignal) -> (Self, Receiver<ControlMsg>) {
         let (tx, rx) = sync_channel(MAX_QUEUED_REQUESTS);
         (
             Self {
                 tx,
+                wake,
                 ack_deadline: ACK_DEADLINE,
             },
             rx,
@@ -89,6 +97,9 @@ impl ControlBridge {
             state: state.clone(),
             deadline,
         });
+        if sent.is_ok() {
+            self.wake.notify();
+        }
         Box::new(move || {
             sent.map_err(|error| match error {
                 TrySendError::Full(_) => ControlError::NotAccepted,
@@ -136,6 +147,7 @@ impl ControlHandler for ControlBridge {
 /// loop.
 pub(crate) struct ControlRuntime {
     pub(crate) rx: Receiver<ControlMsg>,
+    pub(crate) wake: WakeSignal,
     /// Kept alive for its [`Drop`] side effect: shutting the server down when
     /// the editor exits and removing the socket and token files.
     #[allow(dead_code)]

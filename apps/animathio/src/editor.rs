@@ -616,6 +616,13 @@ pub(crate) struct Editor {
     worker: RenderWorker,
     image: Option<Arc<RenderImage>>,
     request_generation: u64,
+    /// Lowest render generation still valid for presentation; bumped on seek/edit/open/backend
+    /// changes, while playback advances keep accepting newer completed frames without waiting for
+    /// the latest due frame.
+    min_valid_generation: u64,
+    /// Generation of the image currently stored in `self.image`.
+    image_generation: u64,
+    wake: crate::wake::WakeSignal,
     last_requested: Option<Time>,
     /// Ruler origin and width, with the height of the ruler plus the visible track viewport.
     timeline_bounds: Bounds<Pixels>,
@@ -954,7 +961,8 @@ impl Editor {
         let audio_ids = audio_asset_ids(&project);
         let initial_next_id = next_id(&project);
         let clock = env.make_clock(&project, &pool, &playback_effects);
-        let worker = match RenderWorker::spawn() {
+        let wake = control.as_ref().map(|c| c.wake.clone()).unwrap_or_default();
+        let worker = match RenderWorker::spawn_with_wake(wake.clone()) {
             Ok(worker) => worker,
             Err(spawn_error) => {
                 let message = format!("preview renderer could not start: {spawn_error}");
@@ -1007,6 +1015,9 @@ impl Editor {
             worker,
             image: None,
             request_generation: 0,
+            min_valid_generation: 0,
+            image_generation: 0,
+            wake: wake.clone(),
             last_requested: None,
             timeline_bounds: Bounds::default(),
             timeline_tracks_top: 0.0,
@@ -1191,8 +1202,28 @@ impl Editor {
             },
             cx,
         );
-        // Drain worker/control mailboxes even when there are no pointer events.
-        // Only completed work invalidates the view; an idle editor need not redraw.
+        // Wake immediately when either the render worker finishes a frame or a control request
+        // arrives, avoiding up to 25 ms of idle polling latency on scrubs and edits.
+        let wake_signal = wake;
+        cx.spawn_in(window, async move |this, cx| {
+            while wake_signal.wait().await {
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        let render_changed = this.pump_results(window);
+                        let before_gen = this.request_generation;
+                        this.drain_control(cx);
+                        if render_changed || this.request_generation != before_gen {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // Drain low-frequency background pollers (thumbnails, ink queries, autosave, export).
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1274,6 +1305,12 @@ impl Editor {
     }
 }
 
+impl Drop for Editor {
+    fn drop(&mut self) {
+        self.wake.close();
+    }
+}
+
 impl Focusable for Editor {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -1348,7 +1385,7 @@ impl Render for Editor {
             if due != self.last_requested
                 && let Some(due) = due
             {
-                self.request_render(due);
+                self.request_playback_render(due);
             }
             window.request_animation_frame();
         }
