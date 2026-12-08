@@ -979,9 +979,6 @@ impl Editor {
         front: bool,
         cx: &mut Context<Self>,
     ) {
-        self.export_queue.enqueue(spec, front);
-        self.export_queue_open = true;
-        self.pump_export_queue();
         let toast = if front {
             let name = spec
                 .params
@@ -993,6 +990,9 @@ impl Editor {
         } else {
             "Added to export queue".to_owned()
         };
+        self.export_queue.enqueue(spec, front);
+        self.export_queue_open = true;
+        self.pump_export_queue();
         self.notices.push(crate::style::Toast::info(toast));
         cx.notify();
     }
