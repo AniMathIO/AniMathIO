@@ -626,6 +626,16 @@ pub(crate) struct Editor {
     /// Generation of the image currently stored in `self.image`.
     image_generation: u64,
     wake: crate::wake::WakeSignal,
+    delivered_generation: u64,
+    image_requested_at: Option<Instant>,
+    presented_generation: u64,
+    presented_frames: u64,
+    ui_renders: u64,
+    last_render_ms: Option<f64>,
+    last_e2e_ms: Option<f64>,
+    last_present_ms: Option<f64>,
+    presented_waiters: Vec<playback_glue::PresentedWaiter>,
+    playback_stats: Option<playback_glue::PlaybackCollector>,
     last_requested: Option<Time>,
     /// Ruler origin and width, with the height of the ruler plus the visible track viewport.
     timeline_bounds: Bounds<Pixels>,
@@ -1028,6 +1038,16 @@ impl Editor {
             min_valid_generation: 0,
             image_generation: 0,
             wake: wake.clone(),
+            delivered_generation: 0,
+            image_requested_at: None,
+            presented_generation: 0,
+            presented_frames: 0,
+            ui_renders: 0,
+            last_render_ms: None,
+            last_e2e_ms: None,
+            last_present_ms: None,
+            presented_waiters: Vec::new(),
+            playback_stats: None,
             last_requested: None,
             timeline_bounds: Bounds::default(),
             timeline_tracks_top: 0.0,
@@ -1266,6 +1286,7 @@ impl Editor {
                             cx.notify();
                         }
                         this.drain_control(cx);
+                        this.expire_presented_waiters();
                         this.pump_subtitle_job(cx);
                         if this.pump_recording(cx) {
                             cx.notify();
@@ -1370,9 +1391,11 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ui_renders = self.ui_renders.saturating_add(1);
         self.advance_timeline_zoom(window);
         self.pump_results(window);
         self.drain_control(cx);
+        self.expire_presented_waiters();
         if self.bench.is_some() {
             self.bench_tick(window, cx);
         }
@@ -1380,6 +1403,7 @@ impl Render for Editor {
         self.flush_notices(window, cx);
 
         if self.playing {
+            self.record_playback_ui_render();
             let duration = animathio_export::duration(&self.project)
                 .0
                 .max(self.play_limit.0)
@@ -1399,6 +1423,7 @@ impl Render for Editor {
             if stopped {
                 let _ = self.clock.pause();
                 self.playing = false;
+                self.stop_playback_stats();
                 self.shuttle = Shuttle::default();
                 self.play_limit = Time(0);
             }

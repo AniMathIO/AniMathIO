@@ -19,6 +19,7 @@ impl Editor {
                 self.error = Some(error);
             }
             self.playing = false;
+            self.stop_playback_stats();
             self.shuttle = Shuttle::default();
             self.position = self.clock.now();
             self.play_limit = Time(0);
@@ -37,6 +38,7 @@ impl Editor {
                 self.error = Some(error);
             }
             self.playing = true;
+            self.start_playback_stats();
         }
         cx.notify();
     }
@@ -46,6 +48,7 @@ impl Editor {
             self.seek_to(self.clock.now(), cx);
             return;
         }
+        let was_playing = self.playing;
         if !self.playing {
             let start = self.clock.now();
             self.play_limit = editing::play_limit(start, animathio_export::duration(&self.project));
@@ -65,6 +68,9 @@ impl Editor {
             return;
         }
         self.playing = true;
+        if !was_playing {
+            self.start_playback_stats();
+        }
         cx.notify();
     }
 
@@ -87,6 +93,7 @@ impl Editor {
 
     pub(super) fn seek_to(&mut self, time: Time, cx: &mut Context<Self>) {
         self.playing = false;
+        self.stop_playback_stats();
         self.play_limit = Time(0);
         self.shuttle = Shuttle::default();
         if let Err(error) = self.clock.pause() {

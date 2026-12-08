@@ -112,8 +112,9 @@ pub use headless::{
 };
 pub use method::{
     AssetInfo, Call, ClipAdded, ClipInfo, ExportParams, GraphAddParams, ImportManimParams,
-    ImportManimResult, MathAddParams, MediaAddSequenceParams, ProjectState, RenderFrameParams,
-    RenderFrameResult, Timeline, TrackInfo, clip_kind_label, media_type_of, timeline_of,
+    ImportManimResult, MathAddParams, MediaAddSequenceParams, PlaybackStats, ProjectState,
+    RenderFrameParams, RenderFrameResult, RenderStatus, Timeline, TrackInfo, clip_kind_label,
+    media_type_of, timeline_of,
 };
 pub use path::{
     ensure_distinct_from_project, read_bounded, read_bounded_canonical, same_file,

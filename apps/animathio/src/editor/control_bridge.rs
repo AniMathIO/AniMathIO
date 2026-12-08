@@ -340,6 +340,32 @@ impl Editor {
                 cx.notify();
                 continue;
             }
+            if let Call::RenderWaitPresented {
+                generation,
+                timeout_ms,
+            } = &call
+            {
+                if self.is_start_screen() {
+                    let _ = reply.send(Err(ControlError::Unsupported(
+                        "no viewer mounted on start screen".into(),
+                    )));
+                    continue;
+                }
+                let target = generation.unwrap_or(self.request_generation);
+                if self.presented_generation >= target {
+                    let _ = reply.send(
+                        serde_json::to_value(self.render_status()).map_err(ControlError::from),
+                    );
+                } else {
+                    let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000).max(1));
+                    self.presented_waiters.push(playback_glue::PresentedWaiter {
+                        target_generation: target,
+                        deadline: Instant::now() + timeout,
+                        reply,
+                    });
+                }
+                continue;
+            }
             let result = self.handle_control_call(call, cx);
             let _ = reply.send(result);
         }
@@ -506,11 +532,24 @@ impl Editor {
                     "render.frame is rendered off the interface thread".into(),
                 ));
             }
+            Call::RenderStatus => serde_json::to_value(self.render_status())?,
+            Call::RenderWaitPresented { .. } => {
+                return Err(ControlError::Other(
+                    "render.wait_presented is handled asynchronously".into(),
+                ));
+            }
+            Call::SelectionSet { clips, primary } => {
+                let ids: BTreeSet<ClipId> = clips.into_iter().collect();
+                self.set_selection(ids, primary, cx);
+                cx.notify();
+                serde_json::to_value(())?
+            }
             Call::PlaybackSeek { time } => {
                 self.seek_to(time, cx);
                 serde_json::to_value(())?
             }
             Call::PlaybackPlay => {
+                let was_playing = self.playing;
                 let _ = self.clock.set_rate(Speed::NORMAL);
                 self.shuttle = Shuttle(1, false);
                 self.play_limit = editing::play_limit(
@@ -518,6 +557,9 @@ impl Editor {
                     animathio_export::duration(&self.project),
                 );
                 self.playing = true;
+                if !was_playing {
+                    self.start_playback_stats();
+                }
                 if let Err(error) = self.clock.play() {
                     self.error = Some(error);
                 }
@@ -527,6 +569,7 @@ impl Editor {
             Call::PlaybackPause => {
                 self.shuttle = Shuttle::default();
                 self.playing = false;
+                self.stop_playback_stats();
                 self.play_limit = Time(0);
                 if let Err(error) = self.clock.pause() {
                     self.error = Some(error);

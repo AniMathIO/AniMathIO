@@ -14,6 +14,7 @@ pub(crate) struct RenderRequest {
     pub(crate) generation: u64,
     pub(crate) cache_key: Option<[u8; 32]>,
     pub(crate) cache_epoch: u64,
+    pub(crate) requested_at: std::time::Instant,
     pub(crate) scene: Scene,
     pub(crate) size: (u32, u32),
 }
@@ -25,6 +26,8 @@ pub(crate) struct RenderResult {
     pub(crate) cache_key: Option<[u8; 32]>,
     pub(crate) cache_epoch: u64,
     pub(crate) size: (u32, u32),
+    pub(crate) requested_at: std::time::Instant,
+    pub(crate) render_ms: f64,
     pub(crate) failed_effect_clips: std::collections::BTreeSet<animathio_core::ClipId>,
     /// First effect failure of this frame. The frame itself still rendered, with the
     /// failing effects passed through, so the preview never goes black over a missing plugin.
@@ -63,6 +66,15 @@ pub(crate) enum ActiveBackend {
 }
 
 impl ActiveBackend {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+            Self::CpuFallback => "cpu_fallback",
+        }
+    }
+
     fn code(self) -> u8 {
         match self {
             Self::Unknown => 0,
@@ -240,10 +252,12 @@ fn worker_loop(
             ctx.set_backend(selected.backend);
         }
         if let Some(mut request) = latest {
+            let render_start = std::time::Instant::now();
             if let Some(host) = &mut host {
                 request.scene = host.resolve(&request.scene, request.size);
             }
             let (image, effect_failures) = render_image(&mut ctx, &request, active);
+            let render_ms = render_start.elapsed().as_secs_f64() * 1000.0;
             let failed_effect_clips = effect_failures.iter().map(|(id, _)| *id).collect();
             let effect_error = effect_failures.into_iter().next().map(|(_, error)| error);
             let _ = tx.send(RenderResult {
@@ -252,6 +266,8 @@ fn worker_loop(
                 cache_key: request.cache_key,
                 cache_epoch: request.cache_epoch,
                 size: request.size,
+                requested_at: request.requested_at,
+                render_ms,
                 effect_error,
                 image,
                 #[cfg(test)]

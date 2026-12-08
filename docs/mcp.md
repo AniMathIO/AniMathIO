@@ -88,6 +88,9 @@ surfaced by `animathio-cli mcp` without protocol changes.
 | `command.apply` | `{ command }` | — (applied through the shared history) |
 | `history.undo` / `history.redo` | — | whether an edit was undone/redone |
 | `render.frame` | `{ params: { time, width, height, output? } }` | `{ size, base64?, path? }` |
+| `render.status` | — | `RenderStatus` (active backend, request/delivered/presented generations, UI render count, latest render/e2e/present latencies, and `playback` stats) |
+| `render.wait_presented` | `{ generation?, timeout_ms? }` | waits until the editor's viewer paints at least `generation` (default: current `request_generation`) and returns `RenderStatus` |
+| `selection.set` | `{ clips, primary? }` | — (replaces the editor's clip selection; no-op in headless mode) |
 | `export` | `{ params: { output, from?, to?, settings?, overwrite? } }` | destination path (after completion); `settings` is `{ frame_rate?, crf, embed_chapters?, format? }`; `format` is `"mp4"` (default, H.264 + AAC) or `"webm"` (VP9 + Opus), and a `.mp4`/`.webm` file name that contradicts it is an error; `embed_chapters` (default `true`) embeds the markers in the range as MP4 chapters (WebM carries none) |
 | `playback.seek` | `{ time }` | — |
 | `playback.play` / `playback.pause` | — | — |

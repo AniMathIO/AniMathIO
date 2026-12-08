@@ -463,6 +463,12 @@ impl ControlHandler for HeadlessHandler {
             Call::HistoryUndo => serde_json::to_value(self.history.undo(&mut self.project)?)?,
             Call::HistoryRedo => serde_json::to_value(self.history.redo(&mut self.project)?)?,
             Call::RenderFrame { params } => serde_json::to_value(self.render_frame_inner(params)?)?,
+            Call::RenderStatus | Call::RenderWaitPresented { .. } => {
+                return Err(ControlError::Unsupported(
+                    "render status is only available in the GUI editor".to_owned(),
+                ));
+            }
+            Call::SelectionSet { .. } => serde_json::to_value(())?,
             Call::PlaybackSeek { time } => {
                 self.playhead = time;
                 self.playing = false;

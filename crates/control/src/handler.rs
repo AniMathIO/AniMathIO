@@ -5,7 +5,7 @@ use crate::{
     ControlError,
     method::{
         AssetInfo, Call, ClipAdded, GraphAddParams, ImportManimParams, ImportManimResult,
-        MathAddParams, ProjectState, RenderFrameParams, RenderFrameResult, Timeline,
+        MathAddParams, ProjectState, RenderFrameParams, RenderFrameResult, RenderStatus, Timeline,
     },
 };
 use serde::de::DeserializeOwned;
@@ -68,6 +68,33 @@ pub trait ControlHandler {
         params: RenderFrameParams,
     ) -> Result<RenderFrameResult, ControlError> {
         from_value(self.handle(Call::RenderFrame { params })?)
+    }
+
+    /// Read preview render/presentation status and latest playback statistics.
+    fn render_status(&mut self) -> Result<RenderStatus, ControlError> {
+        from_value(self.handle(Call::RenderStatus)?)
+    }
+
+    /// Wait until the viewer paints at least `generation` (defaults to current).
+    fn render_wait_presented(
+        &mut self,
+        generation: Option<u64>,
+        timeout_ms: Option<u64>,
+    ) -> Result<RenderStatus, ControlError> {
+        from_value(self.handle(Call::RenderWaitPresented {
+            generation,
+            timeout_ms,
+        })?)
+    }
+
+    /// Replace the editor's clip selection.
+    fn selection_set(
+        &mut self,
+        clips: Vec<animathio_core::ClipId>,
+        primary: Option<animathio_core::ClipId>,
+    ) -> Result<(), ControlError> {
+        let () = from_value(self.handle(Call::SelectionSet { clips, primary })?)?;
+        Ok(())
     }
 
     /// Export an offline MP4 and return its destination after completion.
