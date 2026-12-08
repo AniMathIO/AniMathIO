@@ -1204,25 +1204,37 @@ impl Editor {
         );
         // Wake immediately when either the render worker finishes a frame or a control request
         // arrives, avoiding up to 25 ms of idle polling latency on scrubs and edits.
-        let wake_signal = wake;
-        cx.spawn_in(window, async move |this, cx| {
-            while wake_signal.wait().await {
-                if this
-                    .update_in(cx, |this, window, cx| {
-                        let render_changed = this.pump_results(window);
-                        let before_gen = this.request_generation;
-                        this.drain_control(cx);
-                        if render_changed || this.request_generation != before_gen {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+        // We await `wake_signal` inside a `Send` background task so OS worker threads never wake
+        // or drop a local `!Send` UI task waker, and skip spawning in headless `TestScheduler`.
+        if this.env.immediate_wake {
+            let wake_signal = wake;
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    let signal = wake_signal.clone();
+                    let woken = cx
+                        .background_executor()
+                        .spawn(async move { signal.wait().await })
+                        .await;
+                    if !woken {
+                        break;
+                    }
+                    if this
+                        .update_in(cx, |this, window, cx| {
+                            let render_changed = this.pump_results(window);
+                            let before_gen = this.request_generation;
+                            this.drain_control(cx);
+                            if render_changed || this.request_generation != before_gen {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
         // Drain low-frequency background pollers (thumbnails, ink queries, autosave, export).
         cx.spawn_in(window, async move |this, cx| {
             loop {
