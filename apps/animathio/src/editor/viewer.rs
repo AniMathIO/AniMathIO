@@ -1154,9 +1154,17 @@ impl Editor {
             .child(header)
             .child(viewport)
             .child(self.transport_controls(window, cx));
-        if let Some((_, _, t)) = selected {
-            // The pill's labels are text; only the numbers are mono.
+        if let Some((_, clip_transform, _)) = selected {
+            // Match the Inspector units: percentages for position and scale, degrees for rotation.
             let mono = cx.theme().mono_font_family.clone();
+            let pct =
+                |value: f64| format!("{}%", super::inspector_units::format_degrees(value * 100.0));
+            let deg = |value: f64| {
+                format!(
+                    "{}°",
+                    super::inspector_units::format_degrees(value.to_degrees())
+                )
+            };
             let part = |name: &'static str, value: String| {
                 div()
                     .flex()
@@ -1166,6 +1174,7 @@ impl Editor {
             };
             root = root.child(
                 div()
+                    .debug_selector(|| "viewer-transform-hud".into())
                     .absolute()
                     .bottom(transport_height + Rems(0.8))
                     .left(Rems(1.0))
@@ -1178,10 +1187,17 @@ impl Editor {
                     .bg(tint(color::BG, style::Alpha::Scrim))
                     .text_role(style::Role::Label)
                     .tabular()
-                    .child(part("X", format!("{:.3}", t.x)))
-                    .child(part("Y", format!("{:.3}", t.y)))
-                    .child(part("S", format!("{:.2} / {:.2}", t.scale_x, t.scale_y)))
-                    .child(part("R", format!("{:.1}°", t.rotation.to_degrees()))),
+                    .child(part("X", pct(clip_transform.x)))
+                    .child(part("Y", pct(clip_transform.y)))
+                    .child(part(
+                        "S",
+                        format!(
+                            "{} / {}",
+                            pct(clip_transform.scale_x),
+                            pct(clip_transform.scale_y)
+                        ),
+                    ))
+                    .child(part("R", deg(clip_transform.rotation))),
             );
         }
         if self
@@ -1190,7 +1206,50 @@ impl Editor {
             .iter()
             .all(|track| track.clips().is_empty())
         {
-            // A blank canvas gives no hint what to do next.
+            let quick_actions = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(
+                    style::primary_button("empty-add-latex", cx)
+                        .debug_selector(|| "empty-add-latex".into())
+                        .small()
+                        .icon(icons::icon(IconName::Sigma))
+                        .label("Add LaTeX…")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_math(
+                                animathio_control::MathObjectKind::Latex,
+                                None,
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    style::secondary_button("empty-add-text", cx)
+                        .debug_selector(|| "empty-add-text".into())
+                        .small()
+                        .icon(icons::icon(IconName::Type))
+                        .label("Add text")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.add_math_default(
+                                animathio_control::MathObjectKind::Text,
+                                this.position,
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    style::secondary_button("empty-import-media", cx)
+                        .debug_selector(|| "empty-import-media".into())
+                        .small()
+                        .icon(icons::icon(IconName::Plus))
+                        .label("Import media…")
+                        .on_click(cx.listener(|this, _, _, cx| this.import_media(cx))),
+                );
+            // A blank canvas guides the first action directly.
             root = root.child(
                 div()
                     .id("viewer-empty-hint")
@@ -1208,7 +1267,7 @@ impl Editor {
                     .child(style::empty_state(
                         Some(IconName::Clapperboard),
                         EMPTY_CANVAS_HINT,
-                        None,
+                        Some(quick_actions.into_any_element()),
                     )),
             );
         }

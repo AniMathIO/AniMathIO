@@ -33,50 +33,66 @@ impl Editor {
             },
         ));
         if self.dock.left_open {
-            middle =
-                middle.child(
-                    resizable_panel()
-                        .size(px(self.dock.left_width * style::ui_scale()))
-                        .size_range(px(160. * style::ui_scale())..px(640. * style::ui_scale()))
-                        .child(style::panel(
-                            div()
-                                .size_full()
-                                .flex()
-                                .flex_col()
-                                .child(style::panel_header_full(
-                                    IconName::Library,
-                                    "Library",
-                                    Some(self.left_tab.label().into()),
-                                    // The + follows the tab: Plugins installs a .amplugin file,
-                                    // everything else imports media.
-                                    if self.left_tab == LeftTab::Plugins {
-                                        Button::new("library-install-plugin")
-                                            .debug_selector(|| "library-install-plugin".into())
-                                            .ghost()
-                                            .small()
-                                            .icon(icons::icon(IconName::Plus))
-                                            .tooltip("Install plugin from file…")
-                                            .disabled(self.community.busy)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.install_community_file(cx);
-                                            }))
-                                    } else {
-                                        Button::new("library-import")
-                                            .debug_selector(|| "library-import".into())
-                                            .ghost()
-                                            .small()
-                                            .icon(icons::icon(IconName::Plus))
-                                            .tooltip("Import media")
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| this.import_media(cx)),
-                                            )
-                                    },
-                                ))
-                                .child(div().flex_1().min_h_0().child(
+            middle = middle.child(
+                resizable_panel()
+                    .size(px(self.dock.left_width * style::ui_scale()))
+                    .size_range(px(160. * style::ui_scale())..px(640. * style::ui_scale()))
+                    .child(style::panel(
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .child(style::panel_header_full(
+                                IconName::Library,
+                                "Library",
+                                Some(self.left_tab.label().into()),
+                                match self.left_tab {
+                                    LeftTab::Plugins => Button::new("library-install-plugin")
+                                        .debug_selector(|| "library-install-plugin".into())
+                                        .ghost()
+                                        .small()
+                                        .icon(icons::icon(IconName::Plus))
+                                        .tooltip("Install plugin from file…")
+                                        .disabled(self.community.busy)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.install_community_file(cx);
+                                        }))
+                                        .into_any_element(),
+                                    LeftTab::Elements => Button::new("library-add-latex")
+                                        .debug_selector(|| "library-add-latex".into())
+                                        .ghost()
+                                        .small()
+                                        .icon(icons::icon(IconName::Plus))
+                                        .tooltip("Add LaTeX…")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_math(
+                                                animathio_control::MathObjectKind::Latex,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .into_any_element(),
+                                    LeftTab::Media => Button::new("library-import")
+                                        .debug_selector(|| "library-import".into())
+                                        .ghost()
+                                        .small()
+                                        .icon(icons::icon(IconName::Plus))
+                                        .tooltip("Import media")
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.import_media(cx)),
+                                        )
+                                        .into_any_element(),
+                                    LeftTab::Titles | LeftTab::Effects => div().into_any_element(),
+                                },
+                            ))
+                            .child(
+                                div().flex_1().min_h_0().child(
                                     self.media_pool(window, cx).bg(style::hex(color::PANEL)),
-                                )),
-                        )),
-                );
+                                ),
+                            ),
+                    )),
+            );
         }
         middle = middle.child(
             resizable_panel()

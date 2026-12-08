@@ -205,11 +205,39 @@ impl Editor {
                     .child(preview)
                     .child(
                         div()
-                            .p_2()
-                            .truncate()
-                            .text_role(crate::style::Role::Label)
-                            .text_color(hex(color::TEXT))
-                            .child(preset.name.clone()),
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_role(crate::style::Role::Label)
+                                    .text_color(hex(color::TEXT))
+                                    .child(preset.name.clone()),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("title-add-{id}")))
+                                    .debug_selector({
+                                        let id = id.clone();
+                                        move || format!("title-add-{id}")
+                                    })
+                                    .ghost()
+                                    .small()
+                                    .icon(icons::icon(IconName::Plus))
+                                    .tooltip("Add at playhead")
+                                    .on_click(cx.listener({
+                                        let id = id.clone();
+                                        move |this, _, _, cx| {
+                                            this.pool_drag = None;
+                                            this.add_title_preset(&id, this.position, cx);
+                                            cx.stop_propagation();
+                                        }
+                                    })),
+                            ),
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         this.pool_drag = None;
