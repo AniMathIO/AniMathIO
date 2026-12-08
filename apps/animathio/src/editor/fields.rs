@@ -250,6 +250,11 @@ impl FieldPool {
             .get(key)
             .map(|field| field.state.read(cx).value().to_string())
     }
+
+    /// The live input entity registered under `key` (UI tests).
+    pub(super) fn input_state(&self, key: &str) -> Option<Entity<InputState>> {
+        self.inputs.get(key).map(|field| field.state.clone())
+    }
 }
 
 pub(super) struct NumberScrub {
@@ -1686,8 +1691,10 @@ impl Editor {
             );
             if !forward {
                 let target = target.clone();
+                let selector = element_id.clone();
                 controls = controls.child(
                     Button::new(element_id.clone())
+                        .debug_selector(move || selector.to_string())
                         .ghost()
                         .xsmall()
                         .w(gpui::rems(KF_DIAMOND_W))
@@ -1764,8 +1771,10 @@ impl Editor {
             );
             if !forward {
                 let all = targets.to_vec();
+                let selector = element_id.clone();
                 controls = controls.child(
                     Button::new(element_id.clone())
+                        .debug_selector(move || selector.to_string())
                         .ghost()
                         .xsmall()
                         .w(gpui::rems(KF_DIAMOND_W))

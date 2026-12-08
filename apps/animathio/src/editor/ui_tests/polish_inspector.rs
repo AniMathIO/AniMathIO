@@ -2,7 +2,9 @@
 //! short-window density: scenarios for the UI polish pass.
 
 use animathio_control::MathObjectKind;
-use animathio_core::{ClipKind, ClipSpeed, Rounding, Transform};
+use animathio_core::{
+    ClipKind, ClipSpeed, Project, Rounding, Target, Transform, TransformProperty, evaluate,
+};
 use gpui::{Focusable as _, px, size};
 use std::time::{Duration, Instant};
 
@@ -1118,4 +1120,219 @@ fn inspector_leads_with_content_for_generated_clips_and_audio_for_audio_clips(
     let speed = top(&mut ui, "speed").expect("an audio clip shows Speed");
     let audio = top(&mut ui, "audio").expect("and its Audio section");
     assert!(audio < speed, "audio clips lead with their Audio section");
+}
+
+fn single_image_clip_project(start: Time, end: Time) -> (Project, animathio_core::AssetMap) {
+    let (sample_project, assets) = sample();
+    let (asset_id, asset) = sample_project
+        .assets()
+        .iter()
+        .next()
+        .map(|(id, asset)| (id.clone(), asset.clone()))
+        .expect("sample has an image asset");
+    let mut project = Project::default();
+    Command::Batch {
+        commands: vec![
+            Command::AddAsset {
+                id: asset_id.clone(),
+                asset,
+            },
+            Command::AddTrack {
+                track: Track::new(TrackId(1), "Visual"),
+                index: 0,
+            },
+            Command::AddClip {
+                track: TrackId(1),
+                clip: Clip::new(
+                    ClipId(1),
+                    ClipKind::Image(asset_id),
+                    TimeRange::new(start, end).expect("valid clip range"),
+                ),
+            },
+        ],
+    }
+    .apply(&mut project)
+    .expect("build single image clip project");
+    (project, assets)
+}
+
+fn commit_inspector_field(ui: &mut Ui, input_key: &str, text: &str) {
+    let state = ui
+        .read(|editor| editor.fields.input_state(input_key))
+        .unwrap_or_else(|| panic!("missing inspector input {input_key}"));
+    ui.update(|_, window, cx| {
+        let handle = state.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        state.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx));
+    });
+    ui.press("enter");
+    ui.update(|_, window, _| window.refresh());
+    ui.settle();
+}
+
+fn click_keyframe_diamond(ui: &mut Ui, selector: &str) {
+    ui.update(|_, window, _| window.refresh());
+    ui.settle();
+    let bounds = ui
+        .cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing keyframe diamond {selector}"));
+    ui.click(bounds.center(), gpui::Modifiers::default());
+}
+
+fn key_value(clip: &Clip, target: &Target, local: Time) -> Option<f64> {
+    clip.animations
+        .iter()
+        .find(|animation| &animation.target == target)
+        .and_then(|animation| animation.keys.keys().get(&local))
+        .and_then(|key| key.value.as_number())
+}
+
+#[gpui::test]
+fn rotation_keyframes_at_start_and_clip_end_animate_across_turns(cx: &mut TestAppContext) {
+    let start = Time(TICKS_PER_SECOND);
+    let end = Time(3 * TICKS_PER_SECOND);
+    let duration = Time(end.0 - start.0);
+    let midpoint = Time((start.0 + end.0) / 2);
+    let (project, assets) = single_image_clip_project(start, end);
+    let mut ui = Ui::open(cx, project, assets);
+    ui.cx.simulate_resize(size(px(1280.), px(900.)));
+    ui.settle();
+
+    select_clip(&mut ui, ClipId(1));
+    ui.update(|editor, _, cx| editor.seek_to(start, cx));
+    click_keyframe_diamond(&mut ui, "kf-1-Transform(Rotation)");
+
+    ui.update(|editor, _, cx| editor.jump_to_end(cx));
+    assert_eq!(ui.read(|editor| editor.position), end);
+    click_keyframe_diamond(&mut ui, "kf-1-Transform(Rotation)");
+
+    let target = Target::Transform(TransformProperty::Rotation);
+    for (typed, expected_deg) in [
+        ("360", 360.0_f64),
+        ("90", 90.0),
+        ("180", 180.0),
+        ("720", 720.0),
+        ("-90", -90.0),
+    ] {
+        commit_inspector_field(&mut ui, "c1:f:Rotation", typed);
+        let (start_key, end_key, mid_rot, shown) = ui.update(|editor, _, cx| {
+            let clip = editor.find_clip(ClipId(1)).expect("clip exists");
+            let mid_rot = evaluate(&editor.project, midpoint)
+                .clips
+                .into_iter()
+                .find(|c| c.id == ClipId(1))
+                .expect("clip active at midpoint")
+                .transform
+                .rotation;
+            (
+                key_value(clip, &target, Time(0)),
+                key_value(clip, &target, duration),
+                mid_rot,
+                editor.fields.input_text("c1:f:Rotation", cx),
+            )
+        });
+        assert!(start_key.is_some_and(|v| v.abs() < 1e-12), "{typed}");
+        assert!(
+            end_key.is_some_and(|v| (v - expected_deg.to_radians()).abs() < 1e-12),
+            "{typed}: got {end_key:?}"
+        );
+        assert!(
+            (mid_rot - (expected_deg * 0.5).to_radians()).abs() < 1e-9,
+            "{typed}: midpoint got {mid_rot}"
+        );
+        assert_eq!(shown.as_deref(), Some(typed));
+    }
+}
+
+#[gpui::test]
+fn rotation_keyframe_past_clip_end_updates_when_keyframed_and_base_when_not(
+    cx: &mut TestAppContext,
+) {
+    let start = Time(0);
+    let end = Time(2 * TICKS_PER_SECOND);
+    let past_end = Time(2 * TICKS_PER_SECOND + 100 * MS);
+    let (project, assets) = single_image_clip_project(start, end);
+    let mut ui = Ui::open(cx, project, assets);
+    ui.cx.simulate_resize(size(px(1280.), px(900.)));
+    ui.settle();
+
+    select_clip(&mut ui, ClipId(1));
+    // With no keyframe at the playhead strictly outside the clip, typing sets base rotation.
+    ui.update(|editor, _, cx| editor.seek_to(past_end, cx));
+    commit_inspector_field(&mut ui, "c1:f:Rotation", "45");
+    ui.read(|editor| {
+        let clip = editor.find_clip(ClipId(1)).expect("clip exists");
+        assert!(clip.animations.is_empty());
+        assert!((clip.transform.rotation - 45.0_f64.to_radians()).abs() < 1e-12);
+    });
+
+    // Adding a keyframe at that playhead position and typing 360 updates the keyframe.
+    ui.update(|editor, _, cx| editor.seek_to(start, cx));
+    click_keyframe_diamond(&mut ui, "kf-1-Transform(Rotation)");
+    commit_inspector_field(&mut ui, "c1:f:Rotation", "0");
+    ui.update(|editor, _, cx| editor.seek_to(past_end, cx));
+    click_keyframe_diamond(&mut ui, "kf-1-Transform(Rotation)");
+    commit_inspector_field(&mut ui, "c1:f:Rotation", "360");
+
+    let target = Target::Transform(TransformProperty::Rotation);
+    ui.update(|editor, _, cx| {
+        let clip = editor.find_clip(ClipId(1)).expect("clip exists");
+        let end_key = key_value(clip, &target, past_end);
+        assert!(end_key.is_some_and(|v| (v - std::f64::consts::TAU).abs() < 1e-12));
+        assert_eq!(
+            editor.fields.input_text("c1:f:Rotation", cx).as_deref(),
+            Some("360")
+        );
+    });
+}
+
+#[gpui::test]
+fn opacity_and_position_keyframes_at_clip_end_update_on_enter(cx: &mut TestAppContext) {
+    let start = Time(0);
+    let end = Time(2 * TICKS_PER_SECOND);
+    let midpoint = Time(TICKS_PER_SECOND);
+    let (project, assets) = single_image_clip_project(start, end);
+    let mut ui = Ui::open(cx, project, assets);
+    ui.cx.simulate_resize(size(px(1280.), px(900.)));
+    ui.settle();
+
+    select_clip(&mut ui, ClipId(1));
+    ui.update(|editor, _, cx| editor.seek_to(start, cx));
+    click_keyframe_diamond(&mut ui, "kf-1-Transform(Opacity)");
+    click_keyframe_diamond(&mut ui, "kf-1-2-Position");
+
+    ui.update(|editor, _, cx| editor.jump_to_end(cx));
+    click_keyframe_diamond(&mut ui, "kf-1-Transform(Opacity)");
+    click_keyframe_diamond(&mut ui, "kf-1-2-Position");
+
+    commit_inspector_field(&mut ui, "c1:f:Opacity", "25");
+    commit_inspector_field(&mut ui, "c1:f:X", "80");
+
+    ui.update(|editor, _, cx| {
+        let clip = editor.find_clip(ClipId(1)).expect("clip exists");
+        assert!(
+            key_value(clip, &Target::Transform(TransformProperty::Opacity), end)
+                .is_some_and(|v| (v - 0.25).abs() < 1e-12)
+        );
+        assert!(
+            key_value(clip, &Target::Transform(TransformProperty::X), end)
+                .is_some_and(|v| (v - 0.8).abs() < 1e-12)
+        );
+        let mid = evaluate(&editor.project, midpoint)
+            .clips
+            .into_iter()
+            .find(|c| c.id == ClipId(1))
+            .expect("clip active at midpoint");
+        assert!((mid.transform.opacity - 0.625).abs() < 1e-9);
+        assert!((mid.transform.x - 0.65).abs() < 1e-9);
+        assert_eq!(
+            editor.fields.input_text("c1:f:Opacity", cx).as_deref(),
+            Some("25")
+        );
+        assert_eq!(
+            editor.fields.input_text("c1:f:X", cx).as_deref(),
+            Some("80")
+        );
+    });
 }
