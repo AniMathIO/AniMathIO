@@ -34,10 +34,10 @@ const PAIR_LABEL_FRACTION: f32 = 0.3;
 const FIT_LABELS_WIDTH: f32 = 330.;
 const FIT_LABEL_FRACTION: f32 = 0.16;
 /// Width of the keyframe column, in rems: diamond plus hover-brightened arrows.
-const KF_COL: f32 = 4.0;
+const KF_COL: f32 = 3.5;
 /// Widths of the keyframe controls, in rems.
-const KF_ARROW_W: f32 = 1.15;
-const KF_DIAMOND_W: f32 = 1.45;
+const KF_ARROW_W: f32 = 1.0;
+const KF_DIAMOND_W: f32 = 1.4;
 /// Gain slider bounds in dB (the field shows dB; the model stays linear).
 const GAIN_DB_RANGE: (f64, f64, f64) = (-60., 24., 0.5);
 /// The lane the overlay scrollbar of the inspector occupies; rows end left of it
