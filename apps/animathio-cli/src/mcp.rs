@@ -4360,8 +4360,7 @@ mod new_tools_tests {
         );
     }
 
-    #[tokio::test]
-    async fn set_plugin_param_and_typed_effect_keyframes_work_and_undo() {
+    fn text_clip_with_effect_server() -> McpServer {
         let mut backend = HeadlessHandler::new();
         backend
             .command_apply(Command::Batch {
@@ -4395,9 +4394,12 @@ mod new_tools_tests {
                 ],
             })
             .unwrap();
-        let server = McpServer::new(Box::new(backend));
+        McpServer::new(Box::new(backend))
+    }
 
-        // String, color, bool, and clearing with null via set_plugin_param.
+    #[tokio::test]
+    async fn set_plugin_param_updates_clears_and_undoes() {
+        let server = text_clip_with_effect_server();
         server
             .set_plugin_param(Parameters(
                 serde_json::from_value(json!({"id": 1, "name": "text", "value": "updated"}))
@@ -4438,8 +4440,17 @@ mod new_tools_tests {
                 .params
                 .contains_key("text")
         );
+        assert!(server.backend.lock().await.history_undo().unwrap());
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        assert_eq!(
+            find_clip(&project, ClipId(1)).unwrap().params.get("text"),
+            Some(&ParamValue::String("updated".into()))
+        );
+    }
 
-        // Typed keyframe (color) and effect keyframe (effect_id).
+    #[tokio::test]
+    async fn add_keyframe_supports_typed_values_and_effect_targets() {
+        let server = text_clip_with_effect_server();
         server
             .add_keyframe(Parameters(
                 serde_json::from_value(
