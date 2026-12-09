@@ -62,6 +62,8 @@ actions!(
         AddMarker,
         PreviousMarker,
         NextMarker,
+        PreviousKeyframe,
+        NextKeyframe,
         ShowMarkers,
         AutoReframe,
         SceneCuts,
@@ -257,6 +259,12 @@ pub(super) fn keymap() -> Vec<(&'static str, Box<dyn Action>, &'static str)> {
         ("s", Box::new(ToggleSnapping), "Timeline"),
         ("m", Box::new(AddMarker), "Timeline"),
         ("m", Box::new(AddMarker), "Viewer"),
+        ("[", Box::new(PreviousKeyframe), "Timeline"),
+        ("[", Box::new(PreviousKeyframe), "Viewer"),
+        ("[", Box::new(PreviousKeyframe), "Inspector"),
+        ("]", Box::new(NextKeyframe), "Timeline"),
+        ("]", Box::new(NextKeyframe), "Viewer"),
+        ("]", Box::new(NextKeyframe), "Inspector"),
         ("shift-m", Box::new(NextMarker), "Timeline"),
         ("shift-m", Box::new(NextMarker), "Viewer"),
         ("secondary-shift-m", Box::new(PreviousMarker), "Timeline"),
@@ -853,6 +861,20 @@ pub(super) fn attach(root: Div, cx: &mut Context<Editor>) -> Div {
             return;
         }
         this.jump_marker(-1, cx);
+    }))
+    .on_action(cx.listener(|this, _: &PreviousKeyframe, window, cx| {
+        if this.fields.any_focused(window, cx) {
+            cx.propagate();
+            return;
+        }
+        this.step_keyframe(false, cx);
+    }))
+    .on_action(cx.listener(|this, _: &NextKeyframe, window, cx| {
+        if this.fields.any_focused(window, cx) {
+            cx.propagate();
+            return;
+        }
+        this.step_keyframe(true, cx);
     }))
     .on_action(cx.listener(|this, _: &ShowMarkers, _, cx| this.open_marker_panel(cx)))
     .on_action(cx.listener(|this, _: &GenerateSubtitles, window, cx| {

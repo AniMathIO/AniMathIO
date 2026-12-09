@@ -185,6 +185,8 @@ impl Editor {
                 MenuItem::action("Next edit", NextEdit),
                 MenuItem::action("Previous marker", PreviousMarker),
                 MenuItem::action("Next marker", NextMarker),
+                MenuItem::action("Previous keyframe", PreviousKeyframe),
+                MenuItem::action("Next keyframe", NextKeyframe),
                 MenuItem::action("Start", GoToStart),
                 MenuItem::action("End", GoToEnd),
                 MenuItem::action("Set in", MarkIn),

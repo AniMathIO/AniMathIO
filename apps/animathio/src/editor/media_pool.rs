@@ -1056,6 +1056,21 @@ impl Editor {
                         .text_role(style::Role::Heading)
                         .child(label)
                 };
+                body = body.children(animations);
+                if self.library_matches(LeftTab::Effects, WRITE_ON_SEARCH) {
+                    body = body.child(
+                        Button::new("write-on-preset")
+                            .debug_selector(|| "library-write-on".into())
+                            .ghost()
+                            .small()
+                            .icon(icons::icon(IconName::PenLine))
+                            .label("Write on…")
+                            .tooltip("Animate the selected LaTeX clip")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_write_on(window, cx)),
+                            ),
+                    );
+                }
                 if !effects.is_empty() {
                     body = body.child(group("Video effects"));
                 }
@@ -1185,21 +1200,6 @@ impl Editor {
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.apply_default_transition(None, kind, cx);
                             })),
-                    );
-                }
-                body = body.children(animations);
-                if self.library_matches(LeftTab::Effects, WRITE_ON_SEARCH) {
-                    body = body.child(
-                        Button::new("write-on-preset")
-                            .debug_selector(|| "library-write-on".into())
-                            .ghost()
-                            .small()
-                            .icon(icons::icon(IconName::PenLine))
-                            .label("Write on…")
-                            .tooltip("Animate the selected LaTeX clip")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_write_on(window, cx)),
-                            ),
                     );
                 }
             }

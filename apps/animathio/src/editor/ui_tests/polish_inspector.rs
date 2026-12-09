@@ -1336,3 +1336,86 @@ fn opacity_and_position_keyframes_at_clip_end_update_on_enter(cx: &mut TestAppCo
         );
     });
 }
+
+#[gpui::test]
+fn keyframe_navigation_shortcuts_and_status_bar_step_across_clip_keys(cx: &mut TestAppContext) {
+    let start = Time(0);
+    let mid = Time(TICKS_PER_SECOND);
+    let end = Time(2 * TICKS_PER_SECOND);
+    let (project, assets) = single_image_clip_project(start, end);
+    let mut ui = Ui::open(cx, project, assets);
+    ui.cx.simulate_resize(size(px(1280.), px(900.)));
+    ui.settle();
+
+    select_clip(&mut ui, ClipId(1));
+    ui.update(|_, window, _| window.refresh());
+    ui.settle();
+    // Un-keyframed clips show no auto-keying bar.
+    assert!(ui.cx.debug_bounds("keyframe-status-bar").is_none());
+
+    // Add keyframes on two different properties at start, midpoint, and clip end.
+    ui.update(|editor, _, cx| editor.seek_to(start, cx));
+    click_keyframe_diamond(&mut ui, "kf-1-Transform(Rotation)");
+    ui.update(|editor, _, cx| editor.seek_to(mid, cx));
+    click_keyframe_diamond(&mut ui, "kf-1-Transform(Opacity)");
+    ui.update(|editor, _, cx| editor.seek_to(end, cx));
+    click_keyframe_diamond(&mut ui, "kf-1-Transform(Rotation)");
+
+    ui.update(|editor, window, cx| {
+        window.focus(&editor.panel_focus[0], cx);
+        editor.seek_to(start, cx);
+    });
+    ui.update(|_, window, _| window.refresh());
+    ui.settle();
+    assert!(ui.cx.debug_bounds("keyframe-status-bar").is_some());
+
+    // `[` and `]` step across keyframes across all properties on the clip.
+    ui.press("]");
+    assert_eq!(ui.read(|editor| editor.position), mid);
+    ui.press("]");
+    assert_eq!(ui.read(|editor| editor.position), end);
+    ui.press("[");
+    assert_eq!(ui.read(|editor| editor.position), mid);
+
+    // Status-bar navigation buttons seek too.
+    let prev_bounds = ui
+        .cx
+        .debug_bounds("prev-clip-keyframe")
+        .expect("prev-clip-keyframe renders");
+    ui.click(prev_bounds.center(), gpui::Modifiers::default());
+    assert_eq!(ui.read(|editor| editor.position), start);
+
+    let next_bounds = ui
+        .cx
+        .debug_bounds("next-clip-keyframe")
+        .expect("next-clip-keyframe renders");
+    ui.click(next_bounds.center(), gpui::Modifiers::default());
+    assert_eq!(ui.read(|editor| editor.position), mid);
+}
+
+#[gpui::test]
+fn inspector_places_animations_above_speed_and_effects(cx: &mut TestAppContext) {
+    let start = Time(0);
+    let end = Time(2 * TICKS_PER_SECOND);
+    let (project, assets) = single_image_clip_project(start, end);
+    let mut ui = Ui::open(cx, project, assets);
+    ui.cx.simulate_resize(size(px(1280.), px(900.)));
+    ui.settle();
+
+    select_clip(&mut ui, ClipId(1));
+    ui.update(|_, window, _| window.refresh());
+    ui.settle();
+
+    let top = |ui: &mut Ui, section: &str| {
+        ui.cx
+            .debug_bounds(Box::leak(format!("section-{section}").into_boxed_str()))
+            .map(|bounds| f32::from(bounds.origin.y))
+    };
+    let anim = top(&mut ui, "animations").expect("Animations section renders");
+    let speed = top(&mut ui, "speed").expect("Speed section renders");
+    let effects = top(&mut ui, "effects").expect("Effects section renders");
+    assert!(
+        anim < speed && anim < effects,
+        "Animations ({anim}) should sit above Speed ({speed}) and Effects ({effects})"
+    );
+}

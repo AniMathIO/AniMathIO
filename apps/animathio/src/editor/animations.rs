@@ -366,9 +366,9 @@ impl Editor {
             .filter(|p| p.applies_to_kind(&kind))
             .collect();
         let options = self.preset_option_buttons("inspector", &option_controls(&fitting_all), cx);
-        options
-            .into_iter()
-            .chain(ROLES.iter().filter_map(|&(role, label)| {
+        ROLES
+            .iter()
+            .filter_map(|&(role, label)| {
                 let fitting: Vec<_> = presets
                     .iter()
                     .filter(|p| p.role == role && p.applies_to_kind(&kind))
@@ -446,7 +446,8 @@ impl Editor {
                         )
                         .child(div().flex().flex_row().flex_wrap().gap_1().children(chips)),
                 )
-            }))
+            })
+            .chain(options)
             .collect()
     }
 
@@ -520,9 +521,9 @@ impl Editor {
                 );
             }
         }
-        // The shared options sit above the groups, but only when a group matched the search.
+        // Show the shared options below the animation groups so presets lead.
         if let Some(options) = options.filter(|_| !rows.is_empty()) {
-            rows.insert(0, options.into_any_element());
+            rows.push(options.into_any_element());
         }
         rows
     }

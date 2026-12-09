@@ -33,11 +33,11 @@ const PAIR_LABEL_FRACTION: f32 = 0.3;
 /// focus borders and padding around the longest label ("Stretch").
 const FIT_LABELS_WIDTH: f32 = 330.;
 const FIT_LABEL_FRACTION: f32 = 0.16;
-/// Width of the keyframe column, in rems: diamond plus hover-revealed arrows.
+/// Width of the keyframe column, in rems: diamond plus hover-brightened arrows.
 const KF_COL: f32 = 3.5;
 /// Widths of the keyframe controls, in rems.
-const KF_ARROW_W: f32 = 0.933;
-const KF_DIAMOND_W: f32 = 1.2;
+const KF_ARROW_W: f32 = 1.0;
+const KF_DIAMOND_W: f32 = 1.4;
 /// Gain slider bounds in dB (the field shows dB; the model stays linear).
 const GAIN_DB_RANGE: (f64, f64, f64) = (-60., 24., 0.5);
 /// The lane the overlay scrollbar of the inspector occupies; rows end left of it
@@ -1668,20 +1668,23 @@ impl Editor {
             let time =
                 clip.and_then(|clip| inspector::adjacent_key(clip, target, self.position, forward));
             let side = if forward { "next" } else { "prev" };
+            let arrow_id = SharedString::from(format!("{side}-{element_id}"));
+            let arrow_selector = arrow_id.clone();
             controls = controls.child(
-                Button::new(SharedString::from(format!("{side}-{element_id}")))
+                Button::new(arrow_id)
+                    .debug_selector(move || arrow_selector.to_string())
                     .ghost()
                     .xsmall()
                     .w(gpui::rems(KF_ARROW_W))
                     .icon(icons::icon(icon).xsmall())
                     .disabled(time.is_none())
                     .tooltip(if forward {
-                        "Next keyframe"
+                        "Next keyframe on property"
                     } else {
-                        "Previous keyframe"
+                        "Previous keyframe on property"
                     })
-                    // Arrows are hover-revealed unless the property has keyframes.
-                    .opacity(f32::from(u8::from(has_keys)))
+                    // Arrows stay discoverable at rest and brighten once animated or hovered.
+                    .opacity(if has_keys { 1. } else { 0.45 })
                     .group_hover("insp-row", |revealed| revealed.opacity(1.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(time) = time {
@@ -1698,11 +1701,13 @@ impl Editor {
                         .ghost()
                         .xsmall()
                         .w(gpui::rems(KF_DIAMOND_W))
-                        .icon(icons::diamond(active).xsmall())
+                        .icon(icons::diamond(active).small())
                         .tooltip(if active {
-                            "Remove keyframe at playhead"
+                            "Remove keyframe at playhead (edits at other times auto-key)"
+                        } else if has_keys {
+                            "Add keyframe at playhead (auto-key active)"
                         } else {
-                            "Add keyframe at playhead"
+                            "Start animating at playhead (later edits auto-key)"
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_keyframe(id, target.clone(), cx);
@@ -1749,19 +1754,22 @@ impl Editor {
                     .min_by_key(|time| (time.0 - self.position.0).abs())
             });
             let side = if forward { "next" } else { "prev" };
+            let arrow_id = SharedString::from(format!("{side}-{element_id}"));
+            let arrow_selector = arrow_id.clone();
             controls = controls.child(
-                Button::new(SharedString::from(format!("{side}-{element_id}")))
+                Button::new(arrow_id)
+                    .debug_selector(move || arrow_selector.to_string())
                     .ghost()
                     .xsmall()
                     .w(gpui::rems(KF_ARROW_W))
                     .icon(icons::icon(icon).xsmall())
                     .disabled(time.is_none())
                     .tooltip(if forward {
-                        "Next keyframe"
+                        format!("Next {label} keyframe")
                     } else {
-                        "Previous keyframe"
+                        format!("Previous {label} keyframe")
                     })
-                    .opacity(f32::from(u8::from(any)))
+                    .opacity(if any { 1. } else { 0.45 })
                     .group_hover("insp-row", |revealed| revealed.opacity(1.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(time) = time {
@@ -1778,11 +1786,13 @@ impl Editor {
                         .ghost()
                         .xsmall()
                         .w(gpui::rems(KF_DIAMOND_W))
-                        .icon(icons::diamond(active).xsmall())
+                        .icon(icons::diamond(active).small())
                         .tooltip(if active {
-                            format!("Remove {label} keyframes at playhead")
+                            format!("Remove {label} keyframes at playhead (edits at other times auto-key)")
+                        } else if any {
+                            format!("Add {label} keyframes at playhead (auto-key active)")
                         } else {
-                            format!("Add {label} keyframes at playhead")
+                            format!("Start animating {label} at playhead (later edits auto-key)")
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             for target in all.clone() {
@@ -2969,6 +2979,70 @@ impl Editor {
                         .child(kind_display(&clip.kind)),
                 ),
         );
+        if !clip.animations.is_empty() {
+            let prev_key = inspector::adjacent_clip_key(&clip, self.position, false);
+            let next_key = inspector::adjacent_clip_key(&clip, self.position, true);
+            let animated_count = clip.animations.len();
+            let status_label = if animated_count == 1 {
+                "Auto-keying 1 property".to_owned()
+            } else {
+                format!("Auto-keying {animated_count} properties")
+            };
+            pane = pane.child(
+                div()
+                    .debug_selector(|| "keyframe-status-bar".into())
+                    .px_2()
+                    .py_1()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(hex(color::BORDER))
+                    .bg(style::tint(color::ACCENT, style::Alpha::Subtle))
+                    .child(icons::diamond(true).xsmall().text_color(hex(color::ACCENT)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_role(Role::Label)
+                            .child(status_label),
+                    )
+                    .child(
+                        Button::new("prev-clip-keyframe")
+                            .debug_selector(|| "prev-clip-keyframe".into())
+                            .ghost()
+                            .compact()
+                            .icon(icons::icon(IconName::ChevronLeft).xsmall())
+                            .disabled(prev_key.is_none())
+                            .tooltip_with_action(
+                                "Previous keyframe",
+                                &actions::PreviousKeyframe,
+                                Some("Inspector"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.step_keyframe(false, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("next-clip-keyframe")
+                            .debug_selector(|| "next-clip-keyframe".into())
+                            .ghost()
+                            .compact()
+                            .icon(icons::icon(IconName::ChevronRight).xsmall())
+                            .disabled(next_key.is_none())
+                            .tooltip_with_action(
+                                "Next keyframe",
+                                &actions::NextKeyframe,
+                                Some("Inspector"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.step_keyframe(true, cx);
+                            })),
+                    ),
+            );
+        }
         if let ClipKind::Error(message) = &clip.kind {
             pane = pane.child(
                 div()
@@ -3086,6 +3160,15 @@ impl Editor {
             );
             sections.push(self.section("opacity", "Compositing", div().child(opacity_row), cx));
         }
+        if !is_audio {
+            let rows = self.animation_rows(id, cx);
+            sections.push(self.section(
+                "animations",
+                "Animations",
+                div().flex().flex_col().children(rows),
+                cx,
+            ));
+        }
         if let Some(content) = content.take() {
             sections.push(content);
         }
@@ -3105,15 +3188,6 @@ impl Editor {
             sections.push(self.section(
                 "effects",
                 "Effects",
-                div().flex().flex_col().children(rows),
-                cx,
-            ));
-        }
-        if !is_audio {
-            let rows = self.animation_rows(id, cx);
-            sections.push(self.section(
-                "animations",
-                "Animations",
                 div().flex().flex_col().children(rows),
                 cx,
             ));
