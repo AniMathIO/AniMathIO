@@ -640,7 +640,7 @@ fn clicking_an_element_card_selects_it_and_plus_or_double_click_inserts(cx: &mut
     let mut ui = Ui::open(cx, project, assets);
     search_library(&mut ui, LeftTab::Elements, "latex");
     let clips = ui.read(clip_count);
-    let card = bounds_of(&mut ui, "element-card-0").expect("the LaTeX card");
+    let card = bounds_of(&mut ui, "element-card-0".to_string()).expect("the LaTeX card");
     // A single click only selects the card and reveals its configure button.
     ui.click(card.center(), gpui::Modifiers::default());
     assert_eq!(ui.read(clip_count), clips, "a single click inserts nothing");
@@ -648,7 +648,7 @@ fn clicking_an_element_card_selects_it_and_plus_or_double_click_inserts(cx: &mut
         ui.read(|e| e.media_view.selected.clone()),
         Some(crate::editor::media_pool::LibrarySelection::Element(0))
     );
-    let configure = bounds_of(&mut ui, "element-configure-0")
+    let configure = bounds_of(&mut ui, "element-configure-0".to_string())
         .expect("the configure button appears on the selected card");
     ui.click(configure.center(), gpui::Modifiers::default());
     ui.settle();
@@ -658,7 +658,7 @@ fn clicking_an_element_card_selects_it_and_plus_or_double_click_inserts(cx: &mut
     assert!(ui.cx.debug_bounds("math-apply").is_none());
     assert_eq!(ui.read(clip_count), clips);
     // The card's + button inserts with defaults.
-    let plus = bounds_of(&mut ui, "element-default-0").expect("element + button");
+    let plus = bounds_of(&mut ui, "element-default-0".to_string()).expect("element + button");
     ui.click(plus.center(), gpui::Modifiers::default());
     assert_eq!(ui.read(clip_count), clips + 1);
     ui.read(|e| {
@@ -687,7 +687,7 @@ fn clicking_a_title_card_selects_it_and_double_click_inserts(cx: &mut TestAppCon
     ui.update(|e, _, cx| e.select_left_tab(LeftTab::Titles, cx));
     ui.settle();
     let clips = ui.read(clip_count);
-    let card = bounds_of(&mut ui, "title-centered_title").expect("title card");
+    let card = bounds_of(&mut ui, "title-centered_title".to_string()).expect("title card");
     // A single click only selects the card.
     ui.click(card.center(), gpui::Modifiers::default());
     assert_eq!(ui.read(clip_count), clips, "a single click inserts nothing");
