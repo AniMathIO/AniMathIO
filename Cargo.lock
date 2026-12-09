@@ -225,7 +225,7 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
 name = "animathio"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-assist",
  "animathio-audio",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-assist"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-audio"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-core",
  "arc-swap",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-bridge"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-control",
  "animathio-core",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-cli"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-control",
  "animathio-core",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-control"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-core"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "blake3",
  "proptest",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-export"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-format"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-core",
  "animathio-plugin-api",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-import-manim"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-import-v1"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-media"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-plugin-api"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-core",
  "semver",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-plugin-host"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-core",
  "animathio-import-manim",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-render"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -526,14 +526,14 @@ dependencies = [
 
 [[package]]
 name = "animathio-text-layout"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "parley",
 ]
 
 [[package]]
 name = "animathio-transcribe"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-typeset"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "blake3",
  "kurbo",
@@ -1430,9 +1430,9 @@ dependencies = [
 
 [[package]]
 name = "calloop-wayland-source"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "138efcf0940a02ebf0cc8d1eff41a1682a46b431630f4c52450d6265876021fa"
+checksum = "7a880c6498e560cfad23e5a13ef48fcbc3a30839df17a421c5d265c4d9458e26"
 dependencies = [
  "calloop",
  "rustix 1.1.6",
@@ -1740,9 +1740,9 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "combine"
-version = "4.6.9"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4356eba6976435498d05a311ee9fc486da3bc81c200d3f0d7dd9703b41913f92"
+checksum = "4975c25ba6a0c525b83d1595ce81a38c8fdfe494c9d54a16d4b5509c57f8dc22"
 dependencies = [
  "bytes",
  "memchr",
@@ -5351,9 +5351,9 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
@@ -5369,18 +5369,18 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "jiff-static"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
 dependencies = [
  "jiff-core",
  "proc-macro2",
@@ -8696,12 +8696,9 @@ dependencies = [
 
 [[package]]
 name = "schannel"
-version = "0.1.30"
+version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cb23c424d8ee841bb4d813677ca237e2a610067d594fec130f87d6093495ab5"
-dependencies = [
- "windows-sys 0.61.2",
-]
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "schemars"
@@ -10765,9 +10762,9 @@ checksum = "aa04c955db05429d464c74d495c1ee677e1866e783a4c3747f9c0cef7756cabf"
 
 [[package]]
 name = "unicode-segmentation"
-version = "1.13.3"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "unicode-vo"

@@ -4,6 +4,28 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.10.0](https://github.com/AniMathIO/AniMathIO/compare/v2.9.1...v2.10.0) - 2026-12-09
+
+
+### Added
+
+- *(editor)* Add empty-canvas quick actions, fix trackless media add, and align Library/HUD ([#487](https://github.com/AniMathIO/AniMathIO/pull/487))
+- *(editor)* Add timeline trim/move/keyframe feedback, keyframe lane line, and Export range segments ([#489](https://github.com/AniMathIO/AniMathIO/pull/489))
+- *(editor)* Improve keyframe ergonomics, navigation, and preset visibility ([#485](https://github.com/AniMathIO/AniMathIO/pull/485))
+
+### Fixed
+
+- *(editor)* Keyframe inspector fields at clip end and active keys ([#477](https://github.com/AniMathIO/AniMathIO/pull/477))
+
+### Performance
+
+- *(plugin-host)* Cache InstancePre and time-independent plugin outputs ([#481](https://github.com/AniMathIO/AniMathIO/pull/481))
+- *(media)* Reuse YUV buffers, single-pass conversion, and auto H.264 threads ([#482](https://github.com/AniMathIO/AniMathIO/pull/482))
+- *(editor)* Accept in-flight playback frames and wake UI on completion ([#479](https://github.com/AniMathIO/AniMathIO/pull/479))
+- *(editor)* Add bounded LRU preview frame cache for scrubbing ([#483](https://github.com/AniMathIO/AniMathIO/pull/483))
+- *(app,plugin-host)* Share loaded PluginHost runtime across editor, worker, and export ([#490](https://github.com/AniMathIO/AniMathIO/pull/490))
+
+
 ## [2.9.1](https://github.com/AniMathIO/AniMathIO/compare/v2.9.0...v2.9.1) - 2026-12-08
 
 
