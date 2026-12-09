@@ -120,7 +120,7 @@ impl NumberField {
 }
 
 /// The number parameters every object carries, in manifest order.
-pub(crate) static OBJECT_NUMBERS: [NumberField; 8] = [
+pub(crate) static OBJECT_NUMBERS: [NumberField; 11] = [
     NumberField::new("size", "Size", 0.01, 100.0, 1.0, 0.05),
     NumberField::new("height", "Height", 0.01, 100.0, 2.0, 0.05),
     NumberField::new("tube_radius", "Tube radius", 0.01, 50.0, 0.35, 0.01),
@@ -129,6 +129,9 @@ pub(crate) static OBJECT_NUMBERS: [NumberField; 8] = [
     NumberField::new("center_z", "Center z", -100.0, 100.0, 0.0, 0.1),
     NumberField::new("opacity", "Opacity", 0.0, 1.0, 1.0, 0.05),
     NumberField::new("resolution", "Resolution", 2.0, 96.0, 24.0, 1.0),
+    NumberField::new("rotate_x", "Rotate X", -3600.0, 3600.0, 0.0, 1.0),
+    NumberField::new("rotate_y", "Rotate Y", -3600.0, 3600.0, 0.0, 1.0),
+    NumberField::new("rotate_z", "Rotate Z", -3600.0, 3600.0, 0.0, 1.0),
 ];
 
 fn object_number(id: &str) -> ParamSpec {
@@ -237,7 +240,7 @@ impl Guest for Math3d {
         let unit = |id: &str, unit: &str| (format!("param.{id}.unit"), unit.to_owned());
         Manifest {
             name: "Math 3D".into(),
-            version: "1.2.1".into(),
+            version: "1.3.0".into(),
             description: "3D math scenes: parametric surfaces and solids, 3D axes and vectors, \
                           keyframeable orbit camera"
                 .into(),
@@ -246,6 +249,9 @@ impl Guest for Math3d {
                 unit("phi", "deg"),
                 unit("theta", "deg"),
                 unit("spin", "deg/s"),
+                unit("rotate_x", "deg"),
+                unit("rotate_y", "deg"),
+                unit("rotate_z", "deg"),
             ],
             params: vec![
                 // Camera (manim `set_camera_orientation` / `begin_ambient_camera_rotation`).
@@ -289,6 +295,11 @@ impl Guest for Math3d {
                 color("vector_color", "Vector color", VECTOR_COLOR),
                 number("vector_scale", "Vector growth", 0.0, 1.0, 1.0, 0.01),
                 choice("quality", "Quality", &QUALITIES, "standard"),
+                // Per-object rotation (degrees about the object's own centre, X then Y
+                // then Z; appended at the end to keep existing parameter ids/order stable).
+                object_number("rotate_x"),
+                object_number("rotate_y"),
+                object_number("rotate_z"),
             ],
         }
     }
@@ -584,12 +595,65 @@ fn surface_normal(f: &dyn Fn(f32, f32) -> Vec3, u: f32, v: f32, du: f32, dv: f32
     Vec3::default()
 }
 
+/// A 3x3 rotation matrix (row-major) for per-object X-then-Y-then-Z Euler rotations.
+#[derive(Clone, Copy)]
+struct Mat3([[f32; 3]; 3]);
+
+impl Mat3 {
+    /// Build a rotation matrix from degrees `[rx, ry, rz]`, applied X then Y then Z.
+    /// Returns `None` for exact zero / full-turn rotations so unrotated objects keep
+    /// bit-identical arithmetic.
+    fn from_euler_xyz(deg: [f32; 3]) -> Option<Self> {
+        let rx = f64::from(deg[0]).rem_euclid(360.0);
+        let ry = f64::from(deg[1]).rem_euclid(360.0);
+        let rz = f64::from(deg[2]).rem_euclid(360.0);
+        if rx == 0.0 && ry == 0.0 && rz == 0.0 {
+            return None;
+        }
+        let (sx, cx) = rx.to_radians().sin_cos();
+        let (sy, cy) = ry.to_radians().sin_cos();
+        let (sz, cz) = rz.to_radians().sin_cos();
+        let rx_m = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
+        let ry_m = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+        let rz_m = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]];
+        let m = mul_mat3(rz_m, mul_mat3(ry_m, rx_m));
+        Some(Self([
+            [m[0][0] as f32, m[0][1] as f32, m[0][2] as f32],
+            [m[1][0] as f32, m[1][1] as f32, m[1][2] as f32],
+            [m[2][0] as f32, m[2][1] as f32, m[2][2] as f32],
+        ]))
+    }
+
+    fn mul_vec3(self, v: Vec3) -> Vec3 {
+        vec3(
+            self.0[0][0] * v.x + self.0[0][1] * v.y + self.0[0][2] * v.z,
+            self.0[1][0] * v.x + self.0[1][1] * v.y + self.0[1][2] * v.z,
+            self.0[2][0] * v.x + self.0[2][1] * v.y + self.0[2][2] * v.z,
+        )
+    }
+}
+
+fn mul_mat3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut out = [[0.0_f64; 3]; 3];
+    for r in 0..3 {
+        for c in 0..3 {
+            out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
+        }
+    }
+    out
+}
+
 /// The triangles of one object from its resolved parameters (an `objects` entry or the
 /// flat parameters). Every object rasterizes into the clip's one z-buffer, so nearer
 /// surfaces occlude farther ones however the objects are ordered.
 fn object_patches<'a>(spec: &'a ObjectSpec, t: f64) -> Vec<Patch<'a>> {
     let colors = [spec.color, spec.color2];
     let center = spec.center;
+    let rot = Mat3::from_euler_xyz(spec.rotate);
+    let orient = move |v: Vec3| match rot {
+        Some(m) => center + m.mul_vec3(v),
+        None => center + v,
+    };
     let size = spec.size;
     let height = spec.height;
     let tube = spec.tube;
@@ -609,7 +673,7 @@ fn object_patches<'a>(spec: &'a ObjectSpec, t: f64) -> Vec<Patch<'a>> {
         Box::new(move |u: f32, r: f32| {
             let (s, c) = u.sin_cos();
             let u_sign = if flip { -1.0 } else { 1.0 };
-            center + vec3(radius * r * c, radius * r * s * u_sign, z)
+            orient(vec3(radius * r * c, radius * r * s * u_sign, z))
         }) as Box<dyn Fn(f32, f32) -> Vec3>
     };
     match spec.kind {
@@ -618,7 +682,7 @@ fn object_patches<'a>(spec: &'a ObjectSpec, t: f64) -> Vec<Patch<'a>> {
             Box::new(move |u, v| {
                 let (su, cu) = u.sin_cos();
                 let (sv, cv) = v.sin_cos();
-                center + vec3(cu * sv, su * sv, cv) * size
+                orient(vec3(cu * sv, su * sv, cv) * size)
             }),
             (0.0, TAU),
             (0.0, PI),
@@ -665,7 +729,10 @@ fn object_patches<'a>(spec: &'a ObjectSpec, t: f64) -> Vec<Patch<'a>> {
                 .enumerate()
                 .map(|(k, (o, eu, ev))| {
                     let mut face = patch(
-                        Box::new(move |u, v| center + o + eu * u + ev * v),
+                        Box::new(move |u, v| match rot {
+                            Some(m) => center + m.mul_vec3(o + eu * u + ev * v),
+                            None => center + o + eu * u + ev * v,
+                        }),
                         (0.0, 1.0),
                         (0.0, 1.0),
                         1,
@@ -681,7 +748,7 @@ fn object_patches<'a>(spec: &'a ObjectSpec, t: f64) -> Vec<Patch<'a>> {
                 let (su, cu) = u.sin_cos();
                 let (sv, cv) = v.sin_cos();
                 let ring = size + tube * cv;
-                center + vec3(ring * cu, ring * su, tube * sv)
+                orient(vec3(ring * cu, ring * su, tube * sv))
             }),
             (0.0, TAU),
             (0.0, TAU),
@@ -692,7 +759,7 @@ fn object_patches<'a>(spec: &'a ObjectSpec, t: f64) -> Vec<Patch<'a>> {
             patch(
                 Box::new(move |u, v| {
                     let (s, c) = u.sin_cos();
-                    center + vec3(size * c, size * s, height * (v - 0.5))
+                    orient(vec3(size * c, size * s, height * (v - 0.5)))
                 }),
                 (0.0, TAU),
                 (0.0, 1.0),
@@ -719,7 +786,7 @@ fn object_patches<'a>(spec: &'a ObjectSpec, t: f64) -> Vec<Patch<'a>> {
                 Box::new(move |u, v| {
                     let (s, c) = u.sin_cos();
                     let r = size * (1.0 - v);
-                    center + vec3(r * c, r * s, height * (v - 0.5))
+                    orient(vec3(r * c, r * s, height * (v - 0.5)))
                 }),
                 (0.0, TAU),
                 (0.0, 1.0),
@@ -739,12 +806,11 @@ fn object_patches<'a>(spec: &'a ObjectSpec, t: f64) -> Vec<Patch<'a>> {
             vec![patch(
                 Box::new(move |u, v| {
                     let (u, v) = (f64::from(u), f64::from(v));
-                    center
-                        + vec3(
-                            x.eval(u, v, t) as f32,
-                            y.eval(u, v, t) as f32,
-                            z.eval(u, v, t) as f32,
-                        )
+                    orient(vec3(
+                        x.eval(u, v, t) as f32,
+                        y.eval(u, v, t) as f32,
+                        z.eval(u, v, t) as f32,
+                    ))
                 }),
                 (spec.u_range[0] as f32, spec.u_range[1] as f32),
                 (spec.v_range[0] as f32, spec.v_range[1] as f32),
@@ -807,6 +873,11 @@ fn legacy_object_spec(
         opacity,
         resolution,
         mesh,
+        rotate: [
+            field("rotate_x").get(params) as f32,
+            field("rotate_y").get(params) as f32,
+            field("rotate_z").get(params) as f32,
+        ],
         exprs,
         u_range,
         v_range,
@@ -1389,5 +1460,25 @@ mod tests {
         let glyph = flatten_paths(&path, 0.25);
         assert!(glyph.edges.len() > 4);
         assert!(glyph.bbox[0] >= -0.01 && glyph.bbox[2] <= 10.01);
+    }
+
+    #[test]
+    fn euler_xyz_rotates_in_x_then_y_then_z_order() {
+        assert!(Mat3::from_euler_xyz([0.0, 0.0, 0.0]).is_none());
+        assert!(Mat3::from_euler_xyz([360.0, -360.0, 720.0]).is_none());
+
+        let close = |a: Vec3, b: Vec3| {
+            assert!((a - b).length() < 1e-6, "expected {b:?}, got {a:?}");
+        };
+        let rx = Mat3::from_euler_xyz([90.0, 0.0, 0.0]).unwrap();
+        close(rx.mul_vec3(vec3(0.0, 1.0, 0.0)), vec3(0.0, 0.0, 1.0));
+        let ry = Mat3::from_euler_xyz([0.0, 90.0, 0.0]).unwrap();
+        close(ry.mul_vec3(vec3(0.0, 0.0, 1.0)), vec3(1.0, 0.0, 0.0));
+        let rz = Mat3::from_euler_xyz([0.0, 0.0, 90.0]).unwrap();
+        close(rz.mul_vec3(vec3(1.0, 0.0, 0.0)), vec3(0.0, 1.0, 0.0));
+
+        // X then Y: (0, 1, 0) -> (0, 0, 1) -> (1, 0, 0).
+        let rxy = Mat3::from_euler_xyz([90.0, 90.0, 0.0]).unwrap();
+        close(rxy.mul_vec3(vec3(0.0, 1.0, 0.0)), vec3(1.0, 0.0, 0.0));
     }
 }

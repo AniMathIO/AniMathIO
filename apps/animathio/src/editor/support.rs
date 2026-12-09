@@ -1367,7 +1367,7 @@ pub(super) fn plugin_section_identity(kind: &ClipKind) -> (&'static str, IconNam
 
 /// The math-3d fields one `objects` list replaces: a non-empty list ignores them, so the
 /// inspector hides them instead of showing dead controls.
-const MATH_3D_SINGLE_OBJECT_FIELDS: [&str; 18] = [
+const MATH_3D_SINGLE_OBJECT_FIELDS: [&str; 21] = [
     "object",
     "size",
     "height",
@@ -1381,6 +1381,9 @@ const MATH_3D_SINGLE_OBJECT_FIELDS: [&str; 18] = [
     "opacity",
     "resolution",
     "mesh",
+    "rotate_x",
+    "rotate_y",
+    "rotate_z",
     "x_expr",
     "y_expr",
     "z_expr",
