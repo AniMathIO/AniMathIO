@@ -152,7 +152,7 @@ fn main() {
                     cx.new(|cx| gpui_component::Root::new(view, window, cx))
                 },
             )
-            .expect("open editor window");
+            .detach_and_log_err(cx);
 
             cx.activate(true);
         });

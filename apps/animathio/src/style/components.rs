@@ -947,15 +947,12 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
         });
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-                cx.new(|cx| Strip {
-                    selected: 0,
-                    focus: (0..OPTIONS.len()).map(|_| cx.focus_handle()).collect(),
-                })
+        let window = cx
+            .open_window_with_options(gpui::WindowOptions::default(), |_, cx| Strip {
+                selected: 0,
+                focus: (0..OPTIONS.len()).map(|_| cx.focus_handle()).collect(),
             })
-            .expect("open the strip window")
-        });
+            .handle();
         let strip = window.root(cx).expect("strip view");
         let cx = VisualTestContext::from_window(*window, cx).into_mut();
         cx.run_until_parked();
@@ -1054,8 +1051,8 @@ mod tests {
         let viewport = size(px(1280.), px(900.));
         for scale in [1.0_f32, 1.5, 0.8] {
             let bottom_height = 260.;
-            let window = cx.update(|cx| {
-                cx.open_window(
+            let window = cx
+                .open_window_with_options(
                     gpui::WindowOptions {
                         window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
                             gpui::Point::default(),
@@ -1063,16 +1060,13 @@ mod tests {
                         ))),
                         ..Default::default()
                     },
-                    |_, cx| {
-                        cx.new(|_| PanelView {
-                            bottom_height,
-                            scale,
-                            scroll: ScrollHandle::new(),
-                        })
+                    |_, _| PanelView {
+                        bottom_height,
+                        scale,
+                        scroll: ScrollHandle::new(),
                     },
                 )
-                .expect("open the panel window")
-            });
+                .handle();
             let cx = VisualTestContext::from_window(*window, cx).into_mut();
             cx.run_until_parked();
             let panel = cx.debug_bounds("test-panel").expect("panel bounds");
@@ -1130,10 +1124,9 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
         });
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Row))
-                .expect("open the row window")
-        });
+        let window = cx
+            .open_window_with_options(gpui::WindowOptions::default(), |_, _| Row)
+            .handle();
         let cx = VisualTestContext::from_window(*window, cx).into_mut();
         cx.run_until_parked();
         let control = cx.debug_bounds("row-control").expect("control");
