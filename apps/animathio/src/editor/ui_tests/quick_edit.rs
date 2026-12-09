@@ -3,7 +3,7 @@
 //! clip in the viewer.
 
 use animathio_core::{ParamValue, Target};
-use gpui::px;
+use gpui::{Focusable as _, px};
 
 use super::fixtures::sample;
 use super::helpers::{bounds_of, last_error};
