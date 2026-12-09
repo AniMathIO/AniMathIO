@@ -259,7 +259,7 @@ impl Editor {
                         }
                         this.pool_drag = None;
                         // A single click selects the card; a double-click inserts it.
-                        if event.click_count() >= 2 {
+                        if event.click_count() == 2 {
                             this.add_title_preset(&id, this.position, cx);
                         } else {
                             this.media_view.selected = Some(

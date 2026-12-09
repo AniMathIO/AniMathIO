@@ -1057,7 +1057,7 @@ impl Editor {
                             // A click completes the press that armed a drag; drop the ghost.
                             this.pool_drag = None;
                             // A single click selects the card; a double-click inserts it.
-                            if event.click_count() >= 2 {
+                            if event.click_count() == 2 {
                                 this.add_asset_at_playhead(click_insert_id.clone(), cx);
                             } else {
                                 this.media_view.selected =
@@ -1572,7 +1572,7 @@ impl Editor {
                             }
                             this.pool_drag = None;
                             // A single click selects the card; a double-click inserts it.
-                            if event.click_count() >= 2 {
+                            if event.click_count() == 2 {
                                 this.add_plugin_clip_by_id(&id, cx);
                             } else {
                                 this.media_view.selected =
