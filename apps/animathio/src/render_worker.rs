@@ -1,13 +1,13 @@
 use crate::wake::WakeSignal;
 use animathio_core::AssetMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
 use animathio_core::ClipKind;
 use animathio_core::Scene;
-use animathio_plugin_host::{CommunityStore, HostError, PluginHost, SourceKey};
+use animathio_plugin_host::{CommunityStore, PluginHost, SourceJob, SourceKey};
 use animathio_render::{BackendKind, RenderCtx, preview_backend, render_preview};
 use gpui::RenderImage;
 
@@ -48,6 +48,10 @@ pub(crate) enum WorkerMsg {
     /// Switch the preview backend; GPU falls back to CPU when unavailable.
     Backend(BackendKind),
     Render(RenderRequest),
+    /// A plugin pool job finished (sent by the pool, never by the UI).
+    PoolDone(PoolDone),
+    /// The [`RenderWorker`] was dropped; the pool's senders keep the channel open otherwise.
+    Shutdown,
 }
 
 /// Latest-request-wins render worker. The UI thread only ever posts jobs and
@@ -117,6 +121,7 @@ impl RenderWorker {
         let render_stage = Arc::clone(&stage);
         let worker_active = active.clone();
         let render_wake = wake.clone();
+        let pool_tx = tx.clone();
         std::thread::Builder::new()
             .name("animathio-rasterize".into())
             .spawn(move || {
@@ -131,7 +136,7 @@ impl RenderWorker {
             .map_err(|error| format!("spawn raster worker: {error}"))?;
         std::thread::Builder::new()
             .name("animathio-render".into())
-            .spawn(move || resolve_loop(&worker_rx, &stage, host))
+            .spawn(move || resolve_loop(&worker_rx, &pool_tx, &stage, host))
             .map_err(|error| format!("spawn render worker: {error}"))?;
         Ok(Self {
             tx,
@@ -203,6 +208,13 @@ impl RenderWorker {
     }
 }
 
+impl Drop for RenderWorker {
+    fn drop(&mut self) {
+        // The plugin pool holds senders of the worker channel, so it never disconnects.
+        let _ = self.tx.send(WorkerMsg::Shutdown);
+    }
+}
+
 /// Work the rasterize stage applies before drawing, in the order it was posted.
 enum StageControl {
     Load(Arc<AssetMap>),
@@ -269,26 +281,27 @@ fn plugin_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).clamp(1, 3))
 }
 
-type PoolJob = (
-    u64,
-    SourceKey,
-    Box<dyn FnOnce() -> Result<ClipKind, HostError> + Send>,
-);
-type PoolDone = (u64, SourceKey, Result<ClipKind, HostError>);
+/// A finished pool job: the epoch it started in, its cache key and its output (or the
+/// error message `resolve` would show).
+pub(crate) type PoolDone = (u64, SourceKey, Result<ClipKind, String>);
+
+type PoolJob = (u64, SourceJob);
+
+/// Finished plugin outputs by key, kept until no waiting frame needs them.
+type ReadyOutputs = HashMap<SourceKey, Result<ClipKind, String>>;
 
 /// Threads that run uncached plugin clips of playback frames, so a slow plugin
 /// (a supersampled 3D raster can take longer than a frame) renders several upcoming
-/// frames at once instead of one after another.
+/// frames at once instead of one after another. Results go back into the worker's own
+/// channel as [`WorkerMsg::PoolDone`], so the worker just blocks on that channel.
 struct PluginPool {
     jobs: Sender<PoolJob>,
-    done: Receiver<PoolDone>,
     threads: usize,
 }
 
 impl PluginPool {
-    fn spawn(threads: usize) -> Self {
+    fn spawn(threads: usize, done_tx: &Sender<WorkerMsg>) -> Self {
         let (jobs, job_rx) = channel::<PoolJob>();
-        let (done_tx, done) = channel::<PoolDone>();
         let job_rx = Arc::new(Mutex::new(job_rx));
         let mut spawned = 0;
         for index in 0..threads {
@@ -302,15 +315,22 @@ impl PluginPool {
                             Ok(rx) => rx.recv(),
                             Err(_) => return,
                         };
-                        let Ok((epoch, key, run)) = job else {
+                        let Ok((epoch, job)) = job else {
                             return;
                         };
                         // A panicking plugin job must not leave its frame waiting forever.
-                        let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
-                            .unwrap_or_else(|_| {
-                                Err(HostError::Trapped("plugin render panicked".into()))
-                            });
-                        if done_tx.send((epoch, key, output)).is_err() {
+                        let output =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(job.run))
+                                .unwrap_or_else(|_| {
+                                    Err(animathio_plugin_host::HostError::Trapped(
+                                        "plugin render panicked".into(),
+                                    ))
+                                })
+                                .map_err(|error| error.to_string());
+                        if done_tx
+                            .send(WorkerMsg::PoolDone((epoch, job.key, output)))
+                            .is_err()
+                        {
                             return;
                         }
                     }
@@ -321,9 +341,42 @@ impl PluginPool {
         }
         Self {
             jobs,
-            done,
             threads: spawned,
         }
+    }
+}
+
+/// Where [`ResolveState`] runs plugin jobs (a stub in tests).
+trait JobPool {
+    /// How many jobs run at once.
+    fn threads(&self) -> usize;
+    /// Queue `job`; its result arrives later as a [`PoolDone`] tagged `epoch`.
+    fn submit(&self, epoch: u64, job: SourceJob) -> bool;
+}
+
+impl JobPool for PluginPool {
+    fn threads(&self) -> usize {
+        self.threads
+    }
+
+    fn submit(&self, epoch: u64, job: SourceJob) -> bool {
+        self.jobs.send((epoch, job)).is_ok()
+    }
+}
+
+/// What [`ResolveState`] needs from the plugin host (a stub in tests).
+trait SourceHost {
+    fn uncached_source_jobs(&mut self, scene: &Scene, size: (u32, u32)) -> Vec<SourceJob>;
+    fn resolve_with(&mut self, scene: &Scene, size: (u32, u32), ready: &ReadyOutputs) -> Scene;
+}
+
+impl SourceHost for PluginHost {
+    fn uncached_source_jobs(&mut self, scene: &Scene, size: (u32, u32)) -> Vec<SourceJob> {
+        PluginHost::uncached_source_jobs(self, scene, size)
+    }
+
+    fn resolve_with(&mut self, scene: &Scene, size: (u32, u32), ready: &ReadyOutputs) -> Scene {
+        PluginHost::resolve_with(self, scene, size, ready)
     }
 }
 
@@ -339,27 +392,17 @@ struct Waiting {
 /// pixels are still exactly what one `resolve` and `render` of its scene produce.
 fn resolve_loop(
     rx: &Receiver<WorkerMsg>,
+    pool_tx: &Sender<WorkerMsg>,
     stage: &Arc<Mailbox>,
     mut host: Option<animathio_plugin_host::PluginHost>,
 ) {
     let _close = CloseOnDrop(Arc::clone(stage));
-    let pool = host.as_ref().map(|_| PluginPool::spawn(plugin_threads()));
+    let pool = host
+        .as_ref()
+        .map(|_| PluginPool::spawn(plugin_threads(), pool_tx));
     let mut resolver = ResolveState::default();
-    loop {
-        // While plugin jobs run, poll for their results between messages.
-        let first = if resolver.in_flight.is_empty() {
-            match rx.recv() {
-                Ok(msg) => Some(msg),
-                Err(_) => break,
-            }
-        } else {
-            match rx.recv_timeout(std::time::Duration::from_millis(1)) {
-                Ok(msg) => Some(msg),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        };
-        let mut pending: Vec<WorkerMsg> = first.into_iter().collect();
+    while let Ok(first) = rx.recv() {
+        let mut pending = vec![first];
         while let Ok(next) = rx.try_recv() {
             pending.push(next);
         }
@@ -369,12 +412,15 @@ fn resolve_loop(
         let mut backend = None;
         let mut community = None;
         let mut latest = None;
+        let mut done = Vec::new();
         for msg in pending {
             match msg {
                 WorkerMsg::Load(loaded) => assets = Some(loaded),
                 WorkerMsg::SyncCommunity(store) => community = Some(store),
                 WorkerMsg::Backend(kind) => backend = Some(kind),
                 WorkerMsg::Render(request) => latest = Some(request),
+                WorkerMsg::PoolDone(result) => done.push(result),
+                WorkerMsg::Shutdown => return,
             }
         }
         if community.is_some() || assets.is_some() {
@@ -399,18 +445,17 @@ fn resolve_loop(
             stage.post(|mailbox| mailbox.control.push(StageControl::Backend(kind)));
         }
         if let (Some(host), Some(pool)) = (&mut host, &pool) {
-            resolver.collect(host, pool, stage);
+            // Also restarts a queued frame after a reset emptied the pool.
+            resolver.collect(done, host, pool, stage);
         }
         if let Some(request) = latest {
             let pooled = request.playback && pool.as_ref().is_some_and(|pool| pool.threads > 0);
             if let (true, Some(host), Some(pool)) = (pooled, &mut host, &pool) {
                 resolver.queued = Some(request);
                 resolver.start_queued(host, pool, stage);
+                resolver.prune();
             } else {
-                // Seeks and edits resolve right away, ahead of any playback frames.
-                resolver.waiting.clear();
-                resolver.queued = None;
-                resolver.resolve_and_post(host.as_mut(), request, stage);
+                resolver.resolve_now(host.as_mut(), request, stage);
             }
         }
     }
@@ -421,6 +466,10 @@ struct ResolveState {
     /// Bumped when plugins or assets change, so older pool results are ignored.
     epoch: u64,
     in_flight: HashSet<SourceKey>,
+    /// Finished outputs (or failures) of pool jobs that a waiting frame still needs. They
+    /// are handed to `resolve` directly: the bounded raster cache holds only two 4K
+    /// frames, so outputs stored there could be evicted before their frame resolves.
+    ready: ReadyOutputs,
     waiting: Vec<Waiting>,
     /// The newest playback frame not started yet because the pool is busy.
     queued: Option<RenderRequest>,
@@ -432,39 +481,49 @@ impl ResolveState {
     fn reset(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.in_flight.clear();
+        self.ready.clear();
         self.waiting.clear();
     }
 
-    /// Cache finished plugin outputs and post every frame whose plugins are all done.
-    fn collect(&mut self, host: &mut PluginHost, pool: &PluginPool, stage: &Mailbox) {
-        let mut changed = false;
-        while let Ok((epoch, key, output)) = pool.done.try_recv() {
+    /// Keep finished plugin outputs, post the newest frame whose plugins are all done
+    /// (older finished frames would only be replaced in the mailbox) and start the
+    /// queued frame when the pool has room.
+    fn collect<H: SourceHost, P: JobPool>(
+        &mut self,
+        done: Vec<PoolDone>,
+        host: &mut H,
+        pool: &P,
+        stage: &Mailbox,
+    ) {
+        for (epoch, key, output) in done {
             if epoch != self.epoch {
                 continue;
             }
             self.in_flight.remove(&key);
-            // A failed render is not cached; `resolve` runs it again and reports it.
-            if let Ok(output) = output {
-                host.store_source_output(key, output);
-            }
-            changed = true;
+            self.ready.insert(key, output);
         }
-        if !changed {
-            return;
-        }
-        let waiting = std::mem::take(&mut self.waiting);
-        for entry in waiting {
-            if entry.keys.iter().any(|key| self.in_flight.contains(key)) {
-                self.waiting.push(entry);
-            } else {
-                self.resolve_and_post(Some(&mut *host), entry.request, stage);
-            }
+        let ready = &self.ready;
+        if let Some(index) = self
+            .waiting
+            .iter()
+            .rposition(|entry| entry.keys.iter().all(|key| ready.contains_key(key)))
+        {
+            let entry = self.waiting.remove(index);
+            self.resolve_and_post(Some(&mut *host), entry.request, stage);
         }
         self.start_queued(host, pool, stage);
+        self.prune();
+    }
+
+    /// Drop finished outputs no waiting frame needs any more.
+    fn prune(&mut self) {
+        let waiting = &self.waiting;
+        self.ready
+            .retain(|key, _| waiting.iter().any(|entry| entry.keys.contains(key)));
     }
 
     /// Start the queued playback frame's plugins when the pool has room.
-    fn start_queued(&mut self, host: &mut PluginHost, pool: &PluginPool, stage: &Mailbox) {
+    fn start_queued<H: SourceHost, P: JobPool>(&mut self, host: &mut H, pool: &P, stage: &Mailbox) {
         let Some(request) = self.queued.take() else {
             return;
         };
@@ -472,32 +531,45 @@ impl ResolveState {
             return;
         }
         let jobs = host.uncached_source_jobs(&request.scene, request.size);
-        if jobs.is_empty() {
-            self.resolve_and_post(Some(&mut *host), request, stage);
+        let keys: Vec<SourceKey> = jobs.iter().map(|job| job.key).collect();
+        if keys.iter().all(|key| self.ready.contains_key(key)) {
+            // Nothing left to render: every plugin output is cached or finished.
+            self.resolve_and_post(Some(host), request, stage);
             return;
         }
-        let fresh = jobs
-            .iter()
-            .filter(|job| !self.in_flight.contains(&job.key))
-            .count();
-        if !self.in_flight.is_empty() && self.in_flight.len() + fresh > pool.threads {
+        let fresh: Vec<SourceJob> = jobs
+            .into_iter()
+            .filter(|job| !self.in_flight.contains(&job.key) && !self.ready.contains_key(&job.key))
+            .collect();
+        if !self.in_flight.is_empty() && self.in_flight.len() + fresh.len() > pool.threads() {
             self.queued = Some(request);
             return;
         }
-        let keys = jobs.iter().map(|job| job.key).collect();
-        for job in jobs {
-            if self.in_flight.insert(job.key)
-                && pool.jobs.send((self.epoch, job.key, job.run)).is_err()
-            {
-                self.in_flight.remove(&job.key);
+        self.waiting.push(Waiting { request, keys });
+        for job in fresh {
+            let key = job.key;
+            if self.in_flight.insert(key) && !pool.submit(self.epoch, job) {
+                self.in_flight.remove(&key);
             }
         }
-        self.waiting.push(Waiting { request, keys });
     }
 
-    fn resolve_and_post(
+    /// Seeks and edits resolve right away, ahead of any playback frames.
+    fn resolve_now<H: SourceHost>(
         &mut self,
-        host: Option<&mut PluginHost>,
+        host: Option<&mut H>,
+        request: RenderRequest,
+        stage: &Mailbox,
+    ) {
+        self.waiting.clear();
+        self.queued = None;
+        self.ready.clear();
+        self.resolve_and_post(host, request, stage);
+    }
+
+    fn resolve_and_post<H: SourceHost>(
+        &mut self,
+        host: Option<&mut H>,
         mut request: RenderRequest,
         stage: &Mailbox,
     ) {
@@ -511,7 +583,7 @@ impl ResolveState {
             .retain(|entry| entry.request.generation > posted);
         let resolve_start = std::time::Instant::now();
         if let Some(host) = host {
-            request.scene = host.resolve(&request.scene, request.size);
+            request.scene = host.resolve_with(&request.scene, request.size, &self.ready);
         }
         let resolve_ms = resolve_start.elapsed().as_secs_f64() * 1000.0;
         stage.post(|state| {
@@ -635,4 +707,288 @@ fn to_image(frame: animathio_render::Frame) -> Result<Arc<RenderImage>, String> 
     let image =
         image::RgbaImage::from_raw(frame.size.0, frame.size.1, pixels).ok_or("invalid frame")?;
     Ok(Arc::new(RenderImage::new([image::Frame::new(image)])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use animathio_core::{ClipId, SceneClip, Time, TrackId, Transform};
+    use std::cell::{Cell, RefCell};
+
+    /// A host whose plugin clip `n` (from its `{"n": n}` params) renders to the marker
+    /// `ClipKind::Error("out n")`, counting renders `resolve` had to run itself.
+    #[derive(Default)]
+    struct StubHost {
+        misses: usize,
+    }
+
+    fn clip_key(clip: &SceneClip) -> Option<(u8, SourceKey)> {
+        let ClipKind::Plugin { params, .. } = &clip.kind else {
+            return None;
+        };
+        let n = u8::try_from(params["n"].as_u64()?).ok()?;
+        Some((n, SourceKey::new(true, [n; 32])))
+    }
+
+    fn output(n: u8) -> ClipKind {
+        ClipKind::Error(format!("out {n}"))
+    }
+
+    impl SourceHost for StubHost {
+        fn uncached_source_jobs(&mut self, scene: &Scene, _: (u32, u32)) -> Vec<SourceJob> {
+            scene
+                .clips
+                .iter()
+                .filter_map(clip_key)
+                .map(|(n, key)| SourceJob {
+                    key,
+                    run: Box::new(move || Ok(output(n))),
+                })
+                .collect()
+        }
+
+        fn resolve_with(&mut self, scene: &Scene, _: (u32, u32), ready: &ReadyOutputs) -> Scene {
+            let mut scene = scene.clone();
+            for clip in &mut scene.clips {
+                let Some((n, key)) = clip_key(clip) else {
+                    continue;
+                };
+                clip.kind = match ready.get(&key) {
+                    Some(Ok(kind)) => kind.clone(),
+                    Some(Err(message)) => ClipKind::Error(format!("failed: {message}")),
+                    None => {
+                        self.misses += 1;
+                        output(n)
+                    }
+                };
+            }
+            scene
+        }
+    }
+
+    /// A pool that only records jobs; tests finish them in any order they like.
+    struct StubPool {
+        threads: usize,
+        jobs: RefCell<Vec<(u64, SourceJob)>>,
+        submitted: Cell<usize>,
+    }
+
+    impl StubPool {
+        fn new(threads: usize) -> Self {
+            Self {
+                threads,
+                jobs: RefCell::new(Vec::new()),
+                submitted: Cell::new(0),
+            }
+        }
+
+        /// Run the queued job for clip `n` and return its result message.
+        fn finish(&self, n: u8) -> PoolDone {
+            let mut jobs = self.jobs.borrow_mut();
+            let index = jobs
+                .iter()
+                .position(|(_, job)| job.key == SourceKey::new(true, [n; 32]))
+                .expect("job was submitted");
+            let (epoch, job) = jobs.remove(index);
+            (
+                epoch,
+                job.key,
+                (job.run)().map_err(|error| error.to_string()),
+            )
+        }
+    }
+
+    impl JobPool for StubPool {
+        fn threads(&self) -> usize {
+            self.threads
+        }
+
+        fn submit(&self, epoch: u64, job: SourceJob) -> bool {
+            self.submitted.set(self.submitted.get() + 1);
+            self.jobs.borrow_mut().push((epoch, job));
+            true
+        }
+    }
+
+    fn request(generation: u64, clips: &[u8]) -> RenderRequest {
+        RenderRequest {
+            playback: true,
+            generation,
+            cache_key: None,
+            cache_epoch: 0,
+            requested_at: std::time::Instant::now(),
+            scene: Scene {
+                background: [0, 0, 0, 255],
+                canvas: (16, 16),
+                clips: clips
+                    .iter()
+                    .map(|&n| SceneClip {
+                        track: TrackId(1),
+                        id: ClipId(u64::from(n)),
+                        kind: ClipKind::Plugin {
+                            plugin_id: "stub".into(),
+                            params: serde_json::json!({ "n": n }),
+                        },
+                        source_time: Time(0),
+                        source_taps: Vec::new(),
+                        transform: Transform::default(),
+                        fit: animathio_core::Fit::default(),
+                        params: std::collections::BTreeMap::new(),
+                        effects: Vec::new(),
+                        transition: None,
+                    })
+                    .collect(),
+            },
+            size: (16, 16),
+        }
+    }
+
+    fn start(state: &mut ResolveState, host: &mut StubHost, pool: &StubPool, frame: RenderRequest) {
+        state.queued = Some(frame);
+        state.start_queued(host, pool, &Mailbox::default());
+    }
+
+    /// The generation and clip kinds of the frame posted to `stage`, taking it.
+    fn posted(stage: &Mailbox) -> Option<(u64, Vec<ClipKind>)> {
+        let frame = stage.state.lock().unwrap().frame.take()?;
+        Some((
+            frame.request.generation,
+            frame
+                .request
+                .scene
+                .clips
+                .into_iter()
+                .map(|clip| clip.kind)
+                .collect(),
+        ))
+    }
+
+    #[test]
+    fn out_of_order_results_resolve_each_frame_without_rendering_again() {
+        let (mut state, mut host, pool, stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(4),
+            Mailbox::default(),
+        );
+        start(&mut state, &mut host, &pool, request(1, &[1, 2]));
+        start(&mut state, &mut host, &pool, request(2, &[3, 4]));
+        assert_eq!(pool.submitted.get(), 4);
+
+        // Frame 1's first clip, then frame 2's, then frame 1's last: nothing may be lost.
+        state.collect(vec![pool.finish(1)], &mut host, &pool, &stage);
+        state.collect(vec![pool.finish(3)], &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), None);
+        state.collect(vec![pool.finish(2)], &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), Some((1, vec![output(1), output(2)])));
+        state.collect(vec![pool.finish(4)], &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), Some((2, vec![output(3), output(4)])));
+        assert_eq!(host.misses, 0);
+        assert_eq!(
+            state.ready.keys().collect::<Vec<_>>(),
+            [] as [&SourceKey; 0]
+        );
+    }
+
+    #[test]
+    fn results_arriving_together_post_only_the_newest_frame() {
+        let (mut state, mut host, pool, stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(4),
+            Mailbox::default(),
+        );
+        start(&mut state, &mut host, &pool, request(1, &[1]));
+        start(&mut state, &mut host, &pool, request(2, &[2]));
+        let done = vec![pool.finish(2), pool.finish(1)];
+        state.collect(done, &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), Some((2, vec![output(2)])));
+        assert_eq!(host.misses, 0);
+        assert_eq!(state.waiting.len(), 0);
+        assert_eq!(state.ready.len(), 0);
+    }
+
+    #[test]
+    fn a_failed_job_resolves_to_its_error_without_running_again() {
+        let (mut state, mut host, pool, stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(2),
+            Mailbox::default(),
+        );
+        start(&mut state, &mut host, &pool, request(1, &[1]));
+        let (epoch, key, _) = pool.finish(1);
+        state.collect(
+            vec![(epoch, key, Err("trapped".into()))],
+            &mut host,
+            &pool,
+            &stage,
+        );
+        assert_eq!(
+            posted(&stage),
+            Some((1, vec![ClipKind::Error("failed: trapped".into())]))
+        );
+        assert_eq!(host.misses, 0);
+        assert_eq!(pool.submitted.get(), 1);
+    }
+
+    #[test]
+    fn a_seek_clears_waiting_frames_and_their_late_results() {
+        let (mut state, mut host, pool, stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(2),
+            Mailbox::default(),
+        );
+        start(&mut state, &mut host, &pool, request(1, &[1]));
+        let mut seek = request(2, &[]);
+        seek.playback = false;
+        state.resolve_now(Some(&mut host), seek, &stage);
+        assert_eq!(posted(&stage), Some((2, Vec::new())));
+        assert_eq!(state.waiting.len(), 0);
+
+        state.collect(vec![pool.finish(1)], &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), None);
+        assert_eq!(state.ready.len(), 0);
+    }
+
+    #[test]
+    fn an_epoch_reset_drops_late_results() {
+        let (mut state, mut host, pool, stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(2),
+            Mailbox::default(),
+        );
+        start(&mut state, &mut host, &pool, request(1, &[1]));
+        let late = pool.finish(1);
+        state.reset();
+        state.collect(vec![late], &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), None);
+        assert_eq!(state.ready.len(), 0);
+        assert_eq!(state.in_flight.len(), 0);
+    }
+
+    #[test]
+    fn a_queued_frame_starts_after_a_reset_without_a_new_request() {
+        let (mut state, mut host, pool, stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(2),
+            Mailbox::default(),
+        );
+        start(&mut state, &mut host, &pool, request(1, &[1, 2]));
+        start(&mut state, &mut host, &pool, request(2, &[3, 4]));
+        assert_eq!(pool.submitted.get(), 2);
+        assert!(state.queued.is_some());
+
+        state.reset();
+        state.collect(Vec::new(), &mut host, &pool, &stage);
+        assert!(state.queued.is_none());
+        assert_eq!(pool.submitted.get(), 4);
+        let done = vec![pool.finish(3), pool.finish(4)];
+        state.collect(done, &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), Some((2, vec![output(3), output(4)])));
+        assert_eq!(host.misses, 0);
+    }
 }

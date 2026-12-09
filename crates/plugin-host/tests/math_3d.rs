@@ -776,3 +776,90 @@ fn source_jobs_run_on_other_threads_fill_the_cache_with_resolve_output() {
     assert_eq!(expected.size(), actual.size());
     assert_eq!(expected.pixels(), actual.pixels());
 }
+
+#[test]
+fn ready_outputs_resolve_without_rerendering_after_cache_eviction() {
+    let size = (64, 48);
+    let clip = |id: u64, spin: f64| SceneClip {
+        track: TrackId(1),
+        id: ClipId(id),
+        kind: ClipKind::Plugin {
+            plugin_id: MATH_3D.into(),
+            params: json!({ "object": "parametric", "spin": spin, "axes": true }),
+        },
+        source_time: Time(SECOND / 3),
+        source_taps: Vec::new(),
+        transform: Transform::default(),
+        fit: animathio_core::Fit::default(),
+        params: BTreeMap::new(),
+        effects: Vec::new(),
+        transition: None,
+    };
+    let scene = Scene {
+        background: [0, 0, 0, 255],
+        canvas: size,
+        clips: vec![clip(1, 30.0), clip(2, 60.0)],
+    };
+    let direct = test_support::host().resolve(&scene, size);
+
+    let mut host = test_support::host();
+    // Room for one frame only: storing the second output would evict the first.
+    host.set_raster_cache_budget(64 * 48 * 4);
+    let jobs = host.uncached_source_jobs(&scene, size);
+    assert_eq!(jobs.len(), 2);
+    let mut ready = std::collections::HashMap::new();
+    // Finish the jobs out of order, as the pool may.
+    for job in jobs.into_iter().rev() {
+        let output = std::thread::spawn(job.run).join().unwrap();
+        ready.insert(job.key, output.map_err(|error| error.to_string()));
+    }
+    let misses = host.cache_misses();
+    let resolved = host.resolve_with(&scene, size, &ready);
+    assert_eq!(host.cache_misses(), misses);
+    for (expected, actual) in direct.clips.iter().zip(&resolved.clips) {
+        let (ClipKind::Raster(expected), ClipKind::Raster(actual)) = (&expected.kind, &actual.kind)
+        else {
+            panic!("{:?} / {:?}", expected.kind, actual.kind);
+        };
+        assert_eq!(expected.pixels(), actual.pixels());
+    }
+}
+
+#[test]
+fn a_ready_failure_resolves_to_an_error_without_running_the_plugin() {
+    let size = (64, 48);
+    let scene = Scene {
+        background: [0, 0, 0, 255],
+        canvas: size,
+        clips: vec![SceneClip {
+            track: TrackId(1),
+            id: ClipId(1),
+            kind: ClipKind::Plugin {
+                plugin_id: MATH_3D.into(),
+                params: json!({ "object": "parametric" }),
+            },
+            source_time: Time(0),
+            source_taps: Vec::new(),
+            transform: Transform::default(),
+            fit: animathio_core::Fit::default(),
+            params: BTreeMap::new(),
+            effects: Vec::new(),
+            transition: None,
+        }],
+    };
+    let mut host = test_support::host();
+    let jobs = host.uncached_source_jobs(&scene, size);
+    let ready = jobs
+        .iter()
+        .map(|job| (job.key, Err("plugin execution trapped: boom".to_owned())))
+        .collect::<std::collections::HashMap<_, _>>();
+    let misses = host.cache_misses();
+    let resolved = host.resolve_with(&scene, size, &ready);
+    assert_eq!(host.cache_misses(), misses);
+    assert_eq!(
+        resolved.clips[0].kind,
+        ClipKind::Error(format!(
+            "Plugin '{MATH_3D}' error: plugin execution trapped: boom"
+        ))
+    );
+}
