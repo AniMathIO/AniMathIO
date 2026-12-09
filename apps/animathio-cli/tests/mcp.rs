@@ -622,3 +622,106 @@ fn typed_math_objects_share_panel_defaults_and_undo() {
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn element_kinds_math_3d_plugin_clip_and_inline_render_work_with_plugins() {
+    let Some(plugins) = build_plugins() else {
+        return;
+    };
+    let dir = tempdir().unwrap();
+    let project = empty_project(dir.path());
+    let mut child = Command::new(bin())
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
+        .args(["mcp", "--project"])
+        .arg(project)
+        .env("ANIMATHIO_PLUGIN_DIR", plugins)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut stdin = child.stdin.take().unwrap();
+    initialize(&mut stdin, &mut stdout);
+
+    let kinds = call(&mut stdin, &mut stdout, "list_element_kinds", json!({}));
+    assert_eq!(kinds["math_objects"].as_array().unwrap().len(), 11);
+    let plugin_ids: Vec<&str> = kinds["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "org.animathio.graph",
+        "org.animathio.latex",
+        "org.animathio.math-3d",
+        "org.animathio.shapes",
+        "org.animathio.text",
+    ] {
+        assert!(plugin_ids.contains(&expected), "{plugin_ids:?}");
+    }
+
+    call(
+        &mut stdin,
+        &mut stdout,
+        "set_canvas",
+        json!({"width": 160, "height": 90, "background_color": "#000000", "max_time_ms": 2000}),
+    );
+
+    let shape = call(
+        &mut stdin,
+        &mut stdout,
+        "add_plugin_clip",
+        json!({"plugin": "org.animathio.shapes", "params": {"shape": "star", "fill": "#ff4444"}}),
+    );
+    let shape_id = shape["clip_id"].as_u64().unwrap();
+    call(
+        &mut stdin,
+        &mut stdout,
+        "set_plugin_param",
+        json!({"id": shape_id, "name": "shape", "value": "rect"}),
+    );
+
+    let math3d = call(
+        &mut stdin,
+        &mut stdout,
+        "add_math_3d",
+        json!({
+            "objects": [
+                {"object": "sphere", "center_x": -1.0, "color": "#29abca"},
+                {"object": "cube", "center_x": 1.0, "color": "#ffd166"}
+            ],
+            "axes": true,
+            "quality": "draft",
+            "duration_ms": 2000
+        }),
+    );
+    assert!(math3d["clip_id"].as_u64().is_some());
+
+    send(
+        &mut stdin,
+        99,
+        "tools/call",
+        json!({"name": "render_frame", "arguments": {"time_ms": 0, "width": 160, "height": 90}}),
+    );
+    let response = recv(&mut stdout);
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let content = response["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    let png = image::load_from_memory(&base64_decode(content[1]["data"].as_str().unwrap()))
+        .unwrap()
+        .to_rgba8();
+    assert!(
+        png.pixels().any(|p| p.0[..3] != [0, 0, 0]),
+        "rendered math-3d + shape frame should contain visible pixels"
+    );
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}

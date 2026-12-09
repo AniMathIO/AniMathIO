@@ -154,6 +154,11 @@ pub trait ControlHandler {
         from_value(self.handle(Call::PluginsList)?)
     }
 
+    /// List available library element kinds (math objects and element plugins) with parameter schemas.
+    fn elements_list(&mut self) -> Result<crate::ElementKindsListing, ControlError> {
+        from_value(self.handle(Call::ElementsList)?)
+    }
+
     /// List the presets provided by loaded animation-preset plugins.
     fn animations_list(&mut self) -> Result<Vec<crate::AnimationPresetInfo>, ControlError> {
         from_value(self.handle(Call::AnimationsList)?)

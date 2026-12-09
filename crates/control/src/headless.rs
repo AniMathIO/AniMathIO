@@ -438,6 +438,10 @@ impl ControlHandler for HeadlessHandler {
                     store.as_ref(),
                 ))?
             }
+            Call::ElementsList => {
+                self.ensure_effect_plugins();
+                serde_json::to_value(crate::element_kinds_listing(self.plugins.as_ref()))?
+            }
             Call::AnimationsList => {
                 self.ensure_effect_plugins();
                 serde_json::to_value(crate::animation_preset_infos(

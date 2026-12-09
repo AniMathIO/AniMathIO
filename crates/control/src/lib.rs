@@ -64,7 +64,10 @@ mod path;
 mod placement;
 mod plugins;
 pub use placement::{Slot, place_visual_clip, visual_slot};
-pub use plugins::{PluginInfo, PluginSource, PluginsListing, plugins_listing};
+pub use plugins::{
+    ElementKindsListing, ElementPluginInfo, MathObjectFieldInfo, MathObjectKindInfo, PluginInfo,
+    PluginSource, PluginsListing, element_kinds_listing, plugins_listing,
+};
 mod server;
 mod subtitles;
 mod title_presets;

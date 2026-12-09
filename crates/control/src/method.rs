@@ -440,6 +440,10 @@ pub enum Call {
     /// enabled flags, plus the global community plugins switch. Read-only.
     #[serde(rename = "plugins.list")]
     PluginsList,
+    /// List available library element kinds (math objects and clip-source/raster-source plugins)
+    /// with their parameter schemas.
+    #[serde(rename = "elements.list")]
+    ElementsList,
     /// List the presets provided by loaded animation-preset plugins.
     #[serde(rename = "animations.list")]
     AnimationsList,
