@@ -238,8 +238,7 @@ impl CommunityStore {
             .map_err(|error| CommunityError::Settings(error.to_string()))?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         file.write_all(&bytes)?;
-        file.persist(&self.settings_path)
-            .map_err(|error| CommunityError::Io(error.error))?;
+        persist_with_retry(file, &self.settings_path)?;
         Ok(())
     }
 
@@ -408,12 +407,11 @@ impl CommunityStore {
         let target = self.dir.join(format!("{}.amplugin", manifest.id));
         let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
         file.write_all(bytes)?;
-        file.persist(&target)
-            .map_err(|error| CommunityError::Io(error.error))?;
+        persist_with_retry(file, &target)?;
         // A hand-dropped copy under another name would load as a duplicate.
         for old in &existing {
             if old.path != target {
-                let _ = fs::remove_file(&old.path);
+                let _ = retry_transient_file_lock(|| fs::remove_file(&old.path));
             }
         }
         Ok(InstallOutcome {
@@ -433,7 +431,7 @@ impl CommunityStore {
             return Err(CommunityError::NotInstalled(id.to_owned()));
         }
         for plugin in matches {
-            fs::remove_file(&plugin.path)?;
+            retry_transient_file_lock(|| fs::remove_file(&plugin.path))?;
         }
         let mut settings = self.settings();
         if settings.plugins.remove(id) {
@@ -485,6 +483,64 @@ pub(crate) fn read_package_file(path: &Path) -> Result<PluginPackage, CommunityE
         return Err(CommunityError::TooLarge);
     }
     Ok(PluginPackage::from_bytes(&bytes)?)
+}
+
+/// Whether `error` is the Windows "another process briefly holds this file open without
+/// `FILE_SHARE_DELETE`" failure: `ERROR_ACCESS_DENIED` (os error 5) or `ERROR_SHARING_VIOLATION`
+/// (os error 32). Antivirus, the search indexer and sync tools routinely do this to a file that
+/// was written milliseconds ago or is about to be replaced, and the same operation succeeds when
+/// retried a moment later.
+#[cfg(windows)]
+fn is_transient_file_lock(error: &io::Error) -> bool {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    matches!(
+        error.raw_os_error(),
+        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+    )
+}
+
+/// Elsewhere renames and removals do not fail because of a brief external handle, so nothing
+/// is retried and every error surfaces at once.
+#[cfg(not(windows))]
+fn is_transient_file_lock(_error: &io::Error) -> bool {
+    false
+}
+
+/// Run `operation`, retrying only while it fails with a transient Windows file lock (see
+/// [`is_transient_file_lock`]). Bounded: five attempts with a growing pause, 75 ms in total;
+/// any other error, including a real permission problem, surfaces immediately.
+fn retry_transient_file_lock<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const ATTEMPTS: u32 = 5;
+    let mut attempts_left = ATTEMPTS;
+    let mut delay = Duration::from_millis(5);
+    loop {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(error) if is_transient_file_lock(&error) && attempts_left > 1 => {
+                attempts_left -= 1;
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Atomically move `file` over `target`, retrying transient Windows file locks. `persist`
+/// consumes the temporary path and hands it back on failure, so each retry reuses that copy;
+/// if every attempt fails, dropping it removes the temporary file.
+fn persist_with_retry(file: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    let mut pending = Some(file.into_temp_path());
+    retry_transient_file_lock(|| {
+        let Some(temp_path) = pending.take() else {
+            return Err(io::Error::other("temporary file already persisted"));
+        };
+        temp_path.persist(target).map_err(|failure| {
+            pending = Some(failure.path);
+            failure.error
+        })
+    })
 }
 
 /// Whether the file name `<id>.amplugin` would name a Windows device (`CON`, `NUL`, `COM1`, ...),
@@ -798,5 +854,33 @@ mod tests {
             store.uninstall("com.example.hello"),
             Err(CommunityError::NotInstalled(_))
         ));
+    }
+
+    #[test]
+    fn errors_that_are_not_file_locks_are_never_retried() {
+        let mut calls = 0;
+        let error = retry_transient_file_lock(|| {
+            calls += 1;
+            Err::<(), _>(io::Error::from(io::ErrorKind::NotFound))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(calls, 1, "a non-lock error surfaces without waiting");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn transient_access_denied_locks_are_retried_to_success() {
+        let mut calls = 0;
+        let value = retry_transient_file_lock(|| {
+            calls += 1;
+            if calls < 3 {
+                Err::<u32, _>(io::Error::from_raw_os_error(5))
+            } else {
+                Ok(calls)
+            }
+        })
+        .unwrap();
+        assert_eq!(value, 3);
     }
 }
