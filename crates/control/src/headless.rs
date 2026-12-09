@@ -147,7 +147,7 @@ impl HeadlessHandler {
 
     fn render_frame_inner(
         &mut self,
-        params: RenderFrameParams,
+        params: &RenderFrameParams,
     ) -> Result<RenderFrameResult, ControlError> {
         params.validate_size()?;
         let target = match &params.output {
@@ -473,7 +473,9 @@ impl ControlHandler for HeadlessHandler {
             Call::CommandApply { command } => self.command_apply(&command)?,
             Call::HistoryUndo => serde_json::to_value(self.history.undo(&mut self.project)?)?,
             Call::HistoryRedo => serde_json::to_value(self.history.redo(&mut self.project)?)?,
-            Call::RenderFrame { params } => serde_json::to_value(self.render_frame_inner(params)?)?,
+            Call::RenderFrame { params } => {
+                serde_json::to_value(self.render_frame_inner(&params)?)?
+            }
             Call::RenderStatus | Call::RenderWaitPresented { .. } => {
                 return Err(ControlError::Unsupported(
                     "render status is only available in the GUI editor".to_owned(),
