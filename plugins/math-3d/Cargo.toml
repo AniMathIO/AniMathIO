@@ -11,3 +11,7 @@ crate-type = ["cdylib"]
 wit-bindgen = "0.64.0"
 
 [workspace]
+
+[profile.release]
+lto = true
+codegen-units = 1

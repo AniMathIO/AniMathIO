@@ -1,8 +1,8 @@
 use crate::wake::WakeSignal;
 use animathio_core::AssetMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
 
 use animathio_core::Scene;
 use animathio_plugin_host::CommunityStore;
@@ -105,10 +105,28 @@ impl RenderWorker {
         let (tx, worker_rx) = channel::<WorkerMsg>();
         let (result_tx, rx) = channel::<RenderResult>();
         let active = Arc::new(AtomicU8::new(ActiveBackend::Unknown.code()));
+        let stage = Arc::new(Mailbox::default());
+        let effects = host
+            .as_ref()
+            .map(|host| host.effect_processor().for_preview());
+        let render_stage = Arc::clone(&stage);
         let worker_active = active.clone();
+        let render_wake = wake.clone();
+        std::thread::Builder::new()
+            .name("animathio-rasterize".into())
+            .spawn(move || {
+                rasterize_loop(
+                    &render_stage,
+                    &result_tx,
+                    &worker_active,
+                    effects,
+                    &render_wake,
+                );
+            })
+            .map_err(|error| format!("spawn raster worker: {error}"))?;
         std::thread::Builder::new()
             .name("animathio-render".into())
-            .spawn(move || worker_loop(&worker_rx, &result_tx, &worker_active, host, &wake))
+            .spawn(move || resolve_loop(&worker_rx, &stage, host))
             .map_err(|error| format!("spawn render worker: {error}"))?;
         Ok(Self {
             tx,
@@ -180,17 +198,76 @@ impl RenderWorker {
     }
 }
 
-fn worker_loop(
-    rx: &Receiver<WorkerMsg>,
-    tx: &Sender<RenderResult>,
-    active: &AtomicU8,
-    mut host: Option<animathio_plugin_host::PluginHost>,
-    wake: &WakeSignal,
-) {
-    let mut ctx = RenderCtx::default();
-    if let Some(host) = &host {
-        ctx.set_effect_processor(host.effect_processor().for_preview());
+/// Work the rasterize stage applies before drawing, in the order it was posted.
+enum StageControl {
+    Load(Arc<AssetMap>),
+    Backend(BackendKind),
+}
+
+/// A request whose plugin clips are already resolved, waiting for the rasterizer.
+struct StagedFrame {
+    request: RenderRequest,
+    /// Plugin time spent resolving this frame, added to the raster time it reports.
+    resolve_ms: f64,
+}
+
+#[derive(Default)]
+struct MailboxState {
+    control: Vec<StageControl>,
+    /// Only the newest resolved frame is kept; an older one is dropped unrendered.
+    frame: Option<StagedFrame>,
+    closed: bool,
+}
+
+/// Hand-off between the two render stages. Control messages are never dropped; a staged
+/// frame is replaced by a newer one, so a slow rasterizer never builds a backlog.
+#[derive(Default)]
+struct Mailbox {
+    state: Mutex<MailboxState>,
+    ready: Condvar,
+}
+
+impl Mailbox {
+    fn post(&self, update: impl FnOnce(&mut MailboxState)) {
+        if let Ok(mut state) = self.state.lock() {
+            update(&mut state);
+            self.ready.notify_one();
+        }
     }
+
+    /// Block until there is something to do; `None` once closed and drained.
+    fn take(&self) -> Option<(Vec<StageControl>, Option<StagedFrame>)> {
+        let mut state = self.state.lock().ok()?;
+        loop {
+            if !state.control.is_empty() || state.frame.is_some() {
+                return Some((std::mem::take(&mut state.control), state.frame.take()));
+            }
+            if state.closed {
+                return None;
+            }
+            state = self.ready.wait(state).ok()?;
+        }
+    }
+}
+
+/// Closes the mailbox when the resolve stage ends, so the rasterize thread exits.
+struct CloseOnDrop(Arc<Mailbox>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.post(|state| state.closed = true);
+    }
+}
+
+/// Stage one: apply project/plugin changes and run plugin clips for the newest request.
+/// It overlaps with the rasterizer drawing the previous frame, so a frame costs
+/// `max(resolve, raster)` of throughput instead of their sum.
+fn resolve_loop(
+    rx: &Receiver<WorkerMsg>,
+    stage: &Arc<Mailbox>,
+    mut host: Option<animathio_plugin_host::PluginHost>,
+) {
+    let _close = CloseOnDrop(Arc::clone(stage));
     while let Ok(msg) = rx.recv() {
         // Drain whatever is queued now, keep only the newest render, and apply any
         // asset and plugin changes before it. Older requests are discarded unrendered.
@@ -222,42 +299,82 @@ fn worker_loop(
                 // MB) are useless now; free them instead of waiting for eviction.
                 host.clear_output_cache();
             }
-            // Rebuilding the context drops resources from the previous project but
-            // keeps the (possibly GPU) backend and its device.
-            match RenderCtx::from_assets((*assets).clone()) {
-                Ok(mut loaded) => {
-                    let current =
-                        ctx.set_backend(Box::new(animathio_render::CpuBackend::default()));
-                    loaded.set_backend(current);
-                    if let Some(host) = &host {
-                        loaded.set_effect_processor(host.effect_processor().for_preview());
-                    }
-                    ctx = loaded;
-                }
-                Err(error) => eprintln!("render resources: {error}"),
-            }
+            stage.post(|state| state.control.push(StageControl::Load(assets)));
         }
-        if let Some(requested) = backend {
-            let selected = preview_backend(requested);
-            let used = match (&selected.fallback, selected.kind) {
-                (Some(error), _) => {
-                    eprintln!("preview renderer: CPU ({error})");
-                    ActiveBackend::CpuFallback
-                }
-                (None, BackendKind::Gpu) => ActiveBackend::Gpu,
-                (None, BackendKind::Cpu) => ActiveBackend::Cpu,
-            };
-            eprintln!("preview renderer: {used:?}");
-            active.store(used.code(), Ordering::Relaxed);
-            ctx.set_backend(selected.backend);
+        if let Some(kind) = backend {
+            stage.post(|state| state.control.push(StageControl::Backend(kind)));
         }
         if let Some(mut request) = latest {
-            let render_start = std::time::Instant::now();
+            let resolve_start = std::time::Instant::now();
             if let Some(host) = &mut host {
                 request.scene = host.resolve(&request.scene, request.size);
             }
+            let resolve_ms = resolve_start.elapsed().as_secs_f64() * 1000.0;
+            stage.post(|state| {
+                state.frame = Some(StagedFrame {
+                    request,
+                    resolve_ms,
+                });
+            });
+        }
+    }
+}
+
+/// Stage two: owns the render context and backend, rasterizes resolved scenes.
+fn rasterize_loop(
+    stage: &Mailbox,
+    tx: &Sender<RenderResult>,
+    active: &AtomicU8,
+    effects: Option<animathio_plugin_host::EffectHandle>,
+    wake: &WakeSignal,
+) {
+    let mut ctx = RenderCtx::default();
+    if let Some(effects) = &effects {
+        ctx.set_effect_processor(effects.clone());
+    }
+    while let Some((control, frame)) = stage.take() {
+        for control in control {
+            match control {
+                StageControl::Load(assets) => {
+                    // Rebuilding the context drops resources from the previous project but
+                    // keeps the (possibly GPU) backend and its device.
+                    match RenderCtx::from_assets((*assets).clone()) {
+                        Ok(mut loaded) => {
+                            let current =
+                                ctx.set_backend(Box::new(animathio_render::CpuBackend::default()));
+                            loaded.set_backend(current);
+                            if let Some(effects) = &effects {
+                                loaded.set_effect_processor(effects.clone());
+                            }
+                            ctx = loaded;
+                        }
+                        Err(error) => eprintln!("render resources: {error}"),
+                    }
+                }
+                StageControl::Backend(requested) => {
+                    let selected = preview_backend(requested);
+                    let used = match (&selected.fallback, selected.kind) {
+                        (Some(error), _) => {
+                            eprintln!("preview renderer: CPU ({error})");
+                            ActiveBackend::CpuFallback
+                        }
+                        (None, BackendKind::Gpu) => ActiveBackend::Gpu,
+                        (None, BackendKind::Cpu) => ActiveBackend::Cpu,
+                    };
+                    eprintln!("preview renderer: {used:?}");
+                    active.store(used.code(), Ordering::Relaxed);
+                    ctx.set_backend(selected.backend);
+                }
+            }
+        }
+        if let Some(StagedFrame {
+            request,
+            resolve_ms,
+        }) = frame
+        {
+            let raster_start = std::time::Instant::now();
             let (image, effect_failures) = render_image(&mut ctx, &request, active);
-            let render_ms = render_start.elapsed().as_secs_f64() * 1000.0;
+            let render_ms = resolve_ms + raster_start.elapsed().as_secs_f64() * 1000.0;
             let failed_effect_clips = effect_failures.iter().map(|(id, _)| *id).collect();
             let effect_error = effect_failures.into_iter().next().map(|(_, error)| error);
             let _ = tx.send(RenderResult {
