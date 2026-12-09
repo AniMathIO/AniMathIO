@@ -190,6 +190,15 @@ pub(super) fn element_group(kind: MathObjectKind) -> &'static str {
     }
 }
 
+/// Whether a clip animates its `reveal` parameter: the Write on state the math
+/// dialog's switch reflects when editing an existing LaTeX clip.
+fn clip_writes_on(clip: &Clip) -> bool {
+    let reveal = Target::Param("reveal".into());
+    clip.animations
+        .iter()
+        .any(|animation| animation.target == reveal && !animation.keys.keys().is_empty())
+}
+
 impl Editor {
     pub(super) fn add_math_default(
         &mut self,
@@ -221,9 +230,14 @@ impl Editor {
     ) {
         self.commit_pending_inspector_inputs(cx);
         let draft = edit
-            .and_then(|id| {
-                self.find_clip(id)
-                    .and_then(|clip| math_object_draft(clip, project_size(&self.project)))
+            .and_then(|id| self.find_clip(id))
+            .map(|clip| {
+                // The switch starts in the clip's current Write on state, so the edit
+                // dialog can toggle an existing reveal animation off again.
+                let mut draft = math_object_draft(clip, project_size(&self.project))
+                    .unwrap_or_else(|| MathObjectDraft::new(kind));
+                draft.write_on = clip_writes_on(clip);
+                draft
             })
             .unwrap_or_else(|| MathObjectDraft::new(kind));
         let range = edit
@@ -768,7 +782,21 @@ impl MathEditor {
             let (command, added) = math_object_command(&editor.project, &draft, range, edit)
                 .map_err(|e| e.to_string())?;
             let mut commands = vec![command];
-            if draft.write_on && edit.is_none() {
+            // Write on is the animations plugin's `typewriter-in` entrance over one
+            // second. On Add the switch applies it; on edit the switch changes the
+            // clip's existing reveal animation: switching on applies the preset,
+            // switching off removes the clip's reveal keyframes. Object command and
+            // animation share one batch, so Apply (and the toggle) undo as one step.
+            let mut apply_write_on = draft.write_on;
+            let mut remove_write_on = false;
+            if edit.is_some() {
+                // The update command leaves animations untouched, so the clip's
+                // current animation is the state the switch compares against.
+                let has = editor.find_clip(added.clip_id).is_some_and(clip_writes_on);
+                apply_write_on = draft.write_on && !has;
+                remove_write_on = !draft.write_on && has;
+            }
+            if apply_write_on {
                 let mut candidate = editor.project.clone();
                 commands[0]
                     .apply(&mut candidate)
@@ -786,6 +814,11 @@ impl MathEditor {
                 )
                 .map_err(|e| e.to_string())?;
                 commands.push(animation);
+            } else if remove_write_on
+                && let Some(clip) = editor.find_clip(added.clip_id)
+                && let Some(removal) = editing::write_off_command(clip)
+            {
+                commands.push(removal);
             }
             if editor.try_execute(&Command::Batch { commands }, cx) {
                 editor.select_only(added.clip_id, cx);
@@ -884,13 +917,13 @@ impl Render for MathEditor {
                                 div()
                                     .flex_1()
                                     .child("X (units)")
-                                    .child(NumberInput::new(&states[0]).small()),
+                                    .child(NumberInput::new(&states[0]).small().stepper(false)),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .child("Y (units)")
-                                    .child(NumberInput::new(&states[1]).small()),
+                                    .child(NumberInput::new(&states[1]).small().stepper(false)),
                             ),
                     );
                 }
@@ -929,8 +962,12 @@ impl Render for MathEditor {
                     );
                 }
             } else if let Some(state) = self.fields.get(spec.id) {
+                // Plain number fields like the Inspector's: no "+"/"-" stepper
+                // buttons (docs/design.md). Arrow keys still step and the number
+                // mask still validates, so the `NumberInputEvent::Step` handler above
+                // keeps driving the preview.
                 form = if spec.numeric {
-                    form.child(NumberInput::new(state).small())
+                    form.child(NumberInput::new(state).small().stepper(false))
                 } else {
                     form.child(Input::new(state).small())
                 };
@@ -964,22 +1001,19 @@ impl Render for MathEditor {
                                 .child(self.draft.color.clone()),
                         ),
                 )
-                .when(
-                    self.edit.is_none() && self.draft.kind == MathObjectKind::Latex,
-                    |row| {
-                        row.child(
-                            div().debug_selector(|| "math-write-on".into()).child(
-                                Switch::new("math-write")
-                                    .label("Write on (1 second)")
-                                    .checked(self.draft.write_on)
-                                    .on_click(cx.listener(|this, checked, _, cx| {
-                                        this.draft.write_on = *checked;
-                                        cx.notify();
-                                    })),
-                            ),
-                        )
-                    },
-                ),
+                .when(self.draft.kind == MathObjectKind::Latex, |row| {
+                    row.child(
+                        div().debug_selector(|| "math-write-on".into()).child(
+                            Switch::new("math-write")
+                                .label("Write on (1 second)")
+                                .checked(self.draft.write_on)
+                                .on_click(cx.listener(|this, checked, _, cx| {
+                                    this.draft.write_on = *checked;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                }),
         );
         // The assist panel is tall, so it comes after Colour and Write on: it is what scrolls.
         if let Some(assist) = &self.assist {
@@ -1119,6 +1153,7 @@ impl Render for MathEditor {
                 })
                 .child(
                     style::primary_button("math-apply", cx)
+                        .debug_selector(|| "math-apply".into())
                         .label(if self.edit.is_some() { "Apply" } else { "Add" })
                         .disabled(self.busy || self.error.is_some())
                         .on_click(cx.listener(Self::apply_click)),
