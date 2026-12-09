@@ -196,6 +196,26 @@ pub fn validate_output_file(path: &Path) -> Result<PathBuf, ControlError> {
     Ok(target)
 }
 
+/// Validate a PNG output path: [`validate_output_file`] plus a required `.png` extension
+/// (case-insensitive), and an existing target is refused unless `overwrite` is set. This
+/// keeps a frame render from truncating an arbitrary file such as a shell profile.
+pub fn validate_png_output(path: &Path, overwrite: bool) -> Result<PathBuf, ControlError> {
+    let is_png = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+    if !is_png {
+        return Err(ControlError::InvalidPath(format!(
+            "output must be a .png file: {}",
+            path.display()
+        )));
+    }
+    let target = validate_output_file(path)?;
+    if target.exists() && !overwrite {
+        return Err(ControlError::AlreadyExists(target));
+    }
+    Ok(target)
+}
+
 /// Resolve existing prefixes before appending missing components. Re-resolve after
 /// each component so `missing/../link` also follows the existing symlink.
 fn resolve(path: &Path) -> PathBuf {

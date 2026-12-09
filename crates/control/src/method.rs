@@ -41,9 +41,51 @@ pub struct RenderFrameParams {
     pub width: u32,
     /// Output height in pixels.
     pub height: u32,
-    /// When set, write the PNG here instead of returning base64.
+    /// When set, write the PNG here instead of returning base64. Must end in `.png`.
     #[serde(default)]
     pub output: Option<PathBuf>,
+    /// Replace an existing `output` file instead of failing with `AlreadyExists`.
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// Longest allowed side of a rendered frame, in pixels.
+pub const RENDER_MAX_SIDE: u32 = 8192;
+/// Largest allowed rendered frame written to a file, in pixels.
+pub const RENDER_MAX_PIXELS: u64 = 33_000_000;
+/// Longest allowed side of a frame returned inline as base64, in pixels.
+pub const RENDER_INLINE_MAX_SIDE: u32 = 2048;
+/// Largest allowed frame returned inline as base64, in pixels.
+pub const RENDER_INLINE_MAX_PIXELS: u64 = 4_000_000;
+
+impl RenderFrameParams {
+    /// Reject frame sizes that would allocate excessive memory. Inline (base64) frames have a
+    /// stricter cap than frames written to `output`.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::ControlError::InvalidParams`] when the size exceeds the cap.
+    pub fn validate_size(&self) -> Result<(), crate::ControlError> {
+        let longest = self.width.max(self.height);
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        let (max_side, max_pixels, hint) = if self.output.is_some() {
+            (RENDER_MAX_SIDE, RENDER_MAX_PIXELS, "")
+        } else {
+            (
+                RENDER_INLINE_MAX_SIDE,
+                RENDER_INLINE_MAX_PIXELS,
+                "; pass `output` to write a larger frame to a file",
+            )
+        };
+        if longest > max_side || pixels > max_pixels {
+            return Err(crate::ControlError::InvalidParams(format!(
+                "frame size {}x{} is too large (long side at most {max_side} px and at most \
+                 {max_pixels} pixels){hint}",
+                self.width, self.height
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Result of `render.frame`.

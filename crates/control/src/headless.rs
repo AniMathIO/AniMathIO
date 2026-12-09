@@ -25,7 +25,7 @@ use crate::{
     },
     path::{
         ensure_distinct_from_project, read_bounded_canonical, validate_existing_file,
-        validate_output_file,
+        validate_output_file, validate_png_output,
     },
 };
 
@@ -149,6 +149,17 @@ impl HeadlessHandler {
         &mut self,
         params: RenderFrameParams,
     ) -> Result<RenderFrameResult, ControlError> {
+        params.validate_size()?;
+        let target = match &params.output {
+            Some(output) => {
+                let canonical = validate_png_output(output, params.overwrite)?;
+                if let Some(project) = &self.path {
+                    ensure_distinct_from_project(&canonical, project)?;
+                }
+                Some(canonical)
+            }
+            None => None,
+        };
         // Cloning the map clones `Arc`s: the render context shares the handler's bytes.
         let mut ctx = RenderCtx::from_assets(self.assets.clone())?;
         let scene = self.resolve_scene(
@@ -159,11 +170,7 @@ impl HeadlessHandler {
             ctx.set_effect_processor(host.effect_processor());
         }
         let frame = render(&scene, &mut ctx, (params.width, params.height))?;
-        if let Some(output) = params.output {
-            let canonical = validate_output_file(&output)?;
-            if let Some(project) = &self.path {
-                ensure_distinct_from_project(&canonical, project)?;
-            }
+        if let Some(canonical) = target {
             frame.save_png(&canonical)?;
             Ok(RenderFrameResult {
                 size: frame.size,
@@ -1074,6 +1081,7 @@ mod tests {
                         width: 32,
                         height: 32,
                         output: None,
+                        overwrite: false,
                     },
                 })
                 .unwrap(),
@@ -1355,11 +1363,106 @@ mod tests {
                     width: 16,
                     height: 16,
                     output: Some(alias),
+                    overwrite: true,
                 },
             })
             .unwrap_err();
         assert!(error.to_string().contains("open project file"));
         assert_eq!(std::fs::read(project).unwrap(), b"x");
+    }
+
+    fn frame_params(output: Option<PathBuf>, overwrite: bool) -> RenderFrameParams {
+        RenderFrameParams {
+            time: Time(0),
+            width: 16,
+            height: 16,
+            output,
+            overwrite,
+        }
+    }
+
+    #[test]
+    fn render_frame_requires_png_extension() {
+        let mut handler = text_project();
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join(".bashrc");
+        std::fs::write(&victim, b"keep").unwrap();
+        for name in [".bashrc", "frame.txt", "frame"] {
+            let error = handler
+                .handle(Call::RenderFrame {
+                    params: frame_params(Some(dir.path().join(name)), true),
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains(".png"), "{error}");
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        // The extension check is case-insensitive.
+        handler
+            .handle(Call::RenderFrame {
+                params: frame_params(Some(dir.path().join("UPPER.PNG")), false),
+            })
+            .unwrap();
+        assert!(dir.path().join("UPPER.PNG").is_file());
+    }
+
+    #[test]
+    fn render_frame_refuses_existing_output_without_overwrite() {
+        let mut handler = text_project();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("frame.png");
+        std::fs::write(&output, b"old").unwrap();
+        let error = handler
+            .handle(Call::RenderFrame {
+                params: frame_params(Some(output.clone()), false),
+            })
+            .unwrap_err();
+        assert!(matches!(error, ControlError::AlreadyExists(_)), "{error}");
+        assert_eq!(std::fs::read(&output).unwrap(), b"old");
+        handler
+            .handle(Call::RenderFrame {
+                params: frame_params(Some(output.clone()), true),
+            })
+            .unwrap();
+        assert_eq!(&std::fs::read(&output).unwrap()[..4], b"\x89PNG");
+    }
+
+    #[test]
+    fn render_frame_caps_frame_size() {
+        let mut handler = text_project();
+        let dir = tempfile::tempdir().unwrap();
+        let oversized = |width, height, output| RenderFrameParams {
+            time: Time(0),
+            width,
+            height,
+            output,
+            overwrite: false,
+        };
+        // Inline frames: long side and pixel count are capped, with a hint to use `output`.
+        let error = handler
+            .handle(Call::RenderFrame {
+                params: oversized(4096, 16, None),
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("pass `output`"), "{error}");
+        assert_eq!(error.code(), -32_602);
+        assert!(
+            handler
+                .handle(Call::RenderFrame {
+                    params: oversized(2048, 2048, None),
+                })
+                .is_err()
+        );
+        // File frames have a larger cap, enforced before any allocation.
+        let png = dir.path().join("big.png");
+        for (width, height) in [(16_000, 16_000), (8193, 1), (8192, 8192)] {
+            let error = handler
+                .handle(Call::RenderFrame {
+                    params: oversized(width, height, Some(png.clone())),
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains("too large"), "{error}");
+        }
+        assert!(!png.exists());
     }
 
     #[test]

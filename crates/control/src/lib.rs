@@ -121,7 +121,7 @@ pub use method::{
 };
 pub use path::{
     ensure_distinct_from_project, read_bounded, read_bounded_canonical, same_file,
-    validate_existing_file, validate_output_file,
+    validate_existing_file, validate_output_file, validate_png_output,
 };
 pub use server::{
     ControlServer, MAX_REQUEST_BYTES, RunningServer, SocketSpec, default_socket_spec,

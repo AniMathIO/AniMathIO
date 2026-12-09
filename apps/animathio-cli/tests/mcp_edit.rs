@@ -576,12 +576,15 @@ fn effects_come_from_loaded_plugins_and_render() {
     }
 
     // The effect runs through the sandbox when the frame renders.
-    let frame = session.json_tool(
-        "render_frame",
-        json!({"frame": 0, "width": 64, "height": 36}),
+    let frame = session.request(
+        "tools/call",
+        json!({"name": "render_frame", "arguments": {"frame": 0, "width": 64, "height": 36}}),
     );
+    assert_ne!(frame["result"]["isError"], true, "{frame}");
     assert!(
-        frame["base64"].as_str().is_some_and(|b| !b.is_empty()),
+        frame["result"]["content"][1]["data"]
+            .as_str()
+            .is_some_and(|b| !b.is_empty()),
         "{frame}"
     );
 

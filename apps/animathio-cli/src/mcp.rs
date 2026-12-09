@@ -662,8 +662,13 @@ pub(crate) struct RenderFrame {
     pub(crate) width: Option<u32>,
     /// Output height in pixels (defaults to project canvas height, or 360 if unset).
     pub(crate) height: Option<u32>,
-    /// Optional PNG destination path; when omitted, returns base64 JSON and an inline PNG image block.
+    /// Optional PNG destination path (must end in `.png`); when omitted, returns JSON metadata
+    /// and an inline PNG image block (inline frames are limited to 2048 px on the long side and
+    /// 4 megapixels; use `output` for larger frames, up to 8192 px and 33 megapixels).
     pub(crate) output: Option<String>,
+    /// Replace an existing `output` file instead of failing (default false).
+    #[serde(default)]
+    pub(crate) overwrite: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1217,6 +1222,21 @@ fn unsupported(message: &str) -> McpError {
     McpError::internal_error(format!("not yet supported: {message}"), None)
 }
 
+/// List element kinds from the backend, explaining a method-not-found reply (an editor that
+/// predates `elements.list`) instead of reporting a bare protocol error.
+fn elements_listing(
+    backend: &mut Backend,
+) -> Result<animathio_control::ElementKindsListing, McpError> {
+    backend.elements_list().map_err(|error| match error {
+        animathio_control::ControlError::MethodNotFound(_) => McpError::internal_error(
+            "the connected editor does not support `elements.list`; it may be too old — update \
+             AniMathIO",
+            None,
+        ),
+        other => mcp_error(other),
+    })
+}
+
 fn invalid(message: &str) -> McpError {
     McpError::invalid_params(message.to_owned(), None)
 }
@@ -1716,16 +1736,6 @@ fn param_value_from_kind_or_json(
     }
 }
 
-fn is_color_param_name(name: &str) -> bool {
-    name == "color"
-        || name == "color2"
-        || name == "fill"
-        || name == "stroke"
-        || name == "accent"
-        || name == "outline"
-        || name.ends_with("_color")
-}
-
 // ---- tool router ----------------------------------------------------------
 
 #[tool_router]
@@ -1890,12 +1900,12 @@ impl McpServer {
     )]
     async fn list_element_kinds(&self) -> Result<CallToolResult, McpError> {
         let mut backend = self.backend.lock().await;
-        let listing = backend.elements_list().map_err(mcp_error)?;
+        let listing = elements_listing(&mut backend)?;
         tool_text(listing)
     }
 
     #[tool(
-        description = "Add a 3D math scene (org.animathio.math-3d) on a free visual layer in one undo step: spheres, cubes, tori, cylinders, cones, parametric surfaces, 3D axes, vectors, keyframeable orbit camera (phi/theta/spin/zoom), and multi-object scenes via the `objects` array (up to 16 objects in a shared depth buffer)."
+        description = "Add a 3D math scene (org.animathio.math-3d) on a free visual layer in one undo step: spheres, cubes, tori, cylinders, cones, parametric surfaces, 3D axes, vectors, keyframeable orbit camera (phi/theta/spin/zoom; animate the camera afterwards with add_keyframe on `phi`/`theta`), and multi-object scenes via the `objects` array (up to 16 objects in a shared depth buffer)."
     )]
     #[allow(clippy::too_many_lines)]
     async fn add_math_3d(
@@ -2009,14 +2019,19 @@ impl McpServer {
             "quality": quality,
         });
 
-        if let Ok(mut host) = super::plugin_host()
-            && host.is_raster_source("org.animathio.math-3d")
-        {
-            host.render_raster_clip("org.animathio.math-3d", &numeric, &opaque, 0, (64, 36))
-                .map_err(|e| invalid(&e.to_string()))?;
-        }
-
         let mut backend = self.backend.lock().await;
+        // The backend that will render the clip must actually ship the plugin.
+        let listing = elements_listing(&mut backend)?;
+        if !listing
+            .plugins
+            .iter()
+            .any(|info| info.id == "org.animathio.math-3d")
+        {
+            return Err(invalid(
+                "the connected backend has no org.animathio.math-3d plugin (call \
+                 list_element_kinds); update AniMathIO",
+            ));
+        }
         let state = backend.project_get().map_err(mcp_error)?;
         let start = p.start_ms.map(ms_to_ticks).transpose()?.unwrap_or(Time(0));
         let duration = match p.duration_ms {
@@ -2054,7 +2069,7 @@ impl McpServer {
         Parameters(p): Parameters<AddPluginClip>,
     ) -> Result<CallToolResult, McpError> {
         let mut backend = self.backend.lock().await;
-        let listing = backend.elements_list().map_err(mcp_error)?;
+        let listing = elements_listing(&mut backend)?;
         let plugin_info = listing
             .plugins
             .into_iter()
@@ -2477,7 +2492,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Set or clear a typed parameter override on any plugin clip (one undo step): strings (text, source, items, objects, x_expr), booleans (axes, checkerboard, mesh), enum choices (object, quality, shape, mode), colors (#RRGGBB/#RRGGBBAA or [r,g,b,a]), 2D points ([x,y]), numbers, or null/omitted to clear the override."
+        description = "Set or clear a typed parameter override on any plugin clip (one undo step; see list_element_kinds for each plugin's params): strings (text, source, items, objects, x_expr), booleans (axes, checkerboard, mesh), enum choices (object, quality, shape, mode), colors (#RRGGBB/#RRGGBBAA or [r,g,b,a]), 2D points ([x,y]), numbers, or null/omitted to clear the override."
     )]
     async fn set_plugin_param(
         &self,
@@ -2495,27 +2510,30 @@ impl McpServer {
         let value = match p.value.filter(|v| !v.is_null()) {
             None => None,
             Some(raw) => {
-                let param_value = if let Some(kind) = p.kind.as_deref() {
-                    param_value_from_kind_or_json(
-                        Some(kind),
-                        &p.name,
-                        &raw,
-                        clip.params.get(&p.name),
-                    )?
-                } else if let Ok(listing) = backend.elements_list()
-                    && let Some(plugin_info) =
-                        listing.plugins.iter().find(|info| info.id == *plugin_id)
-                {
+                // The plugin schema decides the type and range; `kind` is only a fallback for a
+                // plugin the backend does not list.
+                let known = backend.elements_list().ok().and_then(|listing| {
+                    listing
+                        .plugins
+                        .into_iter()
+                        .find(|info| info.id == *plugin_id)
+                });
+                let param_value = if let Some(plugin_info) = known {
                     let Some(spec) = plugin_info.params.iter().find(|param| param.id == p.name)
                     else {
                         return Err(invalid(&format!(
-                            "plugin `{plugin_id}` has no parameter `{}`",
+                            "plugin `{plugin_id}` has no parameter `{}` (see list_element_kinds)",
                             p.name
                         )));
                     };
                     param_value_from_widget(&spec.widget, &p.name, &raw)?
                 } else {
-                    param_value_from_kind_or_json(None, &p.name, &raw, clip.params.get(&p.name))?
+                    param_value_from_kind_or_json(
+                        p.kind.as_deref(),
+                        &p.name,
+                        &raw,
+                        clip.params.get(&p.name),
+                    )?
                 };
                 Some(param_value)
             }
@@ -2647,6 +2665,7 @@ impl McpServer {
     #[tool(
         description = "Add or replace a keyframe on a clip at clip-local `time_ms` (one undo step). Targets a transform property (x, y, scale_x, scale_y, rotation, opacity), a clip/plugin parameter name (numeric, bool, [x,y] point, #RRGGBB[AA]/[r,g,b,a] color, or string), or an effect parameter when `effect_id` is supplied."
     )]
+    #[allow(clippy::too_many_lines)]
     async fn add_keyframe(
         &self,
         Parameters(p): Parameters<AddKeyframe>,
@@ -2656,6 +2675,26 @@ impl McpServer {
         let clip_id = parse_clip_id(&p.id)?;
         let clip = find_clip(&state.project, clip_id).ok_or_else(|| invalid("clip not found"))?;
         let target = if let Some(effect_id) = p.effect_id {
+            let instance = clip
+                .effects
+                .iter()
+                .chain(&clip.audio_effects)
+                .find(|instance| instance.id == EffectId(effect_id))
+                .ok_or_else(|| {
+                    invalid(&format!(
+                        "clip {} has no effect with id {effect_id}",
+                        clip_id.0
+                    ))
+                })?;
+            if !instance.params.contains_key(&p.target) {
+                let known: Vec<&str> = instance.params.keys().map(String::as_str).collect();
+                return Err(invalid(&format!(
+                    "effect {effect_id} (`{}`) has no parameter `{}`; its parameters are: {}",
+                    instance.effect,
+                    p.target,
+                    known.join(", ")
+                )));
+            }
             Target::Effect {
                 effect: EffectId(effect_id),
                 param: p.target.clone(),
@@ -2703,13 +2742,31 @@ impl McpServer {
                         "transform and effect keyframes require a finite numeric value",
                     ));
                 };
-                if let Some(rgba) = parse_color(&s)
-                    && (is_color_param_name(param_name)
-                        || matches!(clip.params.get(param_name), Some(ParamValue::Color(_))))
-                {
-                    ParamValue::from_srgba(rgba)
+                // The plugin schema decides whether the parameter is a color; an existing color
+                // override is the fallback when the backend does not list the plugin.
+                let schema_widget = if let ClipKind::Plugin { plugin_id, .. } = &clip.kind {
+                    backend.elements_list().ok().and_then(|listing| {
+                        listing
+                            .plugins
+                            .into_iter()
+                            .find(|info| info.id == *plugin_id)
+                            .and_then(|info| {
+                                info.params
+                                    .into_iter()
+                                    .find(|spec| spec.id == *param_name)
+                                    .map(|spec| spec.widget)
+                            })
+                    })
                 } else {
-                    ParamValue::String(s)
+                    None
+                };
+                let is_color = match schema_widget {
+                    Some(widget) => matches!(widget, ControlWidget::ColorPicker { .. }),
+                    None => matches!(clip.params.get(param_name), Some(ParamValue::Color(_))),
+                };
+                match parse_color(&s) {
+                    Some(rgba) if is_color => ParamValue::from_srgba(rgba),
+                    _ => ParamValue::String(s),
                 }
             }
         };
@@ -2846,7 +2903,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Render one frame to a PNG for visual inspection (when `output` is omitted, returns JSON metadata and an inline PNG image block; when `output` is given, writes the PNG to disk)."
+        description = "Render one frame to a PNG for visual inspection (when `output` is omitted, returns JSON size metadata and an inline PNG image block, limited to 2048 px on the long side and 4 megapixels; when `output` is given, writes the PNG to disk, which must end in `.png`, refuses an existing file unless `overwrite` is true, and allows up to 8192 px and 33 megapixels)."
     )]
     async fn render_frame(
         &self,
@@ -2872,11 +2929,12 @@ impl McpServer {
                 width: p.width.unwrap_or(width),
                 height: p.height.unwrap_or(height),
                 output: p.output.map(PathBuf::from),
+                overwrite: p.overwrite,
             })
             .map_err(mcp_error)?;
+        // The PNG travels once, in the image block; the text block carries only metadata.
         let text = serde_json::to_string(&json!({
             "size": result.size,
-            "base64": result.base64,
             "path": result.path,
         }))
         .map_err(|e| mcp_error(e.into()))?;
@@ -4324,6 +4382,29 @@ mod new_tools_tests {
             );
         }
 
+        // Without the plugin in the backend the tool refuses instead of skipping validation.
+        let listing = server.backend.lock().await.elements_list().unwrap();
+        if !listing
+            .plugins
+            .iter()
+            .any(|info| info.id == "org.animathio.math-3d")
+        {
+            let error = server
+                .add_math_3d(Parameters(serde_json::from_value(json!({})).unwrap()))
+                .await
+                .unwrap_err();
+            assert!(
+                error.message.contains("org.animathio.math-3d"),
+                "{}",
+                error.message
+            );
+            assert_eq!(
+                server.backend.lock().await.project_get().unwrap().project,
+                before
+            );
+            return;
+        }
+
         // Valid multi-object math-3d scene lands in one undo step.
         let res = server
             .add_math_3d(Parameters(
@@ -4490,6 +4571,76 @@ mod new_tools_tests {
     }
 
     #[tokio::test]
+    async fn add_keyframe_rejects_unknown_effect_id_and_param() {
+        let server = text_clip_with_effect_server();
+        for (effect_id, target) in [(99, "radius"), (7, "no_such_param")] {
+            let error = server
+                .add_keyframe(Parameters(
+                    serde_json::from_value(json!({
+                        "id": 1,
+                        "target": target,
+                        "effect_id": effect_id,
+                        "time_ms": 500.0,
+                        "value": 4.0
+                    }))
+                    .unwrap(),
+                ))
+                .await
+                .unwrap_err();
+            assert!(
+                error.message.contains("effect") && error.message.contains(target)
+                    || error.message.contains("no effect with id"),
+                "{}",
+                error.message
+            );
+        }
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        assert!(
+            find_clip(&project, ClipId(1))
+                .unwrap()
+                .animations
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn render_frame_rejects_non_png_existing_and_oversized_output() {
+        let server = McpServer::new(Box::new(HeadlessHandler::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("profile");
+        std::fs::write(&victim, b"keep").unwrap();
+        let render = |args: serde_json::Value| {
+            server.render_frame(Parameters(serde_json::from_value(args).unwrap()))
+        };
+        assert!(
+            render(
+                json!({"frame": 0, "width": 8, "height": 8, "output": victim, "overwrite": true})
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+
+        let png = dir.path().join("frame.png");
+        std::fs::write(&png, b"old").unwrap();
+        assert!(
+            render(json!({"frame": 0, "width": 8, "height": 8, "output": png}))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&png).unwrap(), b"old");
+        render(json!({"frame": 0, "width": 8, "height": 8, "output": png, "overwrite": true}))
+            .await
+            .unwrap();
+        assert_eq!(&std::fs::read(&png).unwrap()[..4], b"\x89PNG");
+
+        let error = render(json!({"frame": 0, "width": 4096, "height": 4096}))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("output"), "{}", error.message);
+    }
+
+    #[tokio::test]
     async fn render_frame_returns_json_and_inline_png_image() {
         let server = McpServer::new(Box::new(HeadlessHandler::new()));
         let res = server
@@ -4505,6 +4656,8 @@ mod new_tools_tests {
             .as_image()
             .expect("expected inline PNG image");
         assert_eq!(image.mime_type, "image/png");
-        assert_eq!(Some(image.data.as_str()), json["base64"].as_str());
+        assert!(json.get("base64").is_none(), "{json}");
+        assert_eq!(json["size"], json!([32, 18]));
+        assert!(!image.data.is_empty());
     }
 }

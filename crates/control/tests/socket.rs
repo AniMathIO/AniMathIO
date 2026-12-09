@@ -95,6 +95,7 @@ fn wrong_token_is_rejected_and_correct_token_round_trips() {
                     width: 16,
                     height: 16,
                     output: None,
+                    overwrite: false,
                 },
             })
             .unwrap(),

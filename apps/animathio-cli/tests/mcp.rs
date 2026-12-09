@@ -158,9 +158,10 @@ fn lists_tools_adds_a_clip_and_renders_a_frame() {
     assert_ne!(response["result"]["isError"], true, "{response}");
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
     let result: Value = serde_json::from_str(text).unwrap();
-    let base64 = result["base64"]
+    assert!(result.get("base64").is_none(), "{result}");
+    let base64 = response["result"]["content"][1]["data"]
         .as_str()
-        .expect("render_frame must return base64");
+        .expect("render_frame must return an inline image block");
     let decoded = base64_decode(base64);
     assert_eq!(&decoded[..8], b"\x89PNG\r\n\x1a\n");
 
@@ -205,6 +206,25 @@ fn call(
     assert!(response.get("error").is_none(), "{response}");
     assert_ne!(response["result"]["isError"], true, "{response}");
     serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// Call a tool that returns an inline PNG image block and decode its bytes.
+fn call_png(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    name: &str,
+    arguments: impl serde::Serialize,
+) -> Vec<u8> {
+    send(
+        stdin,
+        10,
+        "tools/call",
+        json!({"name": name, "arguments": arguments}),
+    );
+    let response = recv(stdout);
+    assert!(response.get("error").is_none(), "{response}");
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    base64_decode(response["result"]["content"][1]["data"].as_str().unwrap())
 }
 
 fn empty_project(dir: &Path) -> std::path::PathBuf {
@@ -290,23 +310,19 @@ fn math_reveal_renders_visible_plugin_outlines_and_graph_is_added() {
         "add_math",
         json!({"latex":"x^2 + y^2 = z^2","size":32,"x":160,"y":90,"duration_ms":2000,"reveal_duration_ms":1000}),
     );
-    let first = call(
+    let first = call_png(
         &mut stdin,
         &mut stdout,
         "render_frame",
         json!({"time_ms":0,"width":320,"height":180}),
     );
-    let last = call(
+    let last = call_png(
         &mut stdin,
         &mut stdout,
         "render_frame",
         json!({"time_ms":1500,"width":320,"height":180}),
     );
-    let decode = |value: &Value| {
-        image::load_from_memory(&base64_decode(value["base64"].as_str().unwrap()))
-            .unwrap()
-            .to_rgba8()
-    };
+    let decode = |bytes: &[u8]| image::load_from_memory(bytes).unwrap().to_rgba8();
     let first = decode(&first);
     let last = decode(&last);
     assert!(
