@@ -900,6 +900,65 @@ impl Editor {
                     });
                 });
             }
+            // A Select-tool trim in progress on the top timeline row's clip, so
+            // documentation captures show the live trim readout pill in the timeline
+            // header with the trimmed clip still in frame.
+            "trim-readout" => {
+                let visual: Vec<_> = self
+                    .project
+                    .tracks()
+                    .iter()
+                    .flat_map(|track| track.clips().values())
+                    .filter(|clip| !matches!(clip.kind, ClipKind::Audio(_)))
+                    .cloned()
+                    .collect();
+                if let Some(clip) = visual.last() {
+                    self.select_only(clip.id, cx);
+                    self.gesture = Some(TimelineGesture::Trim(TrimDrag {
+                        tool: Tool::Select,
+                        pointer_origin: clip.range.end,
+                        clip_id: clip.id,
+                        edge: TrimEdge::Right,
+                        origin_start: clip.range.start,
+                        origin_end: clip.range.end,
+                        origin_source_offset: clip.source_offset,
+                        current: Time(clip.range.end.0 + TICKS_PER_SECOND / 2),
+                        ripple: false,
+                    }));
+                }
+            }
+            // A keyframe diamond mid-drag on the top timeline row's clip, so
+            // documentation captures show the keyframe-drag readout and the keyframe
+            // lane line with the dragged diamond in frame.
+            "keyframe-drag" => {
+                let animated: Vec<_> = self
+                    .project
+                    .tracks()
+                    .iter()
+                    .flat_map(|track| track.clips().values())
+                    .filter(|clip| !clip.animations.is_empty())
+                    .cloned()
+                    .collect();
+                if let Some(clip) = animated.last()
+                    && let Some((target, first)) = clip.animations.iter().find_map(|animation| {
+                        animation
+                            .keys
+                            .keys()
+                            .keys()
+                            .next()
+                            .map(|time| (animation.target.clone(), *time))
+                    })
+                {
+                    self.select_only(clip.id, cx);
+                    self.keyframe_drag = Some(KeyframeDrag {
+                        clip_id: clip.id,
+                        target,
+                        clip_start: clip.range.start,
+                        origin: first,
+                        current: Time(first.0 + TICKS_PER_SECOND),
+                    });
+                }
+            }
             // The Export, Preferences and Project settings dialogs (opened on the
             // next turn, once the window's `Root` hosts the layers).
             "export" | "preferences" | "settings" => {
@@ -914,7 +973,7 @@ impl Editor {
                 });
             }
             _ => eprintln!(
-                "unknown screenshot panel {panel:?}; expected markers, autocut, duck, plugins, plugins-browse, media, record, titles, effects, elements, math, select-image, select-video, select-audio, select-text, select-shapes, select-latex, select-graph, export, preferences or settings"
+                "unknown screenshot panel {panel:?}; expected markers, autocut, duck, plugins, plugins-browse, media, record, titles, effects, elements, math, select-image, select-video, select-audio, select-text, select-shapes, select-latex, select-graph, trim-readout, keyframe-drag, export, preferences or settings"
             ),
         }
     }

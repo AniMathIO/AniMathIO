@@ -129,6 +129,9 @@ jobs:
           capture "13-library-titles.png"        "1920x1080" 14 "$crop_1080" "--screenshot-panel=titles" "$sample"
           capture "14-library-effects.png"       "1920x1080" 12 "$crop_1080" "--screenshot-panel=effects" "$sample"
           capture "15-library-plugins.png"       "1920x1080" 12 "$crop_1080" "--screenshot-panel=plugins" "$sample"
+          capture "16-trim-readout.png"          "1920x1080" 12 "$crop_1080" "--screenshot-panel=trim-readout" "$sample"
+          capture "17-keyframe-drag.png"         "1920x1080" 12 "$crop_1080" "--screenshot-panel=keyframe-drag" "$sample"
+          capture "18-library-720p.png"          "1280x720"  12 ""           "--screenshot-panel=media" "$sample"
       - name: Upload UX screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -8,10 +8,13 @@ Desktop workflows, controls and examples for AniMathIO 2. See also the
 1. **Start a project.** On the launcher press Enter for a 1080p 16:9 canvas, pick another
    format tile, or open a template. Dropping media files on the launcher creates a project
    around them.
-2. **Add something.** In **Library → Media** click **Import media** (Ctrl/Cmd+I) and click or
-   drag a card onto the timeline. In **Elements** pick Text, LaTeX, a shape or a graph and press
-   **Add**; new elements land on a free layer above the media at the playhead. An empty
-   timeline row says what can be dropped there.
+2. **Add something.** On an empty project the viewer offers the three first steps as buttons:
+   **Add LaTeX…**, **Add text** and **Import media…**. In **Library → Media** click
+   **Import media** (Ctrl/Cmd+I) and click or drag a card onto the timeline; on a project
+   without tracks, clicking or dropping media creates one and selects the placed clip. In
+   **Elements** pick Text, LaTeX, a shape or a graph and press **Add**; new elements land on a
+   free layer above the media at the playhead. An empty timeline row says what can be dropped
+   there.
 3. **Edit on the timeline.** Drag a clip to move it, drag an edge to trim, move the playhead and
    press Ctrl/Cmd+K to split. Splitting with the playhead outside every clip shows a hint instead
    of doing nothing. Ctrl/Cmd+Z undoes any of it.
@@ -21,7 +24,9 @@ Desktop workflows, controls and examples for AniMathIO 2. See also the
    says there is nothing to export yet; an in/out or custom range that is empty or outside the
    project is explained in the dialog.
 
-![A new empty project with the viewer and timeline hints](../docs/screenshots/editor-empty-project.png)
+![A new empty project with the viewer quick actions and timeline hint](../docs/screenshots/editor-empty-project.png)
+
+![The empty-viewer quick actions: Add LaTeX…, Add text and Import media…](../docs/screenshots/editor-quick-actions.png)
 
 In the inspector, Enter commits a value and returns the keyboard to the timeline (Space plays,
 Delete removes clips again); Escape drops an unsaved edit and returns too. In multi-line fields (text content, LaTeX source)
@@ -42,15 +47,17 @@ columns at the default width and three in a wide dock.
 
 | Tab | Contents and actions |
 | --- | --- |
-| **Media** | Imported assets only. Search names, filter All/Video/Images/Audio, switch grid/list, import using the Library + button, click to place or drag to the timeline. |
+| **Media** | Imported assets only. Search names, filter All/Video/Images/Audio, switch grid/list, import with the header + button, click to place or drag to the timeline. |
 | **Elements** | Text & formulas (LaTeX, Text), Shapes & geometry (points, lines, vectors, polygons, circles, ellipses), Graphs & grids (plots, Cartesian and polar grids). Click a card or press Enter/Space to configure; + adds defaults; drag its preview to the timeline. More shapes retains the generic Shapes source for rectangles, stars and arrows. Third-party clip sources appear under Plugins in this tab. |
-| **Titles** | Title compositions and caption presets. Double-click or Enter/Space adds at the playhead; drag to place on the timeline. Linked text fields remain editable in the inspector. |
+| **Titles** | Title compositions and caption presets. Double-click, the card's + button or Enter/Space adds at the playhead; drag to place on the timeline. Linked text fields remain editable in the inspector. |
 | **Effects** | While no clip is selected a hint says to select one first. Video effects (including Clipped slide), audio effects, one-second transitions/fades, animation presets grouped by In/Out/Emphasis, and Write on for a selected LaTeX clip. Effects still drag onto clips; clicking or Enter/Space applies to the selection. Transition buttons apply to selected clips. |
 | **Plugins** | Installed first-party and community plugins, the Community plugins switch, live Enable/Remove controls, Install from file (the + button), and Browse with search, verified installs and explicit updates. First-party plugins stay enabled. Load failures are listed here too. |
 
 Animation presets read the **Preset options** row above their buttons (inspector →
 Animations, and the top of Effects → Animations): click an option such as Direction (left,
-right, top, bottom), Mask each character or Easing to cycle it, then apply the preset. The
+right, top, bottom), Mask each character or Easing to cycle it, then apply the preset.
+The Library header + follows the tab: **Import media** on Media, **Add LaTeX…** on Elements,
+and **Install plugin** on Plugins. The
 choice applies to every preset that has that option. **Clipped slide In/Out** works on any
 clip and slides it from its own edge, hidden outside its bounds; **Character slide In/Out**
 does the same for text one character at a time, keeping the wrapped layout. Clipped slide adds a Clipped slide effect to the clip (Effects → Video effects; its
@@ -266,10 +273,9 @@ no AI requests; they keep taking LaTeX directly.
 ## Editor gallery
 
 The editor shell (dark theme, Media library, viewer
-with transport controls, resizable inspector and vertically scrolling timeline;
-the screenshots of this view and of the timeline are current, while some other
-gallery images below predate the Library reorganization and still show the
-2.1.0 tab names):
+with transport controls, resizable inspector and vertically scrolling timeline),
+refreshed for 2.10 (a few later gallery images such as multi-selection and the
+export queue still predate it):
 
 ![AniMathIO 2 editor](../docs/screenshots/editor-main.png)
 
@@ -352,9 +358,9 @@ the same on 16:9 and 9:16.
 transform gizmo: drag inside to move (snapping to the canvas centre and edges, with
 accent guide lines), drag a corner or edge handle to scale (Shift keeps the aspect
 ratio), drag the handle above the box to rotate (Shift snaps to 15 degrees). For text, formulas
-and shapes the box hugs what the clip draws, not the whole canvas. A small
-pill shows the live values. A drag previews without touching the history and lands as
-one undo step on release. The viewer header has the zoom menu, safe-area, rule-of-thirds
+and shapes the box hugs what the clip draws, not the whole canvas. A drag previews without touching the history and lands as
+one undo step on release. A small pill shows the live values in the inspector's units:
+percent for position and scale, degrees for rotation. The viewer header has the zoom menu, safe-area, rule-of-thirds
 and checkerboard toggles. The transport shows a large timecode (click it to type one),
 prev/next edit, frame step, the circular play button, loop, the shuttle-speed badge,
 the duration and a monitor-only volume (it never changes export). Inspector sections are
@@ -372,7 +378,19 @@ canvas edge, whatever unit the clip stores them in; colors read `#rrggbb` (the a
 only when it is not `ff`). Drag a field label (Shift = fine, Ctrl =
 coarse) or the grip beside a value to scrub it as one undo step; 0 to 1 parameters also get a slider;
 every animatable property (numbers, colors, points) has a keyframe diamond with previous/next-key
-arrows; text, choices and switches have none. The
+arrows visible at rest; text, choices and switches have none. Tooltips on the diamond spell out the
+implicit auto-keying (once a property is keyed, an edit at another playhead time adds a keyframe
+there). While the selected clip is animated, an **Auto-keying** bar under the inspector header
+names how many properties key automatically and carries clip-wide previous/next keyframe buttons,
+`[` and `]` jump between the selected clip's keyframes from the timeline, viewer or inspector, and
+the Animations section sits above Speed and Effects. The timeline draws a lane line through the
+selected clip's keyframe diamonds, and dragging a keyframe shows its time in the header readout.
+
+![Inspector keyframe diamonds with previous/next arrows and the Auto-keying bar](../docs/screenshots/editor-keyframe-inspector.png)
+
+![Timeline keyframe diamonds on the lane line, with a keyframe mid-drag](../docs/screenshots/editor-keyframe-timeline.png)
+
+The
 Media tab of the Library offers a grid or list, a search field, kind filter chips, per-card type
 badges, duration and resolution, audio waveforms, and hover-scrubbing of video posters.
 
@@ -394,7 +412,12 @@ cyan line. The additional edit tools preserve source intervals (Rate Stretch),
 shift source in/out (Slip), compensate touching neighbours (Slide) or move a shared
 edit point (Rolling Edit). These edge tools also work at the fade-handle corners.
 Each drag is one undo step; the floating readout shows
-the delta, speed and source timecodes. Equals/minus zooms and backslash fits the timeline.
+the delta, speed and source timecodes, and Select and Ripple trims plus plain clip moves show
+duration and offset the same way.
+
+![A Select trim in progress, with the live duration and offset readout](../docs/screenshots/editor-trim-readout.png)
+
+Equals/minus zooms and backslash fits the timeline.
 Shift+Left/Right steps the playhead five frames; Ctrl/Cmd+Shift+K adds edits on all unlocked tracks.
 Q and W ripple-trim the previous/next edit to the playhead, Ctrl/Cmd+D applies the default
 transition (1 s fades) to the selection, Ctrl/Cmd+Shift+D to audio clips and Shift+D to both,
@@ -413,7 +436,7 @@ with small tracks. Library, Inspector and Timeline show a thin scrollbar wheneve
 when the Library is too narrow for tab labels, its header names the active tab.
 
 Export opens a form with a Format selector (MP4 with H.264 + AAC, the default, or WebM with VP9 +
-Opus; switching it rewrites a `.mp4`/`.webm` extension in the path, and WebM carries no chapters), a path chooser, whole/in-out/custom range and shared
+Opus; switching it rewrites a `.mp4`/`.webm` extension in the path, and WebM carries no chapters), a path chooser, a whole/in-out/custom Range segmented control and shared
 `youtube_1080p`, `youtube_4k`, `shorts_vertical`, `square` and `portrait` presets (30 fps, CRF 18).
 Presets apply to an export snapshot, keeping project settings unchanged. Existing
 files require confirmation. Exports never block the editor: "Add to queue" or "Export"
