@@ -26,7 +26,7 @@ pub(super) struct ViewerState {
     ink_queries: InkQueries,
     /// The clip under the pointer and its on-canvas box, drawn as a faint
     /// outline before a click selects it. Empty while playing or dragging.
-    hover: Option<(ClipId, Transform)>,
+    pub(super) hover: Option<(ClipId, Transform)>,
     pub grid: bool,
     pub checker: bool,
     drag: Option<GizmoDrag>,
