@@ -238,12 +238,7 @@ impl CommunityStore {
             .map_err(|error| CommunityError::Settings(error.to_string()))?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         file.write_all(&bytes)?;
-        let temp_path = file.into_temp_path();
-        retry_transient_file_lock(|| {
-            temp_path
-                .persist(&self.settings_path)
-                .map_err(io::Error::from)
-        })?;
+        persist_with_retry(file, &self.settings_path)?;
         Ok(())
     }
 
@@ -412,8 +407,7 @@ impl CommunityStore {
         let target = self.dir.join(format!("{}.amplugin", manifest.id));
         let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
         file.write_all(bytes)?;
-        let temp_path = file.into_temp_path();
-        retry_transient_file_lock(|| temp_path.persist(&target).map_err(io::Error::from))?;
+        persist_with_retry(file, &target)?;
         // A hand-dropped copy under another name would load as a duplicate.
         for old in &existing {
             if old.path != target {
@@ -531,6 +525,22 @@ fn retry_transient_file_lock<T>(mut operation: impl FnMut() -> io::Result<T>) ->
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Atomically move `file` over `target`, retrying transient Windows file locks. `persist`
+/// consumes the temporary path and hands it back on failure, so each retry reuses that copy;
+/// if every attempt fails, dropping it removes the temporary file.
+fn persist_with_retry(file: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    let mut pending = Some(file.into_temp_path());
+    retry_transient_file_lock(|| {
+        let Some(temp_path) = pending.take() else {
+            return Err(io::Error::other("temporary file already persisted"));
+        };
+        temp_path.persist(target).map_err(|failure| {
+            pending = Some(failure.path);
+            failure.error
+        })
+    })
 }
 
 /// Whether the file name `<id>.amplugin` would name a Windows device (`CON`, `NUL`, `COM1`, ...),
