@@ -118,7 +118,7 @@ fn main() {
             let window_bounds =
                 window_state::initial_window_bounds(saved, display_bounds, min_size);
             editor::actions::init(cx);
-            cx.open_window(
+            let open = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(window_bounds),
                     display_id: display.map(|display| display.id()),
@@ -151,8 +151,18 @@ fn main() {
                     // (select, colour picker) render into.
                     cx.new(|cx| gpui_component::Root::new(view, window, cx))
                 },
-            )
-            .detach_and_log_err(cx);
+            );
+            // gpui 0.3.16 opens windows asynchronously. Without a window there is nothing
+            // to interact with, so a failure exits instead of leaving an invisible process.
+            cx.spawn(async move |cx| {
+                if let Err(error) = open.await {
+                    eprintln!("error: could not open the editor window: {error:#}");
+                    cx.update(|cx| {
+                        cx.quit();
+                    });
+                }
+            })
+            .detach();
 
             cx.activate(true);
         });
