@@ -18,9 +18,9 @@ use crate::timeline;
 /// 0 and 2 s. Used for the handler-level tests, which need no visible row.
 const IMAGE: ClipId = ClipId(2);
 /// The sample's text clip: display row 0, so clicks on it always land inside the
-/// scrolled track viewport (the dock caps that viewport well below the window height).
+/// scrolled track viewport (the dock caps that viewport well below the window height);
+/// its own keys animate Opacity at 0 and 2 s, so it is keyed too.
 const TEXT: ClipId = ClipId(6);
-/// Its own keys animate Opacity at 0 and 2 s, so it is keyed too.
 
 /// A linear key at `ms` on `clip`'s transform `property`.
 fn add_key(project: &mut Project, clip: ClipId, property: TransformProperty, ms: i64, value: f64) {
