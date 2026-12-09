@@ -106,6 +106,7 @@ impl Editor {
         self.dirty = true;
         self.next_id = self.next_id.max(next_id(&self.project));
         self.prune_selection();
+        self.prune_expanded_keyframes();
         self.marker_selection = crate::marker_edit::existing(&self.project, &self.marker_selection);
         self.sync_audio(cx);
         let time = self.current_render_time();

@@ -157,6 +157,18 @@ impl Editor {
             });
             return;
         }
+        // The expanded per-property panel is a popover over the tracks below its clip:
+        // its diamonds come first, and any other press inside it is swallowed, so it
+        // never reaches (selects, moves, trims, cuts, fades) a hidden clip underneath.
+        if let Some(selection) = self.hit_property_row(&layout, x, y) {
+            self.start_keyframe_drag(selection, cx);
+            return;
+        }
+        if self.inside_expanded_panel(&layout, x, y) {
+            self.selected_keyframe = None;
+            cx.notify();
+            return;
+        }
         if self.tool == Tool::Blade {
             let at = timeline::drop_start(&layout, &self.project, x, self.position, self.snapping);
             self.snap_line = self
@@ -234,20 +246,7 @@ impl Editor {
             return;
         }
         if !edge_tool && let Some(selection) = self.hit_keyframe(&layout, x, y) {
-            let clip = self.find_clip(selection.clip_id).cloned();
-            self.select_only(selection.clip_id, cx);
-            self.selected_field = None;
-            self.selected_keyframe = Some(selection.clone());
-            if let Some(clip) = clip {
-                self.keyframe_drag = Some(KeyframeDrag {
-                    clip_id: selection.clip_id,
-                    target: selection.target.clone(),
-                    clip_start: clip.range.start,
-                    origin: selection.time,
-                    current: selection.time,
-                });
-            }
-            cx.notify();
+            self.start_keyframe_drag(selection, cx);
             return;
         }
         let secondary = event.modifiers.secondary(cx);
@@ -348,14 +347,39 @@ impl Editor {
         }));
     }
 
+    /// Select a pressed keyframe and start dragging it; the release commits one
+    /// `MoveKeyframe` when the key moved.
+    fn start_keyframe_drag(&mut self, selection: KeyframeSelection, cx: &mut Context<Self>) {
+        let clip_start = self
+            .find_clip(selection.clip_id)
+            .map(|clip| clip.range.start);
+        self.select_only(selection.clip_id, cx);
+        self.selected_field = None;
+        if let Some(clip_start) = clip_start {
+            self.keyframe_drag = Some(KeyframeDrag {
+                clip_id: selection.clip_id,
+                target: selection.target.clone(),
+                clip_start,
+                origin: selection.time,
+                current: selection.time,
+            });
+        }
+        self.selected_keyframe = Some(selection);
+        cx.notify();
+    }
+
     /// The fade handle under a canvas-relative point, for the selected or hovered
-    /// clip only (the same clips that draw handles).
+    /// clip only (the same clips that draw handles). A point inside the expanded
+    /// per-property panel covers the clips below it, so it never hits their handles.
     pub(super) fn hit_fade_handle(
         &self,
         layout: &TimelineLayout,
         x: f32,
         y: f32,
     ) -> Option<(ClipId, FadeEdge)> {
+        if self.inside_expanded_panel(layout, x, y) {
+            return None;
+        }
         for (row, track) in timeline::display_tracks(&self.project)
             .into_iter()
             .enumerate()
@@ -447,14 +471,8 @@ impl Editor {
         x: f32,
         y: f32,
     ) -> Option<KeyframeSelection> {
-        let selected = self.selected?;
-        if self.selected_ids().len() > 1 || !self.expanded_keyframes.contains(&selected) {
-            return None;
-        }
-        let (row, clip) = timeline::display_tracks(&self.project)
-            .into_iter()
-            .enumerate()
-            .find_map(|(row, track)| track.clips().get(&selected).map(|clip| (row, clip)))?;
+        let (row, clip) = self.expanded_clip()?;
+        let selected = clip.id;
         let keyed: Vec<_> = clip
             .animations
             .iter()
@@ -483,6 +501,45 @@ impl Editor {
             }
         }
         found
+    }
+
+    /// The selected clip and its display row while its per-property rows are expanded
+    /// (it is alone in the selection and keyed).
+    fn expanded_clip(&self) -> Option<(usize, &Clip)> {
+        let selected = self.selected?;
+        if self.selected_ids().len() > 1 || !self.expanded_keyframes.contains(&selected) {
+            return None;
+        }
+        timeline::display_tracks(&self.project)
+            .into_iter()
+            .enumerate()
+            .find_map(|(row, track)| track.clips().get(&selected).map(|clip| (row, clip)))
+    }
+
+    /// Canvas-relative rectangle `(x0, y0, x1, y1)` of the expanded per-property panel,
+    /// while one is painted.
+    pub(super) fn expanded_panel(&self, layout: &TimelineLayout) -> Option<(f32, f32, f32, f32)> {
+        let (row, clip) = self.expanded_clip()?;
+        let keyed = clip
+            .animations
+            .iter()
+            .filter(|animation| !animation.keys.keys().is_empty())
+            .count();
+        keyframe_rows_rect(layout, row, clip.range.start, clip.range.end, keyed)
+    }
+
+    /// Whether a canvas-relative point lies inside the expanded per-property panel. The
+    /// panel is a popover: every press inside it belongs to it, never to the tracks below.
+    pub(super) fn inside_expanded_panel(&self, layout: &TimelineLayout, x: f32, y: f32) -> bool {
+        self.expanded_panel(layout)
+            .is_some_and(|(x0, y0, x1, y1)| x >= x0 && x <= x1 && y >= y0 && y <= y1)
+    }
+
+    /// Height of the scrollable track content: every track, grown while an expanded
+    /// panel hangs below the last one so the whole panel can be seen and clicked.
+    pub(super) fn timeline_content_height(&self, keyframe_panel_bottom: Option<f32>) -> f32 {
+        let tracks = self.project.tracks().len() as f32 * self.dock.track_height.pixels();
+        keyframe_panel_bottom.map_or(tracks, |bottom| tracks.max(bottom - ruler_height()))
     }
 
     /// The selected clip's disclosure triangle under a canvas-relative point, when it
@@ -519,6 +576,39 @@ impl Editor {
             .then_some(selected)
     }
 
+    /// A per-property row's label; an effect parameter is prefixed with its effect's
+    /// display name, so two effects' same-named parameters stay distinguishable.
+    fn keyframe_row_label(&self, clip: &Clip, target: &Target) -> String {
+        let effect_name = match target {
+            Target::Effect { effect, .. } => clip
+                .effects
+                .iter()
+                .chain(&clip.audio_effects)
+                .find(|instance| instance.id == *effect)
+                .map(|instance| self.effect_label(&instance.plugin, &instance.effect)),
+            _ => None,
+        };
+        keyframe_target_label(target, effect_name.as_deref())
+    }
+
+    /// Forget expanded rows of clips that no longer exist or lost their last key, so a
+    /// clip that is keyed again (or an id reused by undo) never reopens by itself.
+    pub(super) fn prune_expanded_keyframes(&mut self) {
+        let keep: BTreeSet<ClipId> = self
+            .expanded_keyframes
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.find_clip(*id).is_some_and(|clip| {
+                    clip.animations
+                        .iter()
+                        .any(|animation| !animation.keys.keys().is_empty())
+                })
+            })
+            .collect();
+        self.expanded_keyframes = keep;
+    }
+
     /// Show or hide a clip's per-property keyframe rows. View state only: the set is
     /// never saved with the project, and a collapsed clip is the default.
     pub(super) fn toggle_keyframe_rows(&mut self, clip_id: ClipId, cx: &mut Context<Self>) {
@@ -536,7 +626,12 @@ impl Editor {
     ) {
         let (x, y) = self.timeline_relative(event.position);
         let layout = self.current_layout();
-        let hovered = timeline::hit_test(&layout, &self.project, x, y).map(|hit| hit.clip);
+        // The expanded panel covers the clips below it: they are not hovered through it.
+        let hovered = if self.inside_expanded_panel(&layout, x, y) {
+            None
+        } else {
+            timeline::hit_test(&layout, &self.project, x, y).map(|hit| hit.clip)
+        };
         if hovered != self.hovered_clip {
             self.hovered_clip = hovered;
             cx.notify();
@@ -897,6 +992,9 @@ impl Editor {
             self.select_only(selection.clip_id, cx);
             self.selected_keyframe = Some(selection.clone());
             self.context_menu = Some(ContextMenu::Keyframe(selection));
+        } else if self.inside_expanded_panel(&layout, x, y) {
+            // The panel covers the clips below it: no menu for a hidden clip.
+            self.context_menu = None;
         } else if let Some(hit) = timeline::hit_test(&layout, &self.project, x, y) {
             // Right-clicking a member keeps the whole selection for the menu.
             let current = self.selected_ids();
@@ -1172,7 +1270,7 @@ impl Editor {
                             continue;
                         }
                         keyframe_rows.push(KeyframeRowPaint {
-                            label: keyframe_target_label(&animation.target).into(),
+                            label: self.keyframe_row_label(clip, &animation.target).into(),
                             keys,
                         });
                     }
@@ -1289,6 +1387,7 @@ impl Editor {
         TimelineSnapshot {
             duration,
             rows: self.project.tracks().len(),
+            keyframe_panel_bottom: self.expanded_panel(&layout).map(|(.., y1)| y1),
             clips,
             overview,
             transitions,
@@ -1374,7 +1473,7 @@ impl Editor {
         let overview = snapshot.overview.clone();
         let overview_rows = snapshot.rows;
         let duration = snapshot.duration;
-        let content_height = self.project.tracks().len() as f32 * self.dock.track_height.pixels();
+        let content_height = self.timeline_content_height(snapshot.keyframe_panel_bottom);
         let pool_dragging = self.pool_drag.is_some();
 
         div()

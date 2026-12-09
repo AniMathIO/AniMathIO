@@ -141,7 +141,11 @@ pub(super) fn paint_timeline(
             paint_clip(bounds, &layout, clip, &snapshot.waveform_paths, window, cx);
         });
     }
-    // Expanded clips' per-property keyframe panels paint over the tracks below them.
+    for transition in snapshot.transitions.iter().filter(|_| !ruler_part) {
+        paint_transition(bounds, &layout, transition, window, cx);
+    }
+    // Expanded clips' per-property keyframe panels paint over the tracks below them,
+    // their clips and transitions included.
     for clip in snapshot
         .clips
         .iter()
@@ -150,9 +154,6 @@ pub(super) fn paint_timeline(
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             paint_keyframe_rows(bounds, &layout, clip, window, cx);
         });
-    }
-    for transition in snapshot.transitions.iter().filter(|_| !ruler_part) {
-        paint_transition(bounds, &layout, transition, window, cx);
     }
     if let Some((left, top, right, bottom)) = snapshot.marquee.filter(|_| !ruler_part) {
         let band = Bounds::from_corners(
@@ -616,8 +617,9 @@ pub(super) fn keyframe_row_center_y(panel_y0: f32, index: usize) -> f32 {
 }
 
 /// The row label for an animated target: the inspector's transform names, or the named
-/// parameter (gain shown as the inspector's "Gain"), or an effect parameter's own name.
-pub(super) fn keyframe_target_label(target: &Target) -> String {
+/// parameter (gain shown as the inspector's "Gain"), or an effect parameter as
+/// "Effect: param" (just the parameter when the effect's name is unknown).
+pub(super) fn keyframe_target_label(target: &Target, effect_name: Option<&str>) -> String {
     match target {
         Target::Transform(TransformProperty::X) => "Position X".into(),
         Target::Transform(TransformProperty::Y) => "Position Y".into(),
@@ -627,7 +629,10 @@ pub(super) fn keyframe_target_label(target: &Target) -> String {
         Target::Transform(TransformProperty::Opacity) => "Opacity".into(),
         Target::Param(name) if name == "gain" => "Gain".into(),
         Target::Param(name) => name.clone(),
-        Target::Effect { param, .. } => param.clone(),
+        Target::Effect { param, .. } => match effect_name {
+            Some(name) => format!("{name}: {param}"),
+            None => param.clone(),
+        },
     }
 }
 

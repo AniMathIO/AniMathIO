@@ -3,11 +3,15 @@
 
 use gpui::{Modifiers, point, px};
 
-use super::fixtures::{MS, sample};
+use animathio_core::{AssetMap, Clip, ClipKind, TimeRange, Track, TrackId};
+
+use super::fixtures::{MS, PAIR_FIRST, sample, voice_pair};
 use super::{
-    BTreeSet, ClipId, Command, Editor, EffectId, Interpolation, KeyframeDrag, Project, Target,
-    TestAppContext, Time, TransformProperty, Ui,
+    BTreeSet, ClipId, Command, Editor, EffectId, Interpolation, KeyframeDrag, KeyframeSelection,
+    Project, Target, TestAppContext, Time, TransformProperty, Ui,
 };
+use crate::editor::FADE_HANDLE_INSET;
+use crate::editor::actions::{Redo, Undo};
 use crate::editor::support::{
     KEYFRAME_PANEL_PAD, KEYFRAME_ROW_HEIGHT, KEYFRAME_ROWS_GAP, KEYFRAME_ROWS_MIN_WIDTH,
     keyframe_row_center_y, keyframe_rows_rect, keyframe_target_label,
@@ -324,42 +328,338 @@ fn the_disclosure_triangle_hit_band_toggles(cx: &mut TestAppContext) {
 #[gpui::test]
 fn property_labels_name_the_inspector_fields(_cx: &mut TestAppContext) {
     assert_eq!(
-        keyframe_target_label(&Target::Transform(TransformProperty::X)),
+        keyframe_target_label(&Target::Transform(TransformProperty::X), None),
         "Position X"
     );
     assert_eq!(
-        keyframe_target_label(&Target::Transform(TransformProperty::Y)),
+        keyframe_target_label(&Target::Transform(TransformProperty::Y), None),
         "Position Y"
     );
     assert_eq!(
-        keyframe_target_label(&Target::Transform(TransformProperty::ScaleX)),
+        keyframe_target_label(&Target::Transform(TransformProperty::ScaleX), None),
         "Scale X"
     );
     assert_eq!(
-        keyframe_target_label(&Target::Transform(TransformProperty::ScaleY)),
+        keyframe_target_label(&Target::Transform(TransformProperty::ScaleY), None),
         "Scale Y"
     );
     assert_eq!(
-        keyframe_target_label(&Target::Transform(TransformProperty::Rotation)),
+        keyframe_target_label(&Target::Transform(TransformProperty::Rotation), None),
         "Rotation"
     );
     assert_eq!(
-        keyframe_target_label(&Target::Transform(TransformProperty::Opacity)),
+        keyframe_target_label(&Target::Transform(TransformProperty::Opacity), None),
         "Opacity"
     );
     assert_eq!(
-        keyframe_target_label(&Target::Param("gain".to_owned())),
+        keyframe_target_label(&Target::Param("gain".to_owned()), None),
         "Gain"
     );
     assert_eq!(
-        keyframe_target_label(&Target::Param("amplitude".to_owned())),
+        keyframe_target_label(&Target::Param("amplitude".to_owned()), None),
         "amplitude"
     );
     assert_eq!(
-        keyframe_target_label(&Target::Effect {
-            effect: EffectId(7),
-            param: "amount".into(),
-        }),
+        keyframe_target_label(
+            &Target::Effect {
+                effect: EffectId(7),
+                param: "amount".into(),
+            },
+            None
+        ),
         "amount"
     );
+    // A known effect prefixes its display name: two effects' "radius" rows differ.
+    let radius = Target::Effect {
+        effect: EffectId(7),
+        param: "radius".into(),
+    };
+    assert_eq!(keyframe_target_label(&radius, Some("Blur")), "Blur: radius");
+    assert_eq!(keyframe_target_label(&radius, Some("Glow")), "Glow: radius");
+}
+
+/// A second audio track under [`voice_pair`]'s, holding [`BELOW`] at the same time.
+const BELOW_TRACK: TrackId = TrackId(4);
+/// The clip under [`PAIR_FIRST`] (0–2 s on display row 1), hidden by its expanded panel.
+const BELOW: ClipId = ClipId(22);
+
+/// [`voice_pair`] plus a track below it with [`BELOW`] under [`PAIR_FIRST`], whose
+/// Position X keys at 0 and 1 s give it a one-row panel over [`BELOW`].
+fn stacked() -> (Project, AssetMap) {
+    let (mut project, assets) = voice_pair();
+    let tone = assets.keys().next().expect("the tone asset").clone();
+    Command::Batch {
+        commands: vec![
+            Command::AddTrack {
+                track: Track::new(BELOW_TRACK, "Below"),
+                index: 1,
+            },
+            Command::AddClip {
+                track: BELOW_TRACK,
+                clip: Clip::new(
+                    BELOW,
+                    ClipKind::Audio(tone),
+                    TimeRange::new(Time(0), Time(2000 * MS)).expect("range"),
+                ),
+            },
+        ],
+    }
+    .apply(&mut project)
+    .expect("stacked project");
+    add_key(&mut project, PAIR_FIRST, TransformProperty::X, 0, 0.5);
+    add_key(&mut project, PAIR_FIRST, TransformProperty::X, 1000, 0.25);
+    (project, assets)
+}
+
+/// The snapshot's expanded-panel bottom edge, which the track content grows to.
+fn snapshot_panel_bottom(ui: &mut Ui) -> Option<f32> {
+    ui.cx.update(|_, cx| {
+        ui.editor
+            .read(cx)
+            .build_timeline_snapshot(cx)
+            .keyframe_panel_bottom
+    })
+}
+
+/// `clip`'s key times for one transform property, clip-local.
+fn key_times(ui: &Ui, clip: ClipId, property: TransformProperty) -> Vec<Time> {
+    ui.read(|e| {
+        e.find_clip(clip)
+            .expect("the clip")
+            .animations
+            .iter()
+            .find(|animation| animation.target == Target::Transform(property))
+            .map(|animation| animation.keys.keys().keys().copied().collect())
+            .unwrap_or_default()
+    })
+}
+
+#[gpui::test]
+fn a_panel_below_the_last_track_grows_the_canvas_and_takes_clicks(cx: &mut TestAppContext) {
+    // A single-track project: the clip is on the bottom (and only) track, so its whole
+    // panel hangs below the last track.
+    let (mut project, assets) = voice_pair();
+    add_key(&mut project, PAIR_FIRST, TransformProperty::X, 250, 0.5);
+    add_key(
+        &mut project,
+        PAIR_FIRST,
+        TransformProperty::Rotation,
+        1000,
+        0.25,
+    );
+    let mut ui = Ui::open(cx, project, assets);
+    expand(&mut ui, PAIR_FIRST);
+    let (_, y0, _, y1) = panel(&ui, PAIR_FIRST);
+    let bottom = snapshot_panel_bottom(&mut ui);
+    assert_eq!(bottom, Some(y1));
+    ui.read(|e| {
+        let layout = e.current_layout();
+        let tracks = e.project.tracks().len() as f32 * e.dock.track_height.pixels();
+        assert!(
+            y1 - layout.ruler_height > tracks,
+            "the panel ends below the track"
+        );
+        // The scrollable content grows to the panel's bottom edge, so it is painted and
+        // receives the pointer.
+        let content = e.timeline_content_height(bottom);
+        assert!((content - (y1 - layout.ruler_height)).abs() < 0.001);
+    });
+    // The Rotation row is the panel's second, entirely below the track: a click on its
+    // diamond selects that key.
+    let (canvas_x, canvas_y) = ui.read(|e| {
+        let layout = e.current_layout();
+        (
+            timeline::time_to_x(&layout, Time(1000 * MS)),
+            keyframe_row_center_y(y0, 1),
+        )
+    });
+    ui.click(canvas_point(&ui, canvas_x, canvas_y), Modifiers::default());
+    assert_eq!(
+        ui.read(|e| e.selected_keyframe.clone()),
+        Some(KeyframeSelection {
+            clip_id: PAIR_FIRST,
+            target: Target::Transform(TransformProperty::Rotation),
+            time: Time(1000 * MS),
+        })
+    );
+    // Collapsing gives the space back.
+    ui.update(|e, _, cx| e.toggle_keyframe_rows(PAIR_FIRST, cx));
+    assert_eq!(snapshot_panel_bottom(&mut ui), None);
+    ui.read(|e| {
+        let tracks = e.project.tracks().len() as f32 * e.dock.track_height.pixels();
+        assert!((e.timeline_content_height(None) - tracks).abs() < 0.001);
+    });
+}
+
+#[gpui::test]
+fn a_row_drag_is_one_move_keyframe_and_one_undo(cx: &mut TestAppContext) {
+    let (mut project, assets) = voice_pair();
+    add_key(&mut project, PAIR_FIRST, TransformProperty::X, 250, 0.5);
+    add_key(
+        &mut project,
+        PAIR_FIRST,
+        TransformProperty::Rotation,
+        1000,
+        0.25,
+    );
+    let mut ui = Ui::open(cx, project, assets);
+    expand(&mut ui, PAIR_FIRST);
+    let before = ui.read(|e| e.project.clone());
+    let (_, y0, ..) = panel(&ui, PAIR_FIRST);
+    let grab = ui.read(|e| {
+        let layout = e.current_layout();
+        (
+            timeline::time_to_x(&layout, Time(250 * MS)),
+            keyframe_row_center_y(y0, 0),
+        )
+    });
+    let grab = canvas_point(&ui, grab.0, grab.1);
+    let none = Modifiers::default();
+    ui.cx
+        .simulate_mouse_down(grab, gpui::MouseButton::Left, none);
+    ui.settle();
+    for step in 1..=4 {
+        let moved = grab + point(px(10.0 * step as f32), px(0.0));
+        ui.cx
+            .simulate_mouse_move(moved, gpui::MouseButton::Left, none);
+        // Nothing is committed while the pointer is still down.
+        assert_eq!(ui.read(|e| e.project.clone()), before);
+    }
+    ui.cx.simulate_mouse_up(
+        grab + point(px(40.0), px(0.0)),
+        gpui::MouseButton::Left,
+        none,
+    );
+    ui.settle();
+    let moved = key_times(&ui, PAIR_FIRST, TransformProperty::X);
+    assert_eq!(moved.len(), 1);
+    assert!(moved[0] > Time(250 * MS), "the key moved later");
+    // The other property's row is untouched.
+    assert_eq!(
+        key_times(&ui, PAIR_FIRST, TransformProperty::Rotation),
+        vec![Time(1000 * MS)]
+    );
+    // One undo restores the original time; the drag left nothing else in the history.
+    ui.dispatch(Undo);
+    assert_eq!(ui.read(|e| e.project.clone()), before);
+    ui.dispatch(Undo);
+    assert_eq!(ui.read(|e| e.project.clone()), before);
+    ui.dispatch(Redo);
+    assert_eq!(key_times(&ui, PAIR_FIRST, TransformProperty::X), moved);
+}
+
+#[gpui::test]
+fn the_panel_covers_the_fade_handle_of_the_clip_below(cx: &mut TestAppContext) {
+    let (project, assets) = stacked();
+    let mut ui = Ui::open(cx, project, assets);
+    assert_eq!(row(&ui, PAIR_FIRST).0, 0);
+    assert_eq!(row(&ui, BELOW).0, 1);
+    expand(&mut ui, PAIR_FIRST);
+    let (_, y0, ..) = panel(&ui, PAIR_FIRST);
+    let first_row = keyframe_row_center_y(y0, 0);
+    let key_x = ui.read(|e| timeline::time_to_x(&e.current_layout(), Time(0)));
+    ui.update(|e, _, _| {
+        let layout = e.current_layout();
+        // The first row lies on the fade-in handle of the hovered clip below.
+        let handle_y = layout.ruler_height + layout.row_height + 3.0 + FADE_HANDLE_INSET;
+        assert!((first_row - handle_y).abs() <= 7.0);
+        e.hovered_clip = Some(BELOW);
+        assert!(
+            e.hit_fade_handle(&layout, key_x + FADE_HANDLE_INSET, first_row)
+                .is_none()
+        );
+    });
+    // A press within reach of both the row's diamond and that handle picks the diamond.
+    ui.click(
+        canvas_point(&ui, key_x + 3.0, first_row),
+        Modifiers::default(),
+    );
+    assert_eq!(
+        ui.read(|e| e.selected_keyframe.clone()),
+        Some(KeyframeSelection {
+            clip_id: PAIR_FIRST,
+            target: Target::Transform(TransformProperty::X),
+            time: Time(0),
+        })
+    );
+    assert_eq!(ui.read(|e| e.selected), Some(PAIR_FIRST));
+    assert!(ui.read(|e| e.gesture.is_none()));
+    // Hovering inside the panel does not hover the clip under it.
+    ui.cx.simulate_mouse_move(
+        canvas_point(&ui, key_x + 60.0, first_row),
+        None,
+        Modifiers::default(),
+    );
+    ui.settle();
+    assert_eq!(ui.read(|e| e.hovered_clip), None);
+}
+
+#[gpui::test]
+fn presses_inside_the_panel_never_reach_the_clip_below(cx: &mut TestAppContext) {
+    let (project, assets) = stacked();
+    let mut ui = Ui::open(cx, project, assets);
+    let before = ui.read(|e| e.project.clone());
+    expand(&mut ui, PAIR_FIRST);
+    let (_, y0, ..) = panel(&ui, PAIR_FIRST);
+    // Between the 0 s and 1 s diamonds, over the clip below: no diamond there.
+    let empty_x = ui.read(|e| timeline::time_to_x(&e.current_layout(), Time(500 * MS)));
+    let inside = canvas_point(&ui, empty_x, keyframe_row_center_y(y0, 0));
+    ui.update(|e, _, _| {
+        e.selected_keyframe = Some(KeyframeSelection {
+            clip_id: PAIR_FIRST,
+            target: Target::Transform(TransformProperty::X),
+            time: Time(0),
+        });
+    });
+    ui.click(inside, Modifiers::default());
+    ui.read(|e| {
+        // Swallowed: the expanded clip stays selected, its key selection clears, and
+        // the hidden clip is neither selected nor dragged.
+        assert_eq!(e.selected, Some(PAIR_FIRST));
+        assert_eq!(e.selected_ids(), BTreeSet::from([PAIR_FIRST]));
+        assert_eq!(e.selected_keyframe, None);
+        assert!(e.gesture.is_none());
+        assert_eq!(e.expanded_keyframes, BTreeSet::from([PAIR_FIRST]));
+        assert_eq!(e.project, before);
+    });
+    // A right-click there opens no menu for the hidden clip.
+    ui.cx
+        .simulate_mouse_down(inside, gpui::MouseButton::Right, Modifiers::default());
+    ui.cx
+        .simulate_mouse_up(inside, gpui::MouseButton::Right, Modifiers::default());
+    ui.settle();
+    assert!(ui.read(|e| e.context_menu.is_none()));
+    assert_eq!(ui.read(|e| e.selected), Some(PAIR_FIRST));
+}
+
+#[gpui::test]
+fn a_clip_that_loses_its_keys_forgets_its_expanded_rows(cx: &mut TestAppContext) {
+    let (project, assets) = voice_pair();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| {
+        e.select_only(PAIR_FIRST, cx);
+        e.execute(
+            &Command::AddKeyframe {
+                id: PAIR_FIRST,
+                target: Target::Transform(TransformProperty::X),
+                time: Time(250 * MS),
+                keyframe: animathio_core::Keyframe {
+                    value: 0.5_f64.into(),
+                    interpolation: Interpolation::Linear,
+                },
+            },
+            cx,
+        );
+        e.toggle_keyframe_rows(PAIR_FIRST, cx);
+    });
+    assert_eq!(
+        ui.read(|e| e.expanded_keyframes.clone()),
+        BTreeSet::from([PAIR_FIRST])
+    );
+    // Undoing the only key leaves the clip unkeyed: its rows are forgotten ...
+    ui.dispatch(Undo);
+    assert_eq!(ui.read(|e| e.expanded_keyframes.clone()), BTreeSet::new());
+    // ... so keying it again does not reopen them by itself.
+    ui.dispatch(Redo);
+    assert_eq!(ui.read(|e| e.expanded_keyframes.clone()), BTreeSet::new());
 }

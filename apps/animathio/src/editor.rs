@@ -343,7 +343,7 @@ struct KeyframeDrag {
     current: Time,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct KeyframeSelection {
     clip_id: ClipId,
     target: Target,
@@ -510,6 +510,9 @@ struct GainDrag {
 struct TimelineSnapshot {
     duration: i64,
     rows: usize,
+    /// Canvas-relative bottom edge of the expanded per-property panel, when one is painted:
+    /// the track content grows to it so a panel below the last track stays visible.
+    keyframe_panel_bottom: Option<f32>,
     clips: Vec<ClipPaint>,
     overview: Vec<(usize, TimeRange, Hsla)>,
     transitions: Vec<TransitionPaint>,
