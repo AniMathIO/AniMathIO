@@ -344,10 +344,10 @@ fn resolve_loop(
 ) {
     let _close = CloseOnDrop(Arc::clone(stage));
     let pool = host.as_ref().map(|_| PluginPool::spawn(plugin_threads()));
-    let mut state = ResolveState::default();
+    let mut resolver = ResolveState::default();
     loop {
         // While plugin jobs run, poll for their results between messages.
-        let first = if state.in_flight.is_empty() {
+        let first = if resolver.in_flight.is_empty() {
             match rx.recv() {
                 Ok(msg) => Some(msg),
                 Err(_) => break,
@@ -379,7 +379,7 @@ fn resolve_loop(
         }
         if community.is_some() || assets.is_some() {
             // Plugin outputs still running belong to the previous plugins or assets.
-            state.reset();
+            resolver.reset();
         }
         if let (Some(store), Some(host)) = (community, &mut host) {
             // The effect processor shares this host's registry.
@@ -393,24 +393,24 @@ fn resolve_loop(
                 // MB) are useless now; free them instead of waiting for eviction.
                 host.clear_output_cache();
             }
-            stage.post(|state| state.control.push(StageControl::Load(assets)));
+            stage.post(|mailbox| mailbox.control.push(StageControl::Load(assets)));
         }
         if let Some(kind) = backend {
-            stage.post(|state| state.control.push(StageControl::Backend(kind)));
+            stage.post(|mailbox| mailbox.control.push(StageControl::Backend(kind)));
         }
         if let (Some(host), Some(pool)) = (&mut host, &pool) {
-            state.collect(host, pool, stage);
+            resolver.collect(host, pool, stage);
         }
         if let Some(request) = latest {
             let pooled = request.playback && pool.as_ref().is_some_and(|pool| pool.threads > 0);
             if let (true, Some(host), Some(pool)) = (pooled, &mut host, &pool) {
-                state.queued = Some(request);
-                state.start_queued(host, pool, stage);
+                resolver.queued = Some(request);
+                resolver.start_queued(host, pool, stage);
             } else {
                 // Seeks and edits resolve right away, ahead of any playback frames.
-                state.waiting.clear();
-                state.queued = None;
-                state.resolve_and_post(host.as_mut(), request, stage);
+                resolver.waiting.clear();
+                resolver.queued = None;
+                resolver.resolve_and_post(host.as_mut(), request, stage);
             }
         }
     }
