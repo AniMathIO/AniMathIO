@@ -64,7 +64,10 @@ mod path;
 mod placement;
 mod plugins;
 pub use placement::{Slot, place_visual_clip, visual_slot};
-pub use plugins::{PluginInfo, PluginSource, PluginsListing, plugins_listing};
+pub use plugins::{
+    ElementKindsListing, ElementPluginInfo, MathObjectFieldInfo, MathObjectKindInfo, PluginInfo,
+    PluginSource, PluginsListing, element_kinds_listing, plugins_listing,
+};
 mod server;
 mod subtitles;
 mod title_presets;
@@ -118,7 +121,7 @@ pub use method::{
 };
 pub use path::{
     ensure_distinct_from_project, read_bounded, read_bounded_canonical, same_file,
-    validate_existing_file, validate_output_file,
+    validate_existing_file, validate_output_file, validate_png_output,
 };
 pub use server::{
     ControlServer, MAX_REQUEST_BYTES, RunningServer, SocketSpec, default_socket_spec,

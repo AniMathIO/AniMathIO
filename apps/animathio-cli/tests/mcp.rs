@@ -158,9 +158,10 @@ fn lists_tools_adds_a_clip_and_renders_a_frame() {
     assert_ne!(response["result"]["isError"], true, "{response}");
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
     let result: Value = serde_json::from_str(text).unwrap();
-    let base64 = result["base64"]
+    assert!(result.get("base64").is_none(), "{result}");
+    let base64 = response["result"]["content"][1]["data"]
         .as_str()
-        .expect("render_frame must return base64");
+        .expect("render_frame must return an inline image block");
     let decoded = base64_decode(base64);
     assert_eq!(&decoded[..8], b"\x89PNG\r\n\x1a\n");
 
@@ -205,6 +206,25 @@ fn call(
     assert!(response.get("error").is_none(), "{response}");
     assert_ne!(response["result"]["isError"], true, "{response}");
     serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// Call a tool that returns an inline PNG image block and decode its bytes.
+fn call_png(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    name: &str,
+    arguments: impl serde::Serialize,
+) -> Vec<u8> {
+    send(
+        stdin,
+        10,
+        "tools/call",
+        json!({"name": name, "arguments": arguments}),
+    );
+    let response = recv(stdout);
+    assert!(response.get("error").is_none(), "{response}");
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    base64_decode(response["result"]["content"][1]["data"].as_str().unwrap())
 }
 
 fn empty_project(dir: &Path) -> std::path::PathBuf {
@@ -290,23 +310,19 @@ fn math_reveal_renders_visible_plugin_outlines_and_graph_is_added() {
         "add_math",
         json!({"latex":"x^2 + y^2 = z^2","size":32,"x":160,"y":90,"duration_ms":2000,"reveal_duration_ms":1000}),
     );
-    let first = call(
+    let first = call_png(
         &mut stdin,
         &mut stdout,
         "render_frame",
         json!({"time_ms":0,"width":320,"height":180}),
     );
-    let last = call(
+    let last = call_png(
         &mut stdin,
         &mut stdout,
         "render_frame",
         json!({"time_ms":1500,"width":320,"height":180}),
     );
-    let decode = |value: &Value| {
-        image::load_from_memory(&base64_decode(value["base64"].as_str().unwrap()))
-            .unwrap()
-            .to_rgba8()
-    };
+    let decode = |bytes: &[u8]| image::load_from_memory(bytes).unwrap().to_rgba8();
     let first = decode(&first);
     let last = decode(&last);
     assert!(
@@ -619,6 +635,109 @@ fn typed_math_objects_share_panel_defaults_and_undo() {
         let after = call(&mut stdin, &mut stdout, "get_project_state", json!({}));
         assert_eq!(after["project"], before["project"], "{kind}");
     }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn element_kinds_math_3d_plugin_clip_and_inline_render_work_with_plugins() {
+    let Some(plugins) = build_plugins() else {
+        return;
+    };
+    let dir = tempdir().unwrap();
+    let project = empty_project(dir.path());
+    let mut child = Command::new(bin())
+        .env(
+            "ANIMATHIO_ASSET_CACHE",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
+        )
+        .args(["mcp", "--project"])
+        .arg(project)
+        .env("ANIMATHIO_PLUGIN_DIR", plugins)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut stdin = child.stdin.take().unwrap();
+    initialize(&mut stdin, &mut stdout);
+
+    let kinds = call(&mut stdin, &mut stdout, "list_element_kinds", json!({}));
+    assert_eq!(kinds["math_objects"].as_array().unwrap().len(), 11);
+    let plugin_ids: Vec<&str> = kinds["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "org.animathio.graph",
+        "org.animathio.latex",
+        "org.animathio.math-3d",
+        "org.animathio.shapes",
+        "org.animathio.text",
+    ] {
+        assert!(plugin_ids.contains(&expected), "{plugin_ids:?}");
+    }
+
+    call(
+        &mut stdin,
+        &mut stdout,
+        "set_canvas",
+        json!({"width": 160, "height": 90, "background_color": "#000000", "max_time_ms": 2000}),
+    );
+
+    let shape = call(
+        &mut stdin,
+        &mut stdout,
+        "add_plugin_clip",
+        json!({"plugin": "org.animathio.shapes", "params": {"shape": "star", "fill": "#ff4444"}}),
+    );
+    let shape_id = shape["clip_id"].as_u64().unwrap();
+    call(
+        &mut stdin,
+        &mut stdout,
+        "set_plugin_param",
+        json!({"id": shape_id, "name": "shape", "value": "rect"}),
+    );
+
+    let math3d = call(
+        &mut stdin,
+        &mut stdout,
+        "add_math_3d",
+        json!({
+            "objects": [
+                {"object": "sphere", "center_x": -1.0, "color": "#29abca"},
+                {"object": "cube", "center_x": 1.0, "color": "#ffd166"}
+            ],
+            "axes": true,
+            "quality": "draft",
+            "duration_ms": 2000
+        }),
+    );
+    assert!(math3d["clip_id"].as_u64().is_some());
+
+    send(
+        &mut stdin,
+        99,
+        "tools/call",
+        json!({"name": "render_frame", "arguments": {"time_ms": 0, "width": 160, "height": 90}}),
+    );
+    let response = recv(&mut stdout);
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let content = response["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    let png = image::load_from_memory(&base64_decode(content[1]["data"].as_str().unwrap()))
+        .unwrap()
+        .to_rgba8();
+    assert!(
+        png.pixels().any(|p| p.0[..3] != [0, 0, 0]),
+        "rendered math-3d + shape frame should contain visible pixels"
+    );
+
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }

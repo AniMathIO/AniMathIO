@@ -352,6 +352,18 @@ fn respond_with(
             Err(error)
         }
     }) else {
+        // Probe with empty params: only a method name outside the protocol fails as an
+        // unknown variant, so a newer client calling an older server gets -32601.
+        if parse(&Value::Null)
+            .err()
+            .is_some_and(|error| error.to_string().contains("unknown variant"))
+        {
+            return error_response(
+                &id,
+                -32_601,
+                &format!("method not found: {}", request.method),
+            );
+        }
         return error_response(&id, -32_602, "invalid params");
     };
     match handle(call) {
@@ -586,6 +598,22 @@ mod tests {
             assert!(response.get("result").is_some(), "{params}: {response}");
         }
         let response = call(r#","params":{"unexpected":1}"#);
+        assert_eq!(response["error"]["code"], -32_602, "{response}");
+    }
+
+    #[test]
+    fn unknown_method_is_method_not_found_and_bad_params_stay_invalid() {
+        let mut handler = HeadlessHandler::new();
+        let ask = |handler: &mut HeadlessHandler, method: &str, params: &str| -> Value {
+            let message = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","token":"secret","params":{params}}}"#
+            );
+            serde_json::from_slice(&respond(handler, "secret", message.as_bytes())).unwrap()
+        };
+        let response = ask(&mut handler, "elements.nope", "{}");
+        assert_eq!(response["error"]["code"], -32_601, "{response}");
+        // A known method with malformed params is still an invalid-params error.
+        let response = ask(&mut handler, "render.frame", r#"{"width":"wide"}"#);
         assert_eq!(response["error"]["code"], -32_602, "{response}");
     }
 

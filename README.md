@@ -64,8 +64,8 @@ compiler and libclang required). Models download on demand with confirmation.
 
 ## Documentation
 
-- [CLI reference](docs/cli.md) — headless project creation, rendering and export.
-- [MCP and control protocol](docs/mcp.md) — automate editing from an assistant.
+- [CLI quickstart & reference](docs/cli.md) — `animathio-cli` recipes for validation, rendering, MP4/WebM export, Manim import, and headless editing.
+- [MCP & control protocol](docs/mcp.md) — 5-minute setup for Claude Code, Claude Desktop, and Cursor, plus all MCP tools and the JSON-RPC socket API.
 - [Render bridge](docs/bridge.md) — render Blender and manim scripts outside the editor and import the frames.
 - [Plugin authoring and community plugins](docs/plugins.md) — sandboxed WebAssembly extensions, and installing third-party plugins (off by default, enabled one by one); start from the [plugin template, examples and community index](https://github.com/AniMathIO/plugins).
 - [Architecture](docs/architecture.md) — crate map, time model and engine rules.

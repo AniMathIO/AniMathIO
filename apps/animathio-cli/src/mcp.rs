@@ -25,10 +25,11 @@ use animathio_control::{
     TrimSilenceParams, default_socket_spec,
 };
 use animathio_core::{
-    Clip, ClipId, Command, Interpolation, Keyframe, Project, Rounding, TICKS_PER_SECOND, Target,
-    Time, TimeRange, Track, TrackId, Transform, TransformProperty, Transition, TransitionId,
-    TransitionKind, WipeDirection,
+    Clip, ClipId, ClipKind, Command, EffectId, Interpolation, Keyframe, ParamValue, Project,
+    Rounding, TICKS_PER_SECOND, Target, Time, TimeRange, Track, TrackId, Transform,
+    TransformProperty, Transition, TransitionId, TransitionKind, WipeDirection,
 };
+use animathio_plugin_api::ControlWidget;
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     handler::server::wrapper::Parameters,
@@ -96,11 +97,14 @@ impl McpServer {
 
 #[derive(Deserialize, JsonSchema)]
 struct SetClipSpeed {
+    /// Numeric clip id.
     #[serde(deserialize_with = "lenient_id")]
     clip_id: String,
     /// Rational speed numerator, 1/16x to 16x at millionth precision.
     numerator: u32,
+    /// Rational speed denominator (must be non-zero).
     denominator: u32,
+    /// Play the source interval backwards (default false).
     #[serde(default)]
     reverse: bool,
     /// Preserve audio pitch; omitted keeps the clip setting (on for new clips).
@@ -115,12 +119,16 @@ struct SetClipSpeed {
 }
 #[derive(Deserialize, JsonSchema)]
 struct RampPoint {
+    /// Key position in clip-local timeline ticks (705,600,000 ticks = 1 second).
     time: i64,
+    /// Rational speed numerator at this key.
     numerator: u32,
+    /// Rational speed denominator at this key (must be non-zero).
     denominator: u32,
 }
 #[derive(Deserialize, JsonSchema)]
 struct FreezeFrame {
+    /// Numeric clip id.
     #[serde(deserialize_with = "lenient_id")]
     clip_id: String,
     /// Absolute timeline ticks inside the clip.
@@ -133,57 +141,191 @@ struct FreezeFrame {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AddText {
+    /// Text content to render.
     pub(crate) text: String,
+    /// Font size in canvas pixels (default 32).
     #[serde(default = "default_font_size")]
     pub(crate) font_size: f64,
+    /// Horizontal center position in canvas pixels (defaults to canvas center).
     pub(crate) x: Option<f64>,
+    /// Vertical center position in canvas pixels (defaults to canvas center).
     pub(crate) y: Option<f64>,
+    /// Text color as `#RRGGBB` or `#RRGGBBAA` (default `#ffffff`).
     pub(crate) color: Option<String>,
+    /// Clip duration in milliseconds (default 3000; 0 uses the project duration).
     #[serde(default = "default_duration_ms")]
     pub(crate) duration_ms: f64,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AddMath {
+    /// LaTeX or Typst math expression to typeset.
     pub(crate) latex: String,
+    /// Typeset engine mode: `latex` (default) or `typst`.
     pub(crate) mode: Option<String>,
+    /// Font size in canvas pixels (default 48).
     pub(crate) size: Option<f64>,
+    /// Text color as `#RRGGBB` or `#RRGGBBAA` (default `#ffffff`).
     pub(crate) color: Option<String>,
+    /// Horizontal center position in canvas pixels (defaults to canvas center).
     pub(crate) x: Option<f64>,
+    /// Vertical center position in canvas pixels (defaults to canvas center).
     pub(crate) y: Option<f64>,
+    /// Timeline start in milliseconds (default 0).
     pub(crate) start_ms: Option<f64>,
+    /// Clip duration in milliseconds (defaults to project duration, or 3000 ms if unset).
     pub(crate) duration_ms: Option<f64>,
+    /// Optional Write-style reveal animation length in milliseconds (animates `reveal` from 0 to 1).
     pub(crate) reveal_duration_ms: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AddMathObject {
-    /// latex, text, point, line, vector, polygon, plot, circle, ellipse, cartesian or polar.
+    /// `latex`, `text`, `point`, `line`, `vector`, `polygon`, `plot`, `circle`, `ellipse`, `cartesian` or `polar`.
     pub(crate) kind: String,
-    /// Typed fields in math units, e.g. {"x":"1", "y":"2", "radius":"0.2"}.
+    /// Typed fields in math units, e.g. `{"x":"1", "y":"2", "radius":"0.2"}`.
     #[serde(default)]
     pub(crate) fields: std::collections::BTreeMap<String, String>,
+    /// Stroke or text color as `#RRGGBB` or `#RRGGBBAA`.
     pub(crate) color: Option<String>,
+    /// Timeline start in milliseconds (default 0).
     pub(crate) start_ms: Option<f64>,
+    /// Clip duration in milliseconds (default 5000).
     pub(crate) duration_ms: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AddGraph {
+    /// Minimum x bound of the coordinate plane (default -5).
     pub(crate) x_min: Option<f64>,
+    /// Maximum x bound of the coordinate plane (default 5).
     pub(crate) x_max: Option<f64>,
+    /// Minimum y bound of the coordinate plane (default -5).
     pub(crate) y_min: Option<f64>,
+    /// Maximum y bound of the coordinate plane (default 5).
     pub(crate) y_max: Option<f64>,
+    /// Newline-separated graph items, e.g. `"plot y=x^2\npoint x=1 y=1 color=#ff5555"`.
     pub(crate) items: Option<String>,
+    /// Show background coordinate grid (default true).
     pub(crate) show_grid: Option<bool>,
+    /// Show coordinate axes (default true).
     pub(crate) show_axes: Option<bool>,
+    /// Show numeric axis tick labels (default true).
     pub(crate) show_labels: Option<bool>,
+    /// Primary curve/accent color as `#RRGGBB` or `#RRGGBBAA`.
     pub(crate) color: Option<String>,
+    /// Horizontal center position in canvas pixels (defaults to canvas center).
     pub(crate) x: Option<f64>,
+    /// Vertical center position in canvas pixels (defaults to canvas center).
     pub(crate) y: Option<f64>,
+    /// Timeline start in milliseconds (default 0).
     pub(crate) start_ms: Option<f64>,
+    /// Clip duration in milliseconds (defaults to project duration, or 3000 ms if unset).
     pub(crate) duration_ms: Option<f64>,
+    /// Optional draw animation length in milliseconds (animates `draw` from 0 to 1).
     pub(crate) draw_duration_ms: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum Math3dObjectsInput {
+    /// JSON array of object specs (at most 16), each with optional `object`, `size`, `height`, `tube_radius`, `center_x`/`center_y`/`center_z`, `color`, `color2`, `checkerboard`, `opacity`, `resolution`, `mesh`, and parametric `x_expr`/`y_expr`/`z_expr`/`u_range`/`v_range`.
+    Array(Vec<serde_json::Map<String, serde_json::Value>>),
+    /// Raw JSON array string of object specs.
+    Text(String),
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct AddMath3d {
+    /// Single object kind (`none`, `sphere`, `cube`, `torus`, `cylinder`, `cone`, `parametric`; default `sphere`). Ignored when `objects` is non-empty.
+    pub(crate) object: Option<String>,
+    /// Multi-object scene rendered in one shared depth buffer (up to 16 objects). Accepts a JSON array of object definitions or a JSON array string; overrides the single-object fields.
+    pub(crate) objects: Option<Math3dObjectsInput>,
+    /// Camera polar angle from +z in degrees (0..=180, default 70).
+    pub(crate) phi: Option<f64>,
+    /// Camera azimuth angle in degrees (-720..=720, default -60).
+    pub(crate) theta: Option<f64>,
+    /// Ambient camera rotation speed in deg/s (-720..=720, default 0).
+    pub(crate) spin: Option<f64>,
+    /// Camera zoom factor (0.05..=20, default 1).
+    pub(crate) zoom: Option<f64>,
+    /// Perspective focal distance (2..=1000, default 20).
+    pub(crate) focal_distance: Option<f64>,
+    /// Single-object radius / half-size (0.01..=100, default 1).
+    pub(crate) size: Option<f64>,
+    /// Single-object height for `cylinder` or `cone` (0.01..=100, default 2).
+    pub(crate) height: Option<f64>,
+    /// Single-object minor radius for `torus` (0.01..=50, default 0.35).
+    pub(crate) tube_radius: Option<f64>,
+    /// Single-object X center (-100..=100, default 0).
+    pub(crate) center_x: Option<f64>,
+    /// Single-object Y center (-100..=100, default 0).
+    pub(crate) center_y: Option<f64>,
+    /// Single-object Z center (-100..=100, default 0).
+    pub(crate) center_z: Option<f64>,
+    /// Single-object primary color as `#RRGGBB` or `#RRGGBBAA` (default `#29abca`).
+    pub(crate) color: Option<String>,
+    /// Single-object checkerboard secondary color as `#RRGGBB` or `#RRGGBBAA` (default `#236b8e`).
+    pub(crate) color2: Option<String>,
+    /// Alternate surface colors per grid cell (default true).
+    pub(crate) checkerboard: Option<bool>,
+    /// Single-object opacity in `0..=1` (default 1).
+    pub(crate) opacity: Option<f64>,
+    /// Mesh subdivisions per axis (2..=96, default 24).
+    pub(crate) resolution: Option<f64>,
+    /// Draw wireframe mesh edges over faces (default true).
+    pub(crate) mesh: Option<bool>,
+    /// Parametric surface X expression in `u`, `v`, `t` when `object` is `parametric` (default `"u"`).
+    pub(crate) x_expr: Option<String>,
+    /// Parametric surface Y expression in `u`, `v`, `t` when `object` is `parametric` (default `"v"`).
+    pub(crate) y_expr: Option<String>,
+    /// Parametric surface Z expression in `u`, `v`, `t` when `object` is `parametric` (default `"0.5 sin(u) cos(v)"`).
+    pub(crate) z_expr: Option<String>,
+    /// Parametric `u` parameter range `"min, max"` (default `"-3, 3"`).
+    pub(crate) u_range: Option<String>,
+    /// Parametric `v` parameter range `"min, max"` (default `"-3, 3"`).
+    pub(crate) v_range: Option<String>,
+    /// Draw 3D coordinate axes (default true).
+    pub(crate) axes: Option<bool>,
+    /// X axis range `"min, max, step"` (default `"-4, 4, 1"`).
+    pub(crate) x_range: Option<String>,
+    /// Y axis range `"min, max, step"` (default `"-4, 4, 1"`).
+    pub(crate) y_range: Option<String>,
+    /// Z axis range `"min, max, step"` (default `"-3, 3, 1"`).
+    pub(crate) z_range: Option<String>,
+    /// Axis line color as `#RRGGBB` or `#RRGGBBAA` (default `#ffffff`).
+    pub(crate) axis_color: Option<String>,
+    /// Draw numeric tick labels along axes (default false).
+    pub(crate) axis_labels: Option<bool>,
+    /// Semicolon-separated vectors from the origin, `"x, y, z [#rrggbb]; ..."`, components may use `t`.
+    pub(crate) vectors: Option<String>,
+    /// Default vector color as `#RRGGBB` or `#RRGGBBAA` (default `#ffff00`).
+    pub(crate) vector_color: Option<String>,
+    /// Vector growth fraction in `0..=1` (default 1).
+    pub(crate) vector_scale: Option<f64>,
+    /// Supersampling quality: `draft`, `standard` (default) or `high`.
+    pub(crate) quality: Option<String>,
+    /// Timeline start in milliseconds (default 0).
+    pub(crate) start_ms: Option<f64>,
+    /// Clip duration in milliseconds (defaults to project duration, or 3000 ms if unset).
+    pub(crate) duration_ms: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct AddPluginClip {
+    /// Element plugin id from `list_element_kinds`, e.g. `org.animathio.shapes` or `org.animathio.math-3d`.
+    pub(crate) plugin: String,
+    /// Parameter overrides keyed by parameter id from `list_element_kinds`; omitted parameters keep plugin defaults.
+    #[serde(default)]
+    pub(crate) params: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Timeline start in milliseconds (default 0).
+    pub(crate) start_ms: Option<f64>,
+    /// Clip duration in milliseconds (defaults to project duration, or 3000 ms when unset).
+    pub(crate) duration_ms: Option<f64>,
+    /// Horizontal center position in canvas pixels (defaults to canvas center).
+    pub(crate) x: Option<f64>,
+    /// Vertical center position in canvas pixels (defaults to canvas center).
+    pub(crate) y: Option<f64>,
 }
 
 /// An id written as a JSON string (`"3"`) or number (`3`); `describe_timeline`
@@ -216,7 +358,9 @@ fn lenient_opt_id<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct RateObject {
+    /// Rational frame rate numerator.
     numerator: u32,
+    /// Rational frame rate denominator.
     denominator: u32,
 }
 
@@ -255,6 +399,7 @@ fn parse_frame_rate_input(input: FrameRateInput) -> Result<animathio_core::Frame
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AddMedia {
+    /// Absolute path to an image, video, or audio file.
     pub(crate) path: String,
     /// Optional source script path (e.g. `.blend` or `.py`) stored in `clip.params["source_script"]`.
     pub(crate) source_script: Option<String>,
@@ -280,20 +425,27 @@ pub(crate) struct AddMediaSequence {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AddAnimation {
+    /// Numeric clip id to animate.
     #[serde(deserialize_with = "lenient_id")]
     #[schemars(with = "String")]
     pub(crate) target_id: String,
+    /// Animation kind: `fadeIn`, `fadeOut`, `slideIn`, or `slideOut`.
     pub(crate) kind: String,
+    /// Animation length in milliseconds (clamped to the clip length).
     pub(crate) duration_ms: f64,
+    /// Slide direction for `slideIn`/`slideOut`: `left` (default), `right`, `top`, or `bottom`.
     pub(crate) direction: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct UpdateElement {
+    /// Numeric clip id to update.
     #[serde(deserialize_with = "lenient_id")]
     #[schemars(with = "String")]
     pub(crate) id: String,
+    /// Spatial placement and transform overrides in canvas pixels / degrees.
     pub(crate) placement: Option<Placement>,
+    /// Visible timeline interval overrides in milliseconds.
     pub(crate) time_frame: Option<TimeFrame>,
     /// Image/video fit: fit/contain, fill/cover, stretch, or none/original (1:1).
     pub(crate) fit: Option<String>,
@@ -301,18 +453,27 @@ pub(crate) struct UpdateElement {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct Placement {
+    /// Horizontal center position in canvas pixels.
     pub(crate) x: Option<f64>,
+    /// Vertical center position in canvas pixels.
     pub(crate) y: Option<f64>,
+    /// Target width in canvas pixels (sets `scale_x`).
     pub(crate) width: Option<f64>,
+    /// Target height in canvas pixels (sets `scale_y`).
     pub(crate) height: Option<f64>,
+    /// Rotation angle in degrees.
     pub(crate) rotation: Option<f64>,
+    /// Horizontal scale factor (1.0 = full width).
     pub(crate) scale_x: Option<f64>,
+    /// Vertical scale factor (1.0 = full height).
     pub(crate) scale_y: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct TimeFrame {
+    /// Inclusive timeline start in milliseconds.
     pub(crate) start: Option<f64>,
+    /// Exclusive timeline end in milliseconds.
     pub(crate) end: Option<f64>,
 }
 
@@ -344,6 +505,7 @@ pub(crate) struct AddTransitionArgs {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ElementId {
+    /// Numeric clip id.
     #[serde(deserialize_with = "lenient_id")]
     #[schemars(with = "String")]
     pub(crate) id: String,
@@ -351,19 +513,40 @@ pub(crate) struct ElementId {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct SetCanvas {
+    /// Output width in pixels.
     pub(crate) width: Option<f64>,
+    /// Output height in pixels.
     pub(crate) height: Option<f64>,
+    /// Canvas background color as `#RRGGBB` or `#RRGGBBAA`.
     pub(crate) background_color: Option<String>,
+    /// Explicit project duration in milliseconds (0 derives duration from clips).
     pub(crate) max_time_ms: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct SetParam {
+    /// Numeric clip id.
     #[serde(deserialize_with = "lenient_id")]
     #[schemars(with = "String")]
     pub(crate) id: String,
+    /// Parameter name (e.g. `gain`, `muted`, `reveal`, `draw`, or a numeric plugin parameter).
     pub(crate) name: String,
+    /// Finite numeric value.
     pub(crate) value: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct SetPluginParamArgs {
+    /// Numeric clip id of a plugin clip.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) id: String,
+    /// Parameter id from `list_element_kinds` (e.g. `text`, `source`, `objects`, `phi`, `color`, `axes`, `shape`).
+    pub(crate) name: String,
+    /// New parameter value (number, boolean, string, `#RRGGBB`/`#RRGGBBAA` or `[r,g,b,a]` color, `[x,y]` point, or JSON array for `math-3d` `objects`); omit or pass null to remove the override.
+    pub(crate) value: Option<serde_json::Value>,
+    /// Optional explicit type hint (`number`, `bool`, `string`, `enum`, `color`, `point`, `asset_ref`); inferred from the plugin schema or JSON value when omitted.
+    pub(crate) kind: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -383,6 +566,8 @@ pub(crate) struct AddEffect {
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ApplyAnimationPreset {
     /// Clip id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
     pub(crate) id: String,
     /// Preset id from `list_animation_presets`, e.g. `fade-in`, `slide-out` or `breathe`.
     pub(crate) preset: String,
@@ -417,46 +602,83 @@ pub(crate) struct AddAudioEffect {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum KeyframeValue {
+    /// Finite scalar value.
+    Number(f64),
+    /// Boolean value (holds until the next key).
+    Bool(bool),
+    /// 2D point `[x, y]`.
+    Point([f64; 2]),
+    /// Straight-alpha sRGB color bytes `[r, g, b, a]`.
+    Rgba([u8; 4]),
+    /// String, enum choice, or `#RRGGBB`/`#RRGGBBAA` color.
+    Text(String),
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub(crate) struct AddKeyframe {
+    /// Numeric clip id.
     #[serde(deserialize_with = "lenient_id")]
     #[schemars(with = "String")]
     pub(crate) id: String,
+    /// Property name: transform (`x`, `y`, `scale_x`, `scale_y`, `rotation`, `opacity`), a clip/plugin parameter name, or an effect parameter name when `effect_id` is set.
     pub(crate) target: String,
+    /// Keyframe time in clip-local milliseconds.
     pub(crate) time_ms: f64,
-    pub(crate) value: f64,
+    /// Keyframe value (number, boolean, `[x, y]` point, `[r, g, b, a]` or `#RRGGBB[AA]` color, or string).
+    pub(crate) value: KeyframeValue,
+    /// Outgoing interpolation: `linear` (default), `hold`, or `ease_in_out`.
     pub(crate) interpolation: Option<String>,
+    /// Optional effect id within the clip; when set, animates that effect's `target` parameter instead of a clip transform or parameter.
+    pub(crate) effect_id: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct Seek {
+    /// Target playhead time in milliseconds.
     pub(crate) time_ms: f64,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct SetPlaying {
+    /// `true` to start playback, `false` to pause.
     pub(crate) playing: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct SaveProject {
+    /// Destination path (`.amio` or `project.json`); omit to overwrite the current file.
     pub(crate) path: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct RenderFrame {
+    /// Zero-based frame index at the project's frame rate (takes priority over `time_ms`).
     pub(crate) frame: Option<i64>,
+    /// Timeline position in milliseconds when `frame` is omitted (defaults to current playhead).
     pub(crate) time_ms: Option<f64>,
+    /// Output width in pixels (defaults to project canvas width, or 640 if unset).
     pub(crate) width: Option<u32>,
+    /// Output height in pixels (defaults to project canvas height, or 360 if unset).
     pub(crate) height: Option<u32>,
+    /// Optional PNG destination path (must end in `.png`); when omitted, returns JSON metadata
+    /// and an inline PNG image block (inline frames are limited to 2048 px on the long side and
+    /// 4 megapixels; use `output` for larger frames, up to 8192 px and 33 megapixels).
     pub(crate) output: Option<String>,
+    /// Replace an existing `output` file instead of failing (default false).
+    #[serde(default)]
+    pub(crate) overwrite: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ExportVideo {
+    /// Destination video path (`.mp4` or `.webm`).
     pub(crate) path: String,
     /// Container: `mp4` (H.264 + AAC, the default) or `webm` (VP9 + Opus). When omitted, a path
     /// ending in `.webm` selects webm.
     pub(crate) format: Option<String>,
+    /// Replace an existing output file instead of failing (default false).
     #[serde(default)]
     pub(crate) overwrite: bool,
     /// Embed the markers as MP4 chapters (default true). Ignored for webm.
@@ -465,15 +687,21 @@ pub(crate) struct ExportVideo {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ImportV1 {
+    /// Path to a v1 `.animathio` project file.
     pub(crate) path: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ManimScene {
+    /// Path to a Manim Community `.py` script (mutually exclusive with `source`).
     pub(crate) path: Option<String>,
+    /// Inline Manim Community Python script source (mutually exclusive with `path`).
     pub(crate) source: Option<String>,
+    /// Base directory for resolving relative assets such as `ImageMobject` files.
     pub(crate) script_dir: Option<String>,
+    /// Name of the `Scene` subclass to import (defaults to the first `Scene` subclass).
     pub(crate) scene: Option<String>,
+    /// Replace the current project instead of appending tracks (default false).
     #[serde(default)]
     pub(crate) replace: bool,
 }
@@ -573,9 +801,13 @@ pub(crate) struct ProposeAutocuts {
 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct LearnNoise {
+    /// Numeric audio clip id.
     clip: u64,
+    /// Existing denoise effect instance id on that clip.
     effect: u64,
+    /// Inclusive start of the noise-only timeline range in milliseconds.
     from_ms: f64,
+    /// Exclusive end of the noise-only timeline range in milliseconds (at most 30,000 ms long).
     to_ms: f64,
 }
 
@@ -590,6 +822,7 @@ pub(crate) struct AutoDuck {
     /// Music track ids; every audio clip on them gets gain keyframes.
     #[serde(default)]
     music_tracks: Vec<u64>,
+    /// Individual music audio clip ids to duck.
     #[serde(default)]
     music_clips: Vec<u64>,
     /// How far the music drops under speech, in dB (default 12).
@@ -624,15 +857,22 @@ pub(crate) struct ApplyAutocuts {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct DetectScenes {
+    /// Numeric video clip id to analyze (mutually exclusive with `track`).
     clip: Option<u64>,
+    /// Numeric track id whose video clips to analyze (mutually exclusive with `clip`).
     track: Option<u64>,
+    /// Cut detection sensitivity in `0..=1` (default 0.5; higher detects smaller changes).
     sensitivity: Option<f64>,
+    /// Minimum shot duration in project frames (default 6).
     min_shot_frames: Option<u32>,
+    /// Remove resulting shots shorter than this many frames and linked companions (default 0).
     delete_shorter_than_frames: Option<u32>,
 }
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct SplitAtScenes {
+    /// Exact snapshot-bound proposal object returned by `detect_scenes` (toggle `cuts[].enabled` to review).
     proposal: serde_json::Value,
+    /// Add timeline markers at cuts instead of splitting clips (default false).
     #[serde(default)]
     markers: bool,
 }
@@ -982,6 +1222,21 @@ fn unsupported(message: &str) -> McpError {
     McpError::internal_error(format!("not yet supported: {message}"), None)
 }
 
+/// List element kinds from the backend, explaining a method-not-found reply (an editor that
+/// predates `elements.list`) instead of reporting a bare protocol error.
+fn elements_listing(
+    backend: &mut Backend,
+) -> Result<animathio_control::ElementKindsListing, McpError> {
+    backend.elements_list().map_err(|error| match error {
+        animathio_control::ControlError::MethodNotFound(_) => McpError::internal_error(
+            "the connected editor does not support `elements.list`; it may be too old — update \
+             AniMathIO",
+            None,
+        ),
+        other => mcp_error(other),
+    })
+}
+
 fn invalid(message: &str) -> McpError {
     McpError::invalid_params(message.to_owned(), None)
 }
@@ -1220,6 +1475,267 @@ fn tool_text(value: impl serde::Serialize) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
+fn bounded_number(
+    name: &str,
+    value: Option<f64>,
+    default: f64,
+    min: f64,
+    max: f64,
+) -> Result<f64, McpError> {
+    let v = value.unwrap_or(default);
+    if !v.is_finite() || !(min..=max).contains(&v) {
+        return Err(invalid(&format!(
+            "{name} must be finite and within {min}..={max}"
+        )));
+    }
+    Ok(v)
+}
+
+fn color_bytes_from_json(value: &serde_json::Value) -> Result<[u8; 4], McpError> {
+    if let Some(hex) = value.as_str() {
+        return parse_color(hex).ok_or_else(|| invalid("color must be #RRGGBB or #RRGGBBAA"));
+    }
+    let Some(arr) = value.as_array() else {
+        return Err(invalid("color must be #RRGGBB, #RRGGBBAA or [r, g, b, a]"));
+    };
+    if arr.len() != 4 {
+        return Err(invalid("color array must have 4 byte channels"));
+    }
+    let mut out = [0_u8; 4];
+    for (slot, item) in out.iter_mut().zip(arr) {
+        let Some(n) = item.as_u64().filter(|n| *n <= 255) else {
+            return Err(invalid("color channels must be integers in 0..=255"));
+        };
+        *slot = n as u8;
+    }
+    Ok(out)
+}
+
+fn point_from_json(value: &serde_json::Value) -> Result<[f64; 2], McpError> {
+    let Some(arr) = value.as_array() else {
+        return Err(invalid("point must be [x, y]"));
+    };
+    if arr.len() != 2 {
+        return Err(invalid("point must have 2 coordinates"));
+    }
+    let x = arr[0]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| invalid("point coordinates must be finite numbers"))?;
+    let y = arr[1]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| invalid("point coordinates must be finite numbers"))?;
+    Ok([x, y])
+}
+
+fn default_plugin_params(
+    params: &[animathio_plugin_api::InspectorParam],
+) -> (
+    std::collections::BTreeMap<String, ParamValue>,
+    serde_json::Map<String, serde_json::Value>,
+) {
+    let mut numeric = std::collections::BTreeMap::new();
+    let mut opaque = serde_json::Map::new();
+    for param in params {
+        match &param.widget {
+            ControlWidget::Slider(slider) => {
+                numeric.insert(param.id.clone(), ParamValue::Number(slider.default));
+            }
+            ControlWidget::ColorPicker { default } => {
+                opaque.insert(
+                    param.id.clone(),
+                    json!([default.r, default.g, default.b, default.a]),
+                );
+            }
+            ControlWidget::TextInput { default } | ControlWidget::Dropdown { default, .. } => {
+                opaque.insert(param.id.clone(), json!(default));
+            }
+            ControlWidget::Toggle { default } => {
+                opaque.insert(param.id.clone(), json!(default));
+            }
+            ControlWidget::Point2D { default } => {
+                opaque.insert(param.id.clone(), json!([default.x, default.y]));
+            }
+            ControlWidget::AssetPicker { default_asset, .. } => {
+                opaque.insert(
+                    param.id.clone(),
+                    default_asset
+                        .as_ref()
+                        .map_or(serde_json::Value::Null, |value| json!(value)),
+                );
+            }
+        }
+    }
+    (numeric, opaque)
+}
+
+fn apply_widget_override(
+    param: &animathio_plugin_api::InspectorParam,
+    value: &serde_json::Value,
+    numeric: &mut std::collections::BTreeMap<String, ParamValue>,
+    opaque: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<(), McpError> {
+    let parsed = param_value_from_widget(&param.widget, &param.id, value)?;
+    if let ParamValue::Number(n) = parsed {
+        numeric.insert(param.id.clone(), ParamValue::Number(n));
+    } else {
+        opaque.insert(param.id.clone(), parsed.to_plugin_json());
+    }
+    Ok(())
+}
+
+fn param_value_from_widget(
+    widget: &ControlWidget,
+    name: &str,
+    value: &serde_json::Value,
+) -> Result<ParamValue, McpError> {
+    match widget {
+        ControlWidget::Slider(slider) => {
+            let n = value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| invalid(&format!("parameter `{name}` requires a finite number")))?;
+            if !(slider.min..=slider.max).contains(&n) {
+                return Err(invalid(&format!(
+                    "parameter `{name}` must be within {}..={}",
+                    slider.min, slider.max
+                )));
+            }
+            Ok(ParamValue::Number(n))
+        }
+        ControlWidget::Toggle { .. } => value
+            .as_bool()
+            .map(ParamValue::Bool)
+            .ok_or_else(|| invalid(&format!("parameter `{name}` requires a boolean"))),
+        ControlWidget::TextInput { .. } => {
+            if let Some(s) = value.as_str() {
+                Ok(ParamValue::String(s.to_owned()))
+            } else if name == "objects" && value.is_array() {
+                Ok(ParamValue::String(
+                    serde_json::to_string(value).map_err(|e| invalid(&e.to_string()))?,
+                ))
+            } else {
+                Err(invalid(&format!("parameter `{name}` requires a string")))
+            }
+        }
+        ControlWidget::Dropdown { options, .. } => {
+            let choice = value
+                .as_str()
+                .ok_or_else(|| invalid(&format!("parameter `{name}` requires a string")))?;
+            if !options.is_empty() && !options.iter().any(|o| o == choice) {
+                return Err(invalid(&format!(
+                    "parameter `{name}` must be one of: {}",
+                    options.join(", ")
+                )));
+            }
+            Ok(ParamValue::Enum(choice.to_owned()))
+        }
+        ControlWidget::ColorPicker { .. } => {
+            Ok(ParamValue::from_srgba(color_bytes_from_json(value)?))
+        }
+        ControlWidget::Point2D { .. } => Ok(ParamValue::Point(point_from_json(value)?)),
+        ControlWidget::AssetPicker { .. } => {
+            if value.is_null() {
+                Ok(ParamValue::AssetRef(None))
+            } else {
+                let s = value.as_str().ok_or_else(|| {
+                    invalid(&format!(
+                        "parameter `{name}` requires an asset hash string or null"
+                    ))
+                })?;
+                let id = animathio_core::AssetId::try_from(s.to_owned())
+                    .map_err(|e| invalid(&e.to_string()))?;
+                Ok(ParamValue::AssetRef(Some(id)))
+            }
+        }
+    }
+}
+
+fn param_value_from_kind_or_json(
+    kind: Option<&str>,
+    name: &str,
+    value: &serde_json::Value,
+    existing: Option<&ParamValue>,
+) -> Result<ParamValue, McpError> {
+    let resolved_kind = kind.or(match existing {
+        Some(ParamValue::Number(_)) => Some("number"),
+        Some(ParamValue::Bool(_)) => Some("bool"),
+        Some(ParamValue::Color(_)) => Some("color"),
+        Some(ParamValue::Point(_)) => Some("point"),
+        Some(ParamValue::Enum(_)) => Some("enum"),
+        Some(ParamValue::String(_)) => Some("string"),
+        Some(ParamValue::AssetRef(_)) => Some("asset_ref"),
+        None => None,
+    });
+    if let Some(k) = resolved_kind {
+        return match k {
+            "number" => value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(ParamValue::Number)
+                .ok_or_else(|| invalid("expected a finite number")),
+            "bool" => value
+                .as_bool()
+                .map(ParamValue::Bool)
+                .ok_or_else(|| invalid("expected a boolean")),
+            "string" => {
+                if let Some(s) = value.as_str() {
+                    Ok(ParamValue::String(s.to_owned()))
+                } else if name == "objects" && value.is_array() {
+                    Ok(ParamValue::String(
+                        serde_json::to_string(value).map_err(|e| invalid(&e.to_string()))?,
+                    ))
+                } else {
+                    Err(invalid("expected a string"))
+                }
+            }
+            "enum" => value
+                .as_str()
+                .map(|s| ParamValue::Enum(s.to_owned()))
+                .ok_or_else(|| invalid("expected an enum choice string")),
+            "color" => Ok(ParamValue::from_srgba(color_bytes_from_json(value)?)),
+            "point" => Ok(ParamValue::Point(point_from_json(value)?)),
+            "asset_ref" => {
+                if value.is_null() {
+                    Ok(ParamValue::AssetRef(None))
+                } else {
+                    let s = value
+                        .as_str()
+                        .ok_or_else(|| invalid("expected a 64-char hex asset hash or null"))?;
+                    let id = animathio_core::AssetId::try_from(s.to_owned())
+                        .map_err(|e| invalid(&e.to_string()))?;
+                    Ok(ParamValue::AssetRef(Some(id)))
+                }
+            }
+            other => Err(invalid(&format!(
+                "kind must be number, bool, string, enum, color, point or asset_ref, got {other:?}"
+            ))),
+        };
+    }
+    match value {
+        serde_json::Value::Bool(b) => Ok(ParamValue::Bool(*b)),
+        serde_json::Value::Number(n) => n
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .map(ParamValue::Number)
+            .ok_or_else(|| invalid("number must be finite")),
+        serde_json::Value::String(s) => Ok(ParamValue::String(s.clone())),
+        serde_json::Value::Array(arr) if name == "objects" => Ok(ParamValue::String(
+            serde_json::to_string(arr).map_err(|e| invalid(&e.to_string()))?,
+        )),
+        serde_json::Value::Array(arr) if arr.len() == 4 => {
+            Ok(ParamValue::from_srgba(color_bytes_from_json(value)?))
+        }
+        serde_json::Value::Array(arr) if arr.len() == 2 => {
+            Ok(ParamValue::Point(point_from_json(value)?))
+        }
+        _ => Err(invalid(
+            "unsupported parameter value; pass `kind` or use number, bool, string, color or point",
+        )),
+    }
+}
+
 // ---- tool router ----------------------------------------------------------
 
 #[tool_router]
@@ -1377,6 +1893,235 @@ impl McpServer {
                 .map_err(mcp_error)?;
         backend.command_apply(command).map_err(mcp_error)?;
         tool_text(added)
+    }
+
+    #[tool(
+        description = "List all available library element kinds with their parameter schemas: typed math_objects (for add_math_object) and loaded clip-source/raster-source plugins such as org.animathio.text, org.animathio.latex, org.animathio.shapes, org.animathio.graph and org.animathio.math-3d (for add_plugin_clip / add_math_3d / set_plugin_param)."
+    )]
+    async fn list_element_kinds(&self) -> Result<CallToolResult, McpError> {
+        let mut backend = self.backend.lock().await;
+        let listing = elements_listing(&mut backend)?;
+        tool_text(listing)
+    }
+
+    #[tool(
+        description = "Add a 3D math scene (org.animathio.math-3d) on a free visual layer in one undo step: spheres, cubes, tori, cylinders, cones, parametric surfaces, 3D axes, vectors, keyframeable orbit camera (phi/theta/spin/zoom; animate the camera afterwards with add_keyframe on `phi`/`theta`), and multi-object scenes via the `objects` array (up to 16 objects in a shared depth buffer)."
+    )]
+    #[allow(clippy::too_many_lines)]
+    async fn add_math_3d(
+        &self,
+        Parameters(p): Parameters<AddMath3d>,
+    ) -> Result<CallToolResult, McpError> {
+        let object = p.object.as_deref().unwrap_or("sphere");
+        if ![
+            "none",
+            "sphere",
+            "cube",
+            "torus",
+            "cylinder",
+            "cone",
+            "parametric",
+        ]
+        .contains(&object)
+        {
+            return Err(invalid(
+                "object must be none, sphere, cube, torus, cylinder, cone or parametric",
+            ));
+        }
+        let quality = p.quality.as_deref().unwrap_or("standard");
+        if !["draft", "standard", "high"].contains(&quality) {
+            return Err(invalid("quality must be draft, standard or high"));
+        }
+        let objects_json = match p.objects {
+            None => String::new(),
+            Some(Math3dObjectsInput::Array(items)) => {
+                if items.len() > 16 {
+                    return Err(invalid("objects supports at most 16 items"));
+                }
+                serde_json::to_string(&items).map_err(|e| invalid(&e.to_string()))?
+            }
+            Some(Math3dObjectsInput::Text(text)) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    String::new()
+                } else {
+                    let parsed: Vec<serde_json::Map<String, serde_json::Value>> =
+                        serde_json::from_str(trimmed).map_err(|e| {
+                            invalid(&format!("objects must be a JSON array of objects: {e}"))
+                        })?;
+                    if parsed.len() > 16 {
+                        return Err(invalid("objects supports at most 16 items"));
+                    }
+                    text
+                }
+            }
+        };
+
+        let parse_opt_color = |name: &str, value: Option<&str>, default: [u8; 4]| {
+            value.map_or(Ok(default), |hex| {
+                parse_color(hex)
+                    .ok_or_else(|| invalid(&format!("{name} must be #RRGGBB or #RRGGBBAA")))
+            })
+        };
+        let color = parse_opt_color("color", p.color.as_deref(), [0x29, 0xab, 0xca, 255])?;
+        let color2 = parse_opt_color("color2", p.color2.as_deref(), [0x23, 0x6b, 0x8e, 255])?;
+        let axis_color =
+            parse_opt_color("axis_color", p.axis_color.as_deref(), [255, 255, 255, 255])?;
+        let vector_color = parse_opt_color(
+            "vector_color",
+            p.vector_color.as_deref(),
+            [255, 255, 0, 255],
+        )?;
+
+        let mut numeric = std::collections::BTreeMap::new();
+        for (name, val, default, min, max) in [
+            ("phi", p.phi, 70.0, 0.0, 180.0),
+            ("theta", p.theta, -60.0, -720.0, 720.0),
+            ("spin", p.spin, 0.0, -720.0, 720.0),
+            ("zoom", p.zoom, 1.0, 0.05, 20.0),
+            ("focal_distance", p.focal_distance, 20.0, 2.0, 1000.0),
+            ("size", p.size, 1.0, 0.01, 100.0),
+            ("height", p.height, 2.0, 0.01, 100.0),
+            ("tube_radius", p.tube_radius, 0.35, 0.01, 50.0),
+            ("center_x", p.center_x, 0.0, -100.0, 100.0),
+            ("center_y", p.center_y, 0.0, -100.0, 100.0),
+            ("center_z", p.center_z, 0.0, -100.0, 100.0),
+            ("opacity", p.opacity, 1.0, 0.0, 1.0),
+            ("resolution", p.resolution, 24.0, 2.0, 96.0),
+            ("vector_scale", p.vector_scale, 1.0, 0.0, 1.0),
+        ] {
+            numeric.insert(
+                name.to_owned(),
+                ParamValue::Number(bounded_number(name, val, default, min, max)?),
+            );
+        }
+
+        let opaque = json!({
+            "object": object,
+            "color": color,
+            "color2": color2,
+            "checkerboard": p.checkerboard.unwrap_or(true),
+            "mesh": p.mesh.unwrap_or(true),
+            "objects": objects_json,
+            "x_expr": p.x_expr.as_deref().unwrap_or("u"),
+            "y_expr": p.y_expr.as_deref().unwrap_or("v"),
+            "z_expr": p.z_expr.as_deref().unwrap_or("0.5 sin(u) cos(v)"),
+            "u_range": p.u_range.as_deref().unwrap_or("-3, 3"),
+            "v_range": p.v_range.as_deref().unwrap_or("-3, 3"),
+            "axes": p.axes.unwrap_or(true),
+            "x_range": p.x_range.as_deref().unwrap_or("-4, 4, 1"),
+            "y_range": p.y_range.as_deref().unwrap_or("-4, 4, 1"),
+            "z_range": p.z_range.as_deref().unwrap_or("-3, 3, 1"),
+            "axis_color": axis_color,
+            "axis_labels": p.axis_labels.unwrap_or(false),
+            "vectors": p.vectors.as_deref().unwrap_or(""),
+            "vector_color": vector_color,
+            "quality": quality,
+        });
+
+        let mut backend = self.backend.lock().await;
+        // The backend that will render the clip must actually ship the plugin.
+        let listing = elements_listing(&mut backend)?;
+        if !listing
+            .plugins
+            .iter()
+            .any(|info| info.id == "org.animathio.math-3d")
+        {
+            return Err(invalid(
+                "the connected backend has no org.animathio.math-3d plugin (call \
+                 list_element_kinds); update AniMathIO",
+            ));
+        }
+        let state = backend.project_get().map_err(mcp_error)?;
+        let start = p.start_ms.map(ms_to_ticks).transpose()?.unwrap_or(Time(0));
+        let duration = match p.duration_ms {
+            Some(ms) => ms_to_ticks(ms)?,
+            None => project_duration(&state),
+        };
+        let end = start
+            .0
+            .checked_add(duration.0)
+            .ok_or_else(|| invalid("time overflow"))?;
+        let range = TimeRange::new(start, Time(end)).map_err(|e| invalid(&e.to_string()))?;
+        let clip_id = ClipId(next_id(&state.project));
+        let mut clip = Clip::new(
+            clip_id,
+            ClipKind::Plugin {
+                plugin_id: "org.animathio.math-3d".to_owned(),
+                params: opaque,
+            },
+            range,
+        );
+        clip.params = numeric;
+        let (commands, track_id) =
+            animathio_control::place_visual_clip(&state.project, clip, "Math 3D", None);
+        backend
+            .command_apply(Command::Batch { commands })
+            .map_err(mcp_error)?;
+        tool_text(json!({"track_id": track_id.0, "clip_id": clip_id.0}))
+    }
+
+    #[tool(
+        description = "Add any loaded clip-source or raster-source element plugin clip (such as org.animathio.shapes rect/star/arrow, org.animathio.text, org.animathio.latex, org.animathio.graph, org.animathio.math-3d, or community element plugins) with parameter overrides from list_element_kinds, on a free visual layer in one undo step."
+    )]
+    async fn add_plugin_clip(
+        &self,
+        Parameters(p): Parameters<AddPluginClip>,
+    ) -> Result<CallToolResult, McpError> {
+        let mut backend = self.backend.lock().await;
+        let listing = elements_listing(&mut backend)?;
+        let plugin_info = listing
+            .plugins
+            .into_iter()
+            .find(|info| info.id == p.plugin)
+            .ok_or_else(|| {
+                invalid(&format!(
+                    "unknown element plugin `{}` (call list_element_kinds)",
+                    p.plugin
+                ))
+            })?;
+        let (mut numeric, mut opaque) = default_plugin_params(&plugin_info.params);
+        for (key, value) in &p.params {
+            let Some(spec) = plugin_info.params.iter().find(|param| &param.id == key) else {
+                return Err(invalid(&format!(
+                    "plugin `{}` has no parameter `{key}`",
+                    p.plugin
+                )));
+            };
+            apply_widget_override(spec, value, &mut numeric, &mut opaque)?;
+        }
+        let state = backend.project_get().map_err(mcp_error)?;
+        let (width, height) = canvas(&state);
+        let start = p.start_ms.map(ms_to_ticks).transpose()?.unwrap_or(Time(0));
+        let duration = match p.duration_ms {
+            Some(ms) => ms_to_ticks(ms)?,
+            None => project_duration(&state),
+        };
+        let end = start
+            .0
+            .checked_add(duration.0)
+            .ok_or_else(|| invalid("time overflow"))?;
+        let range = TimeRange::new(start, Time(end)).map_err(|e| invalid(&e.to_string()))?;
+        let clip_id = ClipId(next_id(&state.project));
+        let mut clip = Clip::new(
+            clip_id,
+            ClipKind::Plugin {
+                plugin_id: p.plugin,
+                params: serde_json::Value::Object(opaque),
+            },
+            range,
+        );
+        clip.params = numeric;
+        if p.x.is_some() || p.y.is_some() {
+            clip.transform.x = p.x.map_or(0.5, |x| x / f64::from(width));
+            clip.transform.y = p.y.map_or(0.5, |y| y / f64::from(height));
+        }
+        let (commands, track_id) =
+            animathio_control::place_visual_clip(&state.project, clip, &plugin_info.name, None);
+        backend
+            .command_apply(Command::Batch { commands })
+            .map_err(mcp_error)?;
+        tool_text(json!({"track_id": track_id.0, "clip_id": clip_id.0}))
     }
 
     #[tool(
@@ -1679,7 +2424,9 @@ impl McpServer {
         tool_text(json!({"clip_id": clip_id.0}))
     }
 
-    #[tool(description = "Remove a clip by id.")]
+    #[tool(
+        description = "Remove a clip by id (one undo step; linked companions follow, and transitions referencing the clip are rejected unless removed first)."
+    )]
     async fn remove_element(
         &self,
         Parameters(p): Parameters<ElementId>,
@@ -1725,7 +2472,9 @@ impl McpServer {
         tool_text(json!({"width": width, "height": height, "duration_ms": p.max_time_ms}))
     }
 
-    #[tool(description = "Set or change a clip's named numeric parameter.")]
+    #[tool(
+        description = "Set or change a clip's named numeric parameter (e.g. gain, muted, reveal, draw, or numeric plugin parameters). For non-numeric plugin parameters (strings, booleans, enums, colors, points, math-3d objects), use set_plugin_param."
+    )]
     async fn set_param(
         &self,
         Parameters(p): Parameters<SetParam>,
@@ -1737,6 +2486,63 @@ impl McpServer {
                 id: clip_id,
                 name: p.name,
                 value: Some(p.value),
+            })
+            .map_err(mcp_error)?;
+        tool_text(json!({"clip_id": clip_id.0}))
+    }
+
+    #[tool(
+        description = "Set or clear a typed parameter override on any plugin clip (one undo step; see list_element_kinds for each plugin's params): strings (text, source, items, objects, x_expr), booleans (axes, checkerboard, mesh), enum choices (object, quality, shape, mode), colors (#RRGGBB/#RRGGBBAA or [r,g,b,a]), 2D points ([x,y]), numbers, or null/omitted to clear the override."
+    )]
+    async fn set_plugin_param(
+        &self,
+        Parameters(p): Parameters<SetPluginParamArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let clip_id = parse_clip_id(&p.id)?;
+        let clip = find_clip(&state.project, clip_id).ok_or_else(|| invalid("clip not found"))?;
+        let ClipKind::Plugin { plugin_id, .. } = &clip.kind else {
+            return Err(invalid(
+                "clip is not a plugin clip; use set_param for built-in numeric params",
+            ));
+        };
+        let value = match p.value.filter(|v| !v.is_null()) {
+            None => None,
+            Some(raw) => {
+                // The plugin schema decides the type and range; `kind` is only a fallback for a
+                // plugin the backend does not list.
+                let known = backend.elements_list().ok().and_then(|listing| {
+                    listing
+                        .plugins
+                        .into_iter()
+                        .find(|info| info.id == *plugin_id)
+                });
+                let param_value = if let Some(plugin_info) = known {
+                    let Some(spec) = plugin_info.params.iter().find(|param| param.id == p.name)
+                    else {
+                        return Err(invalid(&format!(
+                            "plugin `{plugin_id}` has no parameter `{}` (see list_element_kinds)",
+                            p.name
+                        )));
+                    };
+                    param_value_from_widget(&spec.widget, &p.name, &raw)?
+                } else {
+                    param_value_from_kind_or_json(
+                        p.kind.as_deref(),
+                        &p.name,
+                        &raw,
+                        clip.params.get(&p.name),
+                    )?
+                };
+                Some(param_value)
+            }
+        };
+        backend
+            .command_apply(Command::SetPluginParam {
+                id: clip_id,
+                name: p.name,
+                value,
             })
             .map_err(mcp_error)?;
         tool_text(json!({"clip_id": clip_id.0}))
@@ -1857,15 +2663,113 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Add a keyframe to a clip. The target is a transform property (x, y, scale_x, scale_y, rotation, opacity) or a parameter name."
+        description = "Add or replace a keyframe on a clip at clip-local `time_ms` (one undo step). Targets a transform property (x, y, scale_x, scale_y, rotation, opacity), a clip/plugin parameter name (numeric, bool, [x,y] point, #RRGGBB[AA]/[r,g,b,a] color, or string), or an effect parameter when `effect_id` is supplied."
     )]
+    #[allow(clippy::too_many_lines)]
     async fn add_keyframe(
         &self,
         Parameters(p): Parameters<AddKeyframe>,
     ) -> Result<CallToolResult, McpError> {
         let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
         let clip_id = parse_clip_id(&p.id)?;
-        let target = parse_target(&p.target);
+        let clip = find_clip(&state.project, clip_id).ok_or_else(|| invalid("clip not found"))?;
+        let target = if let Some(effect_id) = p.effect_id {
+            let instance = clip
+                .effects
+                .iter()
+                .chain(&clip.audio_effects)
+                .find(|instance| instance.id == EffectId(effect_id))
+                .ok_or_else(|| {
+                    invalid(&format!(
+                        "clip {} has no effect with id {effect_id}",
+                        clip_id.0
+                    ))
+                })?;
+            if !instance.params.contains_key(&p.target) {
+                let known: Vec<&str> = instance.params.keys().map(String::as_str).collect();
+                return Err(invalid(&format!(
+                    "effect {effect_id} (`{}`) has no parameter `{}`; its parameters are: {}",
+                    instance.effect,
+                    p.target,
+                    known.join(", ")
+                )));
+            }
+            Target::Effect {
+                effect: EffectId(effect_id),
+                param: p.target.clone(),
+            }
+        } else {
+            parse_target(&p.target)
+        };
+        let value = match p.value {
+            KeyframeValue::Number(n) => {
+                if !n.is_finite() {
+                    return Err(invalid("keyframe value must be finite"));
+                }
+                ParamValue::Number(n)
+            }
+            KeyframeValue::Bool(b) => {
+                if !matches!(target, Target::Param(_)) {
+                    return Err(invalid(
+                        "transform and effect keyframes require a finite numeric value",
+                    ));
+                }
+                ParamValue::Bool(b)
+            }
+            KeyframeValue::Point(pt) => {
+                if !matches!(target, Target::Param(_)) {
+                    return Err(invalid(
+                        "transform and effect keyframes require a finite numeric value",
+                    ));
+                }
+                if !pt.iter().all(|v| v.is_finite()) {
+                    return Err(invalid("point coordinates must be finite numbers"));
+                }
+                ParamValue::Point(pt)
+            }
+            KeyframeValue::Rgba(rgba) => {
+                if !matches!(target, Target::Param(_)) {
+                    return Err(invalid(
+                        "transform and effect keyframes require a finite numeric value",
+                    ));
+                }
+                ParamValue::from_srgba(rgba)
+            }
+            KeyframeValue::Text(s) => {
+                let Target::Param(ref param_name) = target else {
+                    return Err(invalid(
+                        "transform and effect keyframes require a finite numeric value",
+                    ));
+                };
+                // The plugin schema decides whether the parameter is a color; an existing color
+                // override is the fallback when the backend does not list the plugin.
+                let schema_widget = if let ClipKind::Plugin { plugin_id, .. } = &clip.kind {
+                    backend.elements_list().ok().and_then(|listing| {
+                        listing
+                            .plugins
+                            .into_iter()
+                            .find(|info| info.id == *plugin_id)
+                            .and_then(|info| {
+                                info.params
+                                    .into_iter()
+                                    .find(|spec| spec.id == *param_name)
+                                    .map(|spec| spec.widget)
+                            })
+                    })
+                } else {
+                    None
+                };
+                let is_color = match schema_widget {
+                    Some(widget) => matches!(widget, ControlWidget::ColorPicker { .. }),
+                    None => matches!(clip.params.get(param_name), Some(ParamValue::Color(_))),
+                };
+                match parse_color(&s) {
+                    Some(rgba) if is_color => ParamValue::from_srgba(rgba),
+                    _ => ParamValue::String(s),
+                }
+            }
+        };
         let interpolation = parse_interpolation(p.interpolation.as_deref());
         backend
             .command_apply(Command::AddKeyframe {
@@ -1873,7 +2777,7 @@ impl McpServer {
                 target,
                 time: ms_to_ticks(p.time_ms)?,
                 keyframe: Keyframe {
-                    value: p.value.into(),
+                    value,
                     interpolation,
                 },
             })
@@ -1947,14 +2851,14 @@ impl McpServer {
         tool_text(json!({"transitions": list}))
     }
 
-    #[tool(description = "Undo the last edit.")]
+    #[tool(description = "Undo the last edit in history and return {undone}.")]
     async fn undo(&self) -> Result<CallToolResult, McpError> {
         let mut backend = self.backend.lock().await;
         let undone = backend.history_undo().map_err(mcp_error)?;
         tool_text(json!({"undone": undone}))
     }
 
-    #[tool(description = "Redo the last undone edit.")]
+    #[tool(description = "Redo the last undone edit in history and return {redone}.")]
     async fn redo(&self) -> Result<CallToolResult, McpError> {
         let mut backend = self.backend.lock().await;
         let redone = backend.history_redo().map_err(mcp_error)?;
@@ -1984,7 +2888,9 @@ impl McpServer {
         tool_text(json!({"playing": p.playing}))
     }
 
-    #[tool(description = "Save the project to a path, or overwrite the current file when omitted.")]
+    #[tool(
+        description = "Save the project to a .amio or project.json path, or overwrite the current file when path is omitted."
+    )]
     async fn save_project(
         &self,
         Parameters(p): Parameters<SaveProject>,
@@ -1996,7 +2902,9 @@ impl McpServer {
         tool_text(json!({"path": path}))
     }
 
-    #[tool(description = "Render one frame to a PNG (returned as base64, or written to a path).")]
+    #[tool(
+        description = "Render one frame to a PNG for visual inspection (when `output` is omitted, returns JSON size metadata and an inline PNG image block, limited to 2048 px on the long side and 4 megapixels; when `output` is given, writes the PNG to disk, which must end in `.png`, refuses an existing file unless `overwrite` is true, and allows up to 8192 px and 33 megapixels)."
+    )]
     async fn render_frame(
         &self,
         Parameters(p): Parameters<RenderFrame>,
@@ -2021,13 +2929,20 @@ impl McpServer {
                 width: p.width.unwrap_or(width),
                 height: p.height.unwrap_or(height),
                 output: p.output.map(PathBuf::from),
+                overwrite: p.overwrite,
             })
             .map_err(mcp_error)?;
-        tool_text(json!({
+        // The PNG travels once, in the image block; the text block carries only metadata.
+        let text = serde_json::to_string(&json!({
             "size": result.size,
-            "base64": result.base64,
             "path": result.path,
         }))
+        .map_err(|e| mcp_error(e.into()))?;
+        let mut blocks = vec![ContentBlock::text(text)];
+        if let Some(base64) = result.base64 {
+            blocks.push(ContentBlock::image(base64, "image/png"));
+        }
+        Ok(CallToolResult::success(blocks))
     }
 
     #[tool(
@@ -2804,7 +3719,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Choose a delivery format: sets the project resolution and 30 fps (one undo step) and makes export_video use high quality (CRF 18). Presets: youtube_1080p (1920x1080), youtube_4k (3840x2160), shorts_vertical (1080x1920), square (1080x1080). Positions are canvas fractions, so existing clips keep their relative layout."
+        description = "Choose a delivery format: sets the project resolution and 30 fps (one undo step) and makes export_video use high quality (CRF 18). Presets: youtube_1080p (1920x1080), youtube_4k (3840x2160), shorts_vertical (1080x1920), square (1080x1080), portrait (1080x1350). Positions are canvas fractions, so existing clips keep their relative layout."
     )]
     async fn set_export_preset(
         &self,
@@ -3294,5 +4209,450 @@ mod text_tests {
         assert!(server.backend.lock().await.history_undo().unwrap());
         let undone = server.backend.lock().await.project_get().unwrap();
         assert_eq!(undone.project, before);
+    }
+}
+
+#[cfg(test)]
+mod doc_sync_tests {
+    use super::*;
+
+    fn parse_mcp_table(markdown: &str, heading: &str) -> Vec<String> {
+        let mut in_section = false;
+        let mut names = Vec::new();
+        for line in markdown.lines() {
+            if line.trim() == heading {
+                in_section = true;
+                continue;
+            }
+            if in_section && line.starts_with('#') {
+                break;
+            }
+            if in_section && line.starts_with("| `") {
+                let Some(first_col) = line.split('|').nth(1) else {
+                    continue;
+                };
+                // Extract every backticked identifier in column 1 (handles single or slash-separated rows).
+                let mut rest = first_col;
+                while let Some(start) = rest.find('`') {
+                    rest = &rest[start + 1..];
+                    if let Some(end) = rest.find('`') {
+                        names.push(rest[..end].to_owned());
+                        rest = &rest[end + 1..];
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    fn assert_object_properties_have_descriptions(tool: &str, schema: &serde_json::Value) {
+        if let Some(props) = schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+        {
+            for (name, prop) in props {
+                let desc = prop
+                    .get("description")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                assert!(
+                    !desc.trim().is_empty(),
+                    "tool `{tool}` parameter `{name}` is missing a JSON schema description: {prop}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_tool_registry_matches_docs_and_has_param_descriptions() {
+        let docs = include_str!("../../../docs/mcp.md");
+        let doc_tools = parse_mcp_table(docs, "### Tools");
+        assert!(!doc_tools.is_empty(), "failed to parse ### Tools table");
+
+        let unique_doc_tools: std::collections::BTreeSet<_> = doc_tools.iter().cloned().collect();
+        assert_eq!(
+            doc_tools.len(),
+            unique_doc_tools.len(),
+            "duplicate entries in docs/mcp.md ### Tools table"
+        );
+
+        let router_tools = McpServer::tool_router().list_all();
+        let code_tools: std::collections::BTreeSet<String> = router_tools
+            .iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+
+        assert_eq!(
+            unique_doc_tools, code_tools,
+            "docs/mcp.md ### Tools table is out of sync with McpServer tool registry"
+        );
+
+        for tool in &router_tools {
+            let desc = tool.description.as_deref().unwrap_or("");
+            assert!(
+                desc.trim().len() >= 10,
+                "tool `{}` has missing or weak description: {desc:?}",
+                tool.name
+            );
+            let schema = serde_json::Value::Object((*tool.input_schema).clone());
+            assert_object_properties_have_descriptions(&tool.name, &schema);
+            if let Some(defs) = schema.get("$defs").and_then(serde_json::Value::as_object) {
+                for (def_name, def_schema) in defs {
+                    assert_object_properties_have_descriptions(
+                        &format!("{}.$defs.{def_name}", tool.name),
+                        def_schema,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn control_methods_table_matches_call_enum() {
+        let docs = include_str!("../../../docs/mcp.md");
+        let doc_methods: std::collections::BTreeSet<_> =
+            parse_mcp_table(docs, "### Methods").into_iter().collect();
+        let method_rs = include_str!("../../../crates/control/src/method.rs");
+        let mut code_methods = std::collections::BTreeSet::new();
+        let mut in_enum = false;
+        for line in method_rs.lines() {
+            if line.starts_with("pub enum Call {") {
+                in_enum = true;
+                continue;
+            }
+            if in_enum && line.starts_with('}') {
+                break;
+            }
+            if in_enum
+                && let Some(rest) = line.trim().strip_prefix("#[serde(rename = \"")
+                && let Some(end) = rest.find('"')
+            {
+                code_methods.insert(rest[..end].to_owned());
+            }
+        }
+        assert!(!code_methods.is_empty());
+        assert_eq!(
+            doc_methods, code_methods,
+            "docs/mcp.md ### Methods table is out of sync with Call enum"
+        );
+    }
+}
+
+#[cfg(test)]
+mod new_tools_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn list_element_kinds_returns_math_objects() {
+        let server = McpServer::new(Box::new(HeadlessHandler::new()));
+        let res = server.list_element_kinds().await.unwrap();
+        let text = &res.content[0].as_text().unwrap().text;
+        let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+        let math_objects = parsed["math_objects"].as_array().unwrap();
+        assert_eq!(
+            math_objects.len(),
+            animathio_control::MathObjectKind::ALL.len()
+        );
+        assert!(parsed["plugins"].is_array());
+    }
+
+    #[tokio::test]
+    async fn add_math_3d_validates_adds_and_undoes_in_one_step() {
+        let server = McpServer::new(Box::new(HeadlessHandler::new()));
+        let before = server.backend.lock().await.project_get().unwrap().project;
+
+        // Invalid object / quality / >16 objects fail without mutating.
+        for bad in [
+            json!({"object": "pyramid"}),
+            json!({"quality": "ultra"}),
+            json!({"color": "red"}),
+            json!({"objects": vec![json!({"object": "sphere"}); 17]}),
+        ] {
+            assert!(
+                server
+                    .add_math_3d(Parameters(serde_json::from_value(bad).unwrap()))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                server.backend.lock().await.project_get().unwrap().project,
+                before
+            );
+        }
+
+        // Without the plugin in the backend the tool refuses instead of skipping validation.
+        let listing = server.backend.lock().await.elements_list().unwrap();
+        if !listing
+            .plugins
+            .iter()
+            .any(|info| info.id == "org.animathio.math-3d")
+        {
+            let error = server
+                .add_math_3d(Parameters(serde_json::from_value(json!({})).unwrap()))
+                .await
+                .unwrap_err();
+            assert!(
+                error.message.contains("org.animathio.math-3d"),
+                "{}",
+                error.message
+            );
+            assert_eq!(
+                server.backend.lock().await.project_get().unwrap().project,
+                before
+            );
+            return;
+        }
+
+        // Valid multi-object math-3d scene lands in one undo step.
+        let res = server
+            .add_math_3d(Parameters(
+                serde_json::from_value(json!({
+                    "phi": 65.0,
+                    "theta": -45.0,
+                    "objects": [
+                        {"object": "sphere", "center_x": -1.5, "color": "#29abca"},
+                        {"object": "torus", "center_x": 1.5, "color": "#ff6b6b"}
+                    ],
+                    "axes": true,
+                    "duration_ms": 2000.0
+                }))
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        let added: serde_json::Value =
+            serde_json::from_str(&res.content[0].as_text().unwrap().text).unwrap();
+        let clip_id = ClipId(added["clip_id"].as_u64().unwrap());
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        let clip = find_clip(&project, clip_id).unwrap();
+        let ClipKind::Plugin { plugin_id, params } = &clip.kind else {
+            panic!("expected plugin clip");
+        };
+        assert_eq!(plugin_id, "org.animathio.math-3d");
+        assert!(params["objects"].as_str().unwrap().contains("torus"));
+        assert_eq!(clip.params["phi"], ParamValue::Number(65.0));
+
+        assert!(server.backend.lock().await.history_undo().unwrap());
+        assert_eq!(
+            server.backend.lock().await.project_get().unwrap().project,
+            before
+        );
+    }
+
+    fn text_clip_with_effect_server() -> McpServer {
+        let mut backend = HeadlessHandler::new();
+        backend
+            .command_apply(Command::Batch {
+                commands: vec![
+                    Command::AddTrack {
+                        track: Track::new(TrackId(1), "Text"),
+                        index: 0,
+                    },
+                    Command::AddClip {
+                        track: TrackId(1),
+                        clip: Clip::new(
+                            ClipId(1),
+                            animathio_plugin_api::sources::text(
+                                "initial".into(),
+                                0.05,
+                                [255, 255, 255, 255],
+                            ),
+                            TimeRange::new(Time(0), Time(2 * TICKS_PER_SECOND)).unwrap(),
+                        ),
+                    },
+                    Command::AddEffect {
+                        id: ClipId(1),
+                        index: 0,
+                        effect: animathio_core::EffectInstance::new(
+                            EffectId(7),
+                            "org.animathio.effects-basic",
+                            "blur",
+                            std::collections::BTreeMap::from([(String::from("radius"), 2.0)]),
+                        ),
+                    },
+                ],
+            })
+            .unwrap();
+        McpServer::new(Box::new(backend))
+    }
+
+    #[tokio::test]
+    async fn set_plugin_param_updates_clears_and_undoes() {
+        let server = text_clip_with_effect_server();
+        server
+            .set_plugin_param(Parameters(
+                serde_json::from_value(json!({"id": 1, "name": "text", "value": "updated"}))
+                    .unwrap(),
+            ))
+            .await
+            .unwrap();
+        server
+            .set_plugin_param(Parameters(
+                serde_json::from_value(
+                    json!({"id": 1, "name": "color", "value": "#ff0000", "kind": "color"}),
+                )
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        let clip = find_clip(&project, ClipId(1)).unwrap();
+        assert_eq!(
+            clip.params.get("text"),
+            Some(&ParamValue::String("updated".into()))
+        );
+        assert!(matches!(
+            clip.params.get("color"),
+            Some(ParamValue::Color(_))
+        ));
+
+        server
+            .set_plugin_param(Parameters(
+                serde_json::from_value(json!({"id": 1, "name": "text", "value": null})).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        assert!(
+            !find_clip(&project, ClipId(1))
+                .unwrap()
+                .params
+                .contains_key("text")
+        );
+        assert!(server.backend.lock().await.history_undo().unwrap());
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        assert_eq!(
+            find_clip(&project, ClipId(1)).unwrap().params.get("text"),
+            Some(&ParamValue::String("updated".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn add_keyframe_supports_typed_values_and_effect_targets() {
+        let server = text_clip_with_effect_server();
+        server
+            .add_keyframe(Parameters(
+                serde_json::from_value(
+                    json!({"id": 1, "target": "color", "time_ms": 500.0, "value": "#00ff00"}),
+                )
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        server
+            .add_keyframe(Parameters(
+                serde_json::from_value(json!({
+                    "id": 1,
+                    "target": "radius",
+                    "effect_id": 7,
+                    "time_ms": 500.0,
+                    "value": 4.0
+                }))
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        let clip = find_clip(&project, ClipId(1)).unwrap();
+        assert!(clip.animations.iter().any(|a| {
+            a.target
+                == Target::Effect {
+                    effect: EffectId(7),
+                    param: "radius".into(),
+                }
+        }));
+        assert!(
+            clip.animations
+                .iter()
+                .any(|a| a.target == Target::Param("color".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn add_keyframe_rejects_unknown_effect_id_and_param() {
+        let server = text_clip_with_effect_server();
+        for (effect_id, target) in [(99, "radius"), (7, "no_such_param")] {
+            let error = server
+                .add_keyframe(Parameters(
+                    serde_json::from_value(json!({
+                        "id": 1,
+                        "target": target,
+                        "effect_id": effect_id,
+                        "time_ms": 500.0,
+                        "value": 4.0
+                    }))
+                    .unwrap(),
+                ))
+                .await
+                .unwrap_err();
+            assert!(
+                error.message.contains("effect") && error.message.contains(target)
+                    || error.message.contains("no effect with id"),
+                "{}",
+                error.message
+            );
+        }
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        assert_eq!(find_clip(&project, ClipId(1)).unwrap().animations.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn render_frame_rejects_non_png_existing_and_oversized_output() {
+        let server = McpServer::new(Box::new(HeadlessHandler::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("profile");
+        std::fs::write(&victim, b"keep").unwrap();
+        let render = |args: serde_json::Value| {
+            server.render_frame(Parameters(serde_json::from_value(args).unwrap()))
+        };
+        assert!(
+            render(
+                json!({"frame": 0, "width": 8, "height": 8, "output": victim, "overwrite": true})
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+
+        let png = dir.path().join("frame.png");
+        std::fs::write(&png, b"old").unwrap();
+        assert!(
+            render(json!({"frame": 0, "width": 8, "height": 8, "output": png}))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&png).unwrap(), b"old");
+        render(json!({"frame": 0, "width": 8, "height": 8, "output": png, "overwrite": true}))
+            .await
+            .unwrap();
+        assert_eq!(&std::fs::read(&png).unwrap()[..4], b"\x89PNG");
+
+        let error = render(json!({"frame": 0, "width": 4096, "height": 4096}))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("output"), "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn render_frame_returns_json_and_inline_png_image() {
+        let server = McpServer::new(Box::new(HeadlessHandler::new()));
+        let res = server
+            .render_frame(Parameters(
+                serde_json::from_value(json!({"frame": 0, "width": 32, "height": 18})).unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.content.len(), 2);
+        let text = res.content[0].as_text().unwrap().text.as_str();
+        let json: serde_json::Value = serde_json::from_str(text).unwrap();
+        let image = res.content[1]
+            .as_image()
+            .expect("expected inline PNG image");
+        assert_eq!(image.mime_type, "image/png");
+        assert!(json.get("base64").is_none(), "{json}");
+        assert_eq!(json["size"], json!([32, 18]));
+        assert_ne!(image.data, "");
     }
 }
