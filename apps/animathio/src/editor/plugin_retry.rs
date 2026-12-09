@@ -97,12 +97,23 @@ fn retry_delay(failures: u32) -> Duration {
     FIRST_RETRY.saturating_mul(1 << doublings).min(MAX_RETRY)
 }
 
-/// The time source of the plugin answer caches. Tests move it forward to reach retry and wedge
-/// deadlines without sleeping; in the app it is the real clock.
-#[derive(Clone, Debug, Default)]
+/// The time source of the plugin answer caches. In the app it is the real clock. In tests it
+/// stands still and only moves when a test calls `advance`, so retry and wedge deadlines are
+/// reached exactly, however slow the machine running the tests is.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(test), derive(Default))]
 pub(super) struct Clock {
     #[cfg(test)]
-    offset: std::sync::Arc<std::sync::Mutex<Duration>>,
+    now: std::sync::Arc<std::sync::Mutex<Instant>>,
+}
+
+#[cfg(test)]
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            now: std::sync::Arc::new(std::sync::Mutex::new(Instant::now())),
+        }
+    }
 }
 
 impl Clock {
@@ -110,7 +121,7 @@ impl Clock {
     pub(super) fn now(&self) -> Instant {
         #[cfg(test)]
         {
-            Instant::now() + *self.offset.lock().unwrap()
+            *self.now.lock().unwrap()
         }
         #[cfg(not(test))]
         {
@@ -120,7 +131,7 @@ impl Clock {
 
     #[cfg(test)]
     pub(super) fn advance(&self, by: Duration) {
-        *self.offset.lock().unwrap() += by;
+        *self.now.lock().unwrap() += by;
     }
 }
 
