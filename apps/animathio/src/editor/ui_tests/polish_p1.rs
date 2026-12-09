@@ -260,7 +260,9 @@ fn math_3d_objects_list_hides_the_single_object_fields() {
         values("[ ]")
     ));
     // A list with at least one entry replaces them.
-    for field in ["object", "size", "center_z", "color", "mesh", "x_expr"] {
+    for field in [
+        "object", "size", "center_z", "color", "mesh", "rotate_x", "rotate_y", "rotate_z", "x_expr",
+    ] {
         assert!(
             !plugin_param_visible(
                 "org.animathio.math-3d",
@@ -268,6 +270,18 @@ fn math_3d_objects_list_hides_the_single_object_fields() {
                 values("[{\"object\":\"torus\"}]")
             ),
             "{field} should hide"
+        );
+    }
+    // Without a list (or with an empty list) the rotation fields show alongside the other
+    // single-object controls.
+    for field in ["rotate_x", "rotate_y", "rotate_z"] {
+        assert!(
+            plugin_param_visible("org.animathio.math-3d", field, values("")),
+            "{field} should show when objects is empty"
+        );
+        assert!(
+            plugin_param_visible("org.animathio.math-3d", field, values("[]")),
+            "{field} should show when objects is []"
         );
     }
     // The list itself and the shared camera/axes/vectors fields stay visible.
@@ -325,6 +339,32 @@ fn shape_inspector_hides_the_path_field_until_shape_is_path(cx: &mut TestAppCont
         shape_text(&mut ui).is_some(),
         "path field is shown when shape = path"
     );
+}
+
+#[gpui::test]
+fn math_3d_inspector_shows_object_rotation_fields(cx: &mut TestAppContext) {
+    if !require_plugins("math_3d_inspector_shows_object_rotation_fields") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| e.add_plugin_clip_by_id("org.animathio.math-3d", cx));
+    let id = ui
+        .read(|e| e.selected)
+        .expect("the Math 3D clip is selected after adding it");
+    ui.update(|_, window, _| window.refresh());
+    ui.settle();
+    for param in ["rotate_x", "rotate_y", "rotate_z"] {
+        let key = format!("c{}:pn:{param}", id.0);
+        let text = ui
+            .cx
+            .update(|_, cx| ui.editor.read(cx).fields.input_text(&key, cx));
+        assert_eq!(
+            text.as_deref(),
+            Some("0"),
+            "inspector should show {param} for a Math 3D clip"
+        );
+    }
 }
 
 /// Queue `count` waiting jobs and open the export queue panel (nothing is started: the queue is

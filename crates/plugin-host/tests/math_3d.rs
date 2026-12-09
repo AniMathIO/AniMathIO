@@ -71,6 +71,7 @@ fn math_3d_is_a_shipped_raster_source_with_the_documented_schema() {
     assert!(host.is_raster_source(MATH_3D));
     let plugin = host.get_plugin(MATH_3D).unwrap();
     assert_eq!(plugin.manifest.api_version, "1.4.0");
+    assert_eq!(plugin.manifest.version, "1.3.0");
     assert_eq!(plugin.manifest.kinds, [PluginKind::RasterSource]);
     let schema = host.get_inspector_schema(MATH_3D).unwrap();
     let ids: Vec<_> = schema.params.iter().map(|p| p.id.as_str()).collect();
@@ -112,6 +113,9 @@ fn math_3d_is_a_shipped_raster_source_with_the_documented_schema() {
             "vector_color",
             "vector_scale",
             "quality",
+            "rotate_x",
+            "rotate_y",
+            "rotate_z",
         ]
     );
     let keyframeable: Vec<_> = schema
@@ -128,8 +132,19 @@ fn math_3d_is_a_shipped_raster_source_with_the_documented_schema() {
         "size",
         "opacity",
         "vector_scale",
+        "rotate_x",
+        "rotate_y",
+        "rotate_z",
     ] {
         assert!(keyframeable.contains(&id), "{id} should be keyframeable");
+    }
+    for (id, label) in [
+        ("rotate_x", "Rotate X"),
+        ("rotate_y", "Rotate Y"),
+        ("rotate_z", "Rotate Z"),
+    ] {
+        let param = schema.params.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(param.label, label);
     }
 }
 
@@ -213,6 +228,10 @@ fn bad_parameters_are_diagnostics_and_error_clips() {
         (
             json!({ "objects": "[{\"object\": \"parametric\", \"z_expr\": \"sin(u\"}]" }),
             "objects[0].z_expr",
+        ),
+        (
+            json!({ "objects": "[{\"rotate_z\": \"1 +\"}]" }),
+            "objects[0].rotate_z",
         ),
     ] {
         let error = host
@@ -500,4 +519,218 @@ fn axis_labels_are_opt_in_and_respect_axes_range_and_color() {
         (1920, 1080),
     );
     assert_eq!(hd.len(), 1920 * 1080 * 4);
+}
+
+#[test]
+fn per_object_rotation_rotates_solids_and_normals_without_moving_axes() {
+    let mut host = test_support::host();
+    let size = (96, 64);
+    let pixel = |buf: &[u8], x: u32, y: u32| -> [u8; 4] {
+        let at = (y * size.0 + x) as usize * 4;
+        buf[at..at + 4].try_into().unwrap()
+    };
+
+    // Default 0 (and full turns) are bit-identical to omitting rotate_x/y/z.
+    let base_torus = json!({
+        "object": "torus", "phi": 30.0, "theta": -90.0, "size": 2.0, "tube_radius": 0.6
+    });
+    let omitted = frame(&mut host, base_torus.clone(), 0, size);
+    let mut explicit_zero = base_torus.clone();
+    explicit_zero["rotate_x"] = json!(0.0);
+    explicit_zero["rotate_y"] = json!(0.0);
+    explicit_zero["rotate_z"] = json!(0.0);
+    assert_eq!(frame(&mut host, explicit_zero, 0, size), omitted);
+    let mut full_turn = base_torus;
+    full_turn["rotate_x"] = json!(360.0);
+    full_turn["rotate_y"] = json!(-360.0);
+    assert_eq!(frame(&mut host, full_turn, 0, size), omitted);
+
+    // Same bit-identity inside `objects` JSON entries.
+    let camera = json!({ "phi": 70.0, "theta": -60.0 });
+    assert_eq!(
+        frame(
+            &mut host,
+            with_objects(
+                &camera,
+                &json!([{ "object": "cube", "center_x": 0.5, "rotate_x": 0.0, "rotate_y": 0.0, "rotate_z": 0.0 }])
+            ),
+            0,
+            size,
+        ),
+        frame(
+            &mut host,
+            with_objects(&camera, &json!([{ "object": "cube", "center_x": 0.5 }])),
+            0,
+            size,
+        ),
+    );
+
+    // Cube symmetry: 90 deg rotation around X, Y or Z matches the unrotated cube within tolerance
+    // (uniform color so per-face checkerboard alternation does not distinguish faces), while 45 deg
+    // changes the silhouette noticeably.
+    let cube_unrotated = frame(
+        &mut host,
+        json!({
+            "object": "cube", "size": 2.0, "checkerboard": false, "mesh": false,
+            "axes": false, "phi": 70.0, "theta": -60.0
+        }),
+        0,
+        size,
+    );
+    for axis in ["rotate_x", "rotate_y", "rotate_z"] {
+        let mut params = json!({
+            "object": "cube", "size": 2.0, "checkerboard": false, "mesh": false,
+            "axes": false, "phi": 70.0, "theta": -60.0
+        });
+        params[axis] = json!(90.0);
+        let cube_90 = frame(&mut host, params, 0, size);
+        let max_diff = cube_unrotated
+            .iter()
+            .zip(&cube_90)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 8,
+            "{axis}=90 should match unrotated cube within tolerance, max channel diff {max_diff}"
+        );
+    }
+    let cube_45 = frame(
+        &mut host,
+        json!({
+            "object": "cube", "size": 2.0, "checkerboard": false, "mesh": false,
+            "axes": false, "phi": 70.0, "theta": -60.0, "rotate_z": 45.0
+        }),
+        0,
+        size,
+    );
+    let max_diff_45 = cube_unrotated
+        .iter()
+        .zip(&cube_45)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff_45 > 100,
+        "rotate_z=45 should break cube symmetry, max diff {max_diff_45}"
+    );
+
+    // Cylinder along Z viewed side-on (phi=90, theta=-90): scale = 64 / 8 = 8 px/unit, centre (48, 32).
+    // (48, 25) is z=+0.875 (on the upright cylinder); (56, 32) is x=+1.0 (off to the right).
+    let cyl = |rx: f64, ry: f64, rz: f64| {
+        json!({
+            "object": "cylinder", "size": 0.4, "height": 2.4, "axes": false,
+            "checkerboard": false, "mesh": false, "phi": 90.0, "theta": -90.0,
+            "rotate_x": rx, "rotate_y": ry, "rotate_z": rz
+        })
+    };
+    let cyl_0 = frame(&mut host, cyl(0.0, 0.0, 0.0), 0, size);
+    assert_eq!(pixel(&cyl_0, 48, 25)[3], 255);
+    assert_eq!(pixel(&cyl_0, 56, 32)[3], 0);
+
+    // Rotate 90 deg about X: cylinder points along -Y (end-on), changing the frame.
+    let cyl_rx90 = frame(&mut host, cyl(90.0, 0.0, 0.0), 0, size);
+    assert_ne!(cyl_rx90, cyl_0);
+    assert_eq!(pixel(&cyl_rx90, 48, 25)[3], 0);
+    assert_eq!(pixel(&cyl_rx90, 56, 32)[3], 0);
+
+    // Rotate 90 deg about Y: cylinder lies horizontally along +X.
+    let cyl_ry90 = frame(&mut host, cyl(0.0, 90.0, 0.0), 0, size);
+    assert_eq!(pixel(&cyl_ry90, 48, 25)[3], 0);
+    assert_eq!(pixel(&cyl_ry90, 56, 32)[3], 255);
+
+    // Order is X then Y then Z:
+    // X(90) -> -Y, then Y(90) leaves -Y unchanged (end-on).
+    let cyl_x_then_y = frame(&mut host, cyl(90.0, 90.0, 0.0), 0, size);
+    assert_eq!(pixel(&cyl_x_then_y, 56, 32)[3], 0);
+    // X(90) -> -Y, then Z(90) maps -Y -> +X (horizontal).
+    let cyl_x_then_z = frame(&mut host, cyl(90.0, 0.0, 90.0), 0, size);
+    assert_eq!(pixel(&cyl_x_then_z, 56, 32)[3], 255);
+
+    // Rotation happens around the object's own centre before translating to center_x/y/z.
+    let shifted_cyl = frame(
+        &mut host,
+        json!({
+            "object": "cylinder", "size": 0.4, "height": 2.4, "axes": false,
+            "checkerboard": false, "mesh": false, "phi": 90.0, "theta": -90.0,
+            "center_x": 2.0, "center_z": 1.0, "rotate_y": 90.0
+        }),
+        0,
+        size,
+    );
+    // Centre (2, 0, 1) -> (64, 24); +1 unit along X -> (72, 24) is opaque while origin is empty.
+    assert_eq!(pixel(&shifted_cyl, 72, 24)[3], 255);
+    assert_eq!(pixel(&shifted_cyl, 48, 24)[3], 0);
+    assert_eq!(pixel(&shifted_cyl, 48, 32)[3], 0);
+
+    // Parametric surface rotation + rotated normals/lighting:
+    // Plate in z=0 viewed side-on: rx=+60 tilts its normal toward the light (-7, -9, 10),
+    // whereas rx=-60 projects to the same silhouette height while tilting away from +z light.
+    let plate = |rx: f64| {
+        json!({
+            "object": "parametric", "x_expr": "u", "y_expr": "v", "z_expr": "0",
+            "u_range": "-1.5, 1.5", "v_range": "-1.5, 1.5", "rotate_x": rx,
+            "checkerboard": false, "mesh": false, "axes": false, "phi": 90.0, "theta": -90.0
+        })
+    };
+    let plate_pos = frame(&mut host, plate(60.0), 0, size);
+    let plate_neg = frame(&mut host, plate(-60.0), 0, size);
+    let c_pos = center_pixel(&plate_pos, size);
+    let c_neg = center_pixel(&plate_neg, size);
+    assert_eq!(c_pos[3], 255);
+    assert_eq!(c_neg[3], 255);
+    assert!(
+        c_pos[0] > c_neg[0] && c_pos[1] > c_neg[1] && c_pos[2] > c_neg[2],
+        "expected rotated normal facing +z light to shade brighter: {c_pos:?} vs {c_neg:?}"
+    );
+
+    // Axes, axis labels and vectors must NOT rotate.
+    let axes_base = json!({
+        "object": "none", "axes": true, "axis_labels": true, "vectors": "-2, 0, 1"
+    });
+    let mut axes_with_rot = axes_base.clone();
+    axes_with_rot["rotate_x"] = json!(35.0);
+    axes_with_rot["rotate_y"] = json!(50.0);
+    axes_with_rot["rotate_z"] = json!(25.0);
+    assert_eq!(
+        frame(&mut host, axes_with_rot, 0, size),
+        frame(&mut host, axes_base, 0, size)
+    );
+
+    // With a rotating cube on the right half (center_x = 3.0), all axes and vectors pixels in
+    // the left half stay byte-for-byte unchanged while the cube itself rotates.
+    let cube_and_axes = |rx: f64, ry: f64, rz: f64| {
+        json!({
+            "object": "cube", "size": 0.8, "center_x": 3.0,
+            "axes": true, "vectors": "-2, 0, 1", "phi": 90.0, "theta": -90.0,
+            "rotate_x": rx, "rotate_y": ry, "rotate_z": rz
+        })
+    };
+    let scene_0 = frame(&mut host, cube_and_axes(0.0, 0.0, 0.0), 0, size);
+    let scene_rot = frame(&mut host, cube_and_axes(35.0, 50.0, 25.0), 0, size);
+    assert_ne!(scene_0, scene_rot);
+    for y in 0..size.1 {
+        for x in 0..(size.0 / 2) {
+            assert_eq!(
+                pixel(&scene_rot, x, y),
+                pixel(&scene_0, x, y),
+                "axes/vector pixel ({x}, {y}) changed when only the object rotated"
+            );
+        }
+    }
+
+    // `objects` JSON entries accept t-expressions for rotate_x/y/z and match flat parameters.
+    let animated = frame(
+        &mut host,
+        with_objects(
+            &json!({ "axes": false, "phi": 90.0, "theta": -90.0 }),
+            &json!([{
+                "object": "cylinder", "size": 0.4, "height": 2.4,
+                "checkerboard": false, "mesh": false, "rotate_y": "90 * t"
+            }]),
+        ),
+        SECOND,
+        size,
+    );
+    assert_eq!(animated, cyl_ry90);
 }

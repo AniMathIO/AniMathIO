@@ -886,7 +886,7 @@ Two examples use it. Neither is shipped as a bundle:
 
 ## First-party 3D: `plugins/math-3d`
 
-`org.animathio.math-3d` (1.2.1, `api_version = "1.4.0"`) is the shipped raster-source plugin for
+`org.animathio.math-3d` (1.3.0, `api_version = "1.4.0"`) is the shipped raster-source plugin for
 3D math scenes: one or several solids or parametric surfaces sharing one depth buffer, 3D axes
 and vectors from the origin, seen through a keyframeable orbit camera. It rasterizes z-buffered
 triangles in the sandbox (Gouraud lighting with manim's default light position, two-sided
@@ -923,6 +923,7 @@ manim's conventions: z is up and the frame is 8 units tall at `zoom = 1` (like m
 | `vector_color` | color (manim YELLOW) | Colour of vectors without their own `#rrggbb`. |
 | `vector_scale` | number 0..1 (1) | Scales every vector, so keyframing it 0 to 1 grows the arrows. |
 | `quality` | enum (`standard`) | `draft` (no supersampling), `standard` (2x2) or `high` (3x3 up to 1 Mpx, else 2x2). |
+| `rotate_x`, `rotate_y`, `rotate_z` | number, deg (0) | Per-object rotation about its own centre, applied X then Y then Z before translating to `center_x/y/z` (appended after `quality` in the schema; axes and vectors do not rotate). |
 
 All number, colour and bool parameters are keyframeable. Expressions accept `+ - * / ^`,
 parentheses, implicit multiplication (`2u`, `0.5 sin(u)`), the constants `pi` and `e` and the
@@ -936,7 +937,8 @@ functions `sin cos tan asin acos atan exp ln log sqrt abs floor`; names must be 
 The flat parameters above hold one object. The `objects` parameter holds a JSON list instead; its
 entries carry the same per-object parameters (`object`, `size`, `height`, `tube_radius`,
 `center_x`, `center_y`, `center_z`, `color`, `color2`, `checkerboard`, `opacity`, `resolution`,
-`mesh`, `x_expr`, `y_expr`, `z_expr`, `u_range`, `v_range`) with the same defaults, and every
+`mesh`, `rotate_x`, `rotate_y`, `rotate_z`, `x_expr`, `y_expr`, `z_expr`, `u_range`,
+`v_range`) with the same defaults, and every
 entry is optional per field. Colours are `[r, g, b, a]` byte arrays or `#rrggbb` strings, and
 numbers may be given as expressions of `t` (seconds), so `"center_z": "2 sin(t)"` moves without
 keyframes. All listed objects rasterize into one z-buffer with the clip's one camera, its axes
@@ -1007,7 +1009,8 @@ an `objects` list (see below), others one clip each, timed exactly like the 2D m
 
 Other 3D mobjects (`ParametricFunction`, ...) and camera options (`gamma` roll,
 `focal_distance`, focus position, `move_camera`) are skipped with one clear warning naming the
-mobject or option; constructor `color` and `opacity` kwargs on 3D mobjects are not mapped yet.
+mobject or option; constructor `color` and `opacity` kwargs and `.rotate(...)` on 3D mobjects
+(`rotate_x`/`rotate_y`/`rotate_z`) are not mapped yet.
 `GrowFromCenter` on a 3D mobject approximates to an opacity fade (a transform scale would zoom
 the whole canvas-sized frame).
 
@@ -1521,8 +1524,8 @@ still declares the older minor and keeps loading on a 1.2 host. LaTeX selects
 `source-plugin`. Plugin versions: animations 1.2.0, audio-basic 1.2.0, effects-basic 1.1.0
 (the clipped slide), graph 1.5.0, import-manim 1.1.0 (on-screen 3D mobjects grouped into one
 shared-depth clip), latex 1.3.0 (per-path inline color,
-normalized sizing, strict validation and preserved glyph holes), math-3d 1.2.1 (several objects
-in one shared depth buffer, opt-in axis tick labels), shapes 1.1.0, text 1.4.1
+normalized sizing, strict validation and preserved glyph holes), math-3d 1.3.0 (several objects
+in one shared depth buffer, opt-in axis tick labels, per-object `rotate_x`/`rotate_y`/`rotate_z`), shapes 1.1.0, text 1.4.1
 (per-character slide, weighted and Inter text, word highlight that keeps the spaces), trap 1.0.0
 and the examples 1.0.0. The frozen 1.0
 fixture and the explicit 0.2.x adapter retain older binaries; 0.1 packages are rejected.
