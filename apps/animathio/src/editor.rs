@@ -900,17 +900,19 @@ impl Editor {
                     });
                 });
             }
-            // A Select-tool trim in progress on the first clip, so documentation
-            // captures show the live trim readout pill in the timeline header.
+            // A Select-tool trim in progress on the top timeline row's clip, so
+            // documentation captures show the live trim readout pill in the timeline
+            // header with the trimmed clip still in frame.
             "trim-readout" => {
-                if let Some(clip) = self
+                let visual: Vec<_> = self
                     .project
                     .tracks()
                     .iter()
                     .flat_map(|track| track.clips().values())
-                    .next()
+                    .filter(|clip| !matches!(clip.kind, ClipKind::Audio(_)))
                     .cloned()
-                {
+                    .collect();
+                if let Some(clip) = visual.last() {
                     self.select_only(clip.id, cx);
                     self.gesture = Some(TimelineGesture::Trim(TrimDrag {
                         tool: Tool::Select,
@@ -925,17 +927,19 @@ impl Editor {
                     }));
                 }
             }
-            // A keyframe diamond mid-drag on the first animated clip, so documentation
-            // captures show the keyframe-drag readout and the keyframe lane line.
+            // A keyframe diamond mid-drag on the top timeline row's clip, so
+            // documentation captures show the keyframe-drag readout and the keyframe
+            // lane line with the dragged diamond in frame.
             "keyframe-drag" => {
-                let animated = self
+                let animated: Vec<_> = self
                     .project
                     .tracks()
                     .iter()
                     .flat_map(|track| track.clips().values())
-                    .find(|clip| !clip.animations.is_empty())
-                    .cloned();
-                if let Some(clip) = animated
+                    .filter(|clip| !clip.animations.is_empty())
+                    .cloned()
+                    .collect();
+                if let Some(clip) = animated.last()
                     && let Some((target, first)) = clip.animations.iter().find_map(|animation| {
                         animation
                             .keys
@@ -951,7 +955,7 @@ impl Editor {
                         target,
                         clip_start: clip.range.start,
                         origin: first,
-                        current: Time(first.0 + TICKS_PER_SECOND / 2),
+                        current: Time(first.0 + TICKS_PER_SECOND),
                     });
                 }
             }
