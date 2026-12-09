@@ -206,8 +206,8 @@ fn commit_quick_field(ui: &mut Ui, input_key: &str, text: &str) {
     ui.settle();
 }
 
-/// The Quick edit Rotate fields edit the object's own rotate_x/rotate_y/
-/// rotate_z parameters through the full inspector's plugin-param path: a
+/// The Quick edit Rotate fields edit the object's own `rotate_x`, `rotate_y`
+/// and `rotate_z` parameters through the full inspector's plugin-param path: a
 /// non-number is rejected with the field left alone, a number commits in one
 /// undo step, and once the curve is started from the row's keyframe diamond
 /// an edit auto-keys it at the playhead.
