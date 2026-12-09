@@ -47,11 +47,24 @@ fn selecting_an_image_clip_leads_with_quick_edit(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_new_selection_flashes_and_scrolls_to_top(cx: &mut TestAppContext) {
     let (project, assets) = sample();
-    let mut ui = Ui::open(cx, project, assets);
+    let mut ui = Ui::open_sized(
+        cx,
+        project,
+        assets,
+        super::test_env(),
+        Some(gpui::size(px(1280.), px(720.))),
+    );
     ui.update(|e, _, cx| e.select_only(ClipId(2), cx));
     ui.update(|_, window, _| window.refresh());
     assert!(ui.read(|e| e.quick_edit_flash.is_some()));
     assert_eq!(ui.read(|e| e.inspector_scroll.offset().y), px(0.));
+
+    // Scroll down, then pick a different clip: scrolls back to the top.
+    ui.update(|e, _, _| {
+        e.inspector_scroll.set_offset(gpui::point(px(0.), px(-50.)));
+    });
+    ui.update(|_, window, _| window.refresh());
+    assert!(ui.read(|e| e.inspector_scroll.offset().y) < px(0.));
 
     ui.update(|e, _, cx| e.select_only(ClipId(4), cx));
     assert_eq!(ui.read(|e| e.inspector_scroll.offset().y), px(0.));
@@ -59,12 +72,14 @@ fn a_new_selection_flashes_and_scrolls_to_top(cx: &mut TestAppContext) {
     // The same clip again: no new flash, no scroll.
     let before = ui.read(|e| e.quick_edit_flash);
     ui.update(|e, _, _| {
-        e.inspector_scroll.set_offset(gpui::point(px(0.), px(200.)));
+        e.inspector_scroll.set_offset(gpui::point(px(0.), px(-50.)));
     });
     ui.update(|_, window, _| window.refresh());
+    let scrolled = ui.read(|e| e.inspector_scroll.offset().y);
+    assert!(scrolled < px(0.));
     ui.update(|e, _, cx| e.select_only(ClipId(4), cx));
     assert_eq!(ui.read(|e| e.quick_edit_flash), before);
-    assert_eq!(ui.read(|e| e.inspector_scroll.offset().y), px(200.));
+    assert_eq!(ui.read(|e| e.inspector_scroll.offset().y), scrolled);
 }
 
 /// Clicking a clip in the viewer selects it, shows its name on the canvas and
@@ -77,7 +92,7 @@ fn clicking_a_viewer_clip_shows_its_name_and_quick_edit(cx: &mut TestAppContext)
     let (project, assets) = sample();
     let mut ui = Ui::open(cx, project, assets);
     // The sample image sits at 24 % / 58 % of the canvas.
-    let canvas = ui.read(|e| e.viewer_state.bounds);
+    let canvas = ui.read(|e| e.viewer_state.bounds());
     assert!(canvas.size.width > px(0.), "canvas measured");
     let target = gpui::point(
         canvas.origin.x + canvas.size.width * 0.24,
@@ -90,8 +105,8 @@ fn clicking_a_viewer_clip_shows_its_name_and_quick_edit(cx: &mut TestAppContext)
     bounds_of(&mut ui, "section-quick".into()).expect("Quick edit section");
     // The hover outline never duplicates the selection: whatever it holds, it
     // is not the clip the click just picked.
-    let hover = ui.read(|e| e.viewer_state.hover);
-    assert!(hover.map_or(true, |(id, _)| id != ClipId(2)));
+    let hover = ui.read(|e| e.viewer_state.hover());
+    assert!(hover.is_none_or(|(id, _)| id != ClipId(2)));
 }
 
 /// A text clip's Quick edit leads with its content, font size and colour.
@@ -122,7 +137,7 @@ fn a_math_3d_clip_quick_edit_shows_object_camera_and_axes(cx: &mut TestAppContex
     }
     let (mut project, assets) = sample();
     Command::AddTrack {
-        track: Track::new(TrackId(9), "Math 3D".into()),
+        track: Track::new(TrackId(9), "Math 3D"),
         index: 6,
     }
     .apply(&mut project)

@@ -3193,9 +3193,11 @@ impl Editor {
         // few properties this clip kind changes most, flashing briefly so the
         // eye lands there after a selection. Audio leads with its own section.
         let quick_flash = self.quick_edit_flash_progress();
+        let mut showed_quick = false;
         if !is_audio
             && let Some(quick) = self.quick_edit_section(id, &clip, quick_flash, window, cx)
         {
+            showed_quick = true;
             sections.push(quick);
         }
         if is_audio {
@@ -3354,7 +3356,7 @@ impl Editor {
             .bg(hex(color::PANEL))
             .children(sectioned(sections));
         // Keep painting while the Quick edit highlight fades out (one second).
-        if quick_flash.is_some() {
+        if showed_quick && quick_flash.is_some() {
             pane = pane.child(
                 canvas(
                     |_, _, _| {},

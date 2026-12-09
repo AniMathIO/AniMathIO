@@ -422,7 +422,7 @@ impl Editor {
             window,
             cx,
         );
-        Self::param_row_flush(RowLabel::text("Fit"), control, cx)
+        Self::param_row_flush(RowLabel::text("Fit"), control)
             .debug_selector(|| "quick-param-Fit".to_owned())
     }
 
@@ -464,18 +464,16 @@ impl Editor {
                 field_display_value(&field_a, sampled(&field_a)),
                 field_display_value(&field_b, sampled(&field_b)),
             );
+            let (step_a, step_b) = (field_step(&field_a), field_step(&field_b));
             let key = |field: &Field| match field {
                 Field::Transform(property) => format!("c{}:q:f:{property:?}", id.0),
                 Field::Param(name) => format!("c{}:q:p:{name}", id.0),
             };
             let left = self.number_control_flex(
                 &key(&field_a),
-                InputTarget::Field {
-                    id,
-                    field: field_a.clone(),
-                },
+                InputTarget::Field { id, field: field_a },
                 value_a,
-                field_step(&field_a),
+                step_a,
                 "X",
                 window,
                 cx,
@@ -484,7 +482,7 @@ impl Editor {
                 &key(&field_b),
                 InputTarget::Field { id, field: field_b },
                 value_b,
-                field_step(&field_b),
+                step_b,
                 "Y",
                 window,
                 cx,

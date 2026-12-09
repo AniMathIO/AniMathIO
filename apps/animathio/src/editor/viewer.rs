@@ -50,6 +50,16 @@ impl ViewerState {
         self.ink_queries.poll()
     }
 
+    #[cfg(test)]
+    pub(super) fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    #[cfg(test)]
+    pub(super) fn hover(&self) -> Option<(ClipId, Transform)> {
+        self.hover
+    }
+
     /// Offset of the clip's ink from its own centre, in unit-box fractions (zero without bounds).
     fn content_offset(&self, id: ClipId) -> [f64; 2] {
         self.content
@@ -722,15 +732,18 @@ impl Editor {
         let clip = evaluate(&self.project, self.position)
             .clips
             .into_iter()
-            .find(|clip| clip.id == id)?
-            .clone();
+            .find(|clip| clip.id == id)?;
         if matches!(clip.kind, ClipKind::Plugin { .. } | ClipKind::Vector(_)) {
             let host = self.plugin_host.as_ref();
-            let mut queries = std::mem::take(&mut self.viewer_state.ink_queries);
-            let rect = content_rect_of(&mut queries, host, &clip, size, deadline)
-                .ok()
-                .flatten();
-            self.viewer_state.ink_queries = queries;
+            let rect = content_rect_of(
+                &mut self.viewer_state.ink_queries,
+                host,
+                &clip,
+                size,
+                deadline,
+            )
+            .ok()
+            .flatten();
             rect.map(|rect| content_transform(clip.transform, size, rect))
         } else {
             let source = media_size(
@@ -933,16 +946,13 @@ impl Editor {
                 },
             );
             let name = clip_title(&self.project, clip, 0.0);
-            let left = f32::from(min_x - stage.origin.x);
+            let box_x = min_x - f32::from(stage.origin.x);
+            let box_y = min_y - f32::from(stage.origin.y);
             // Above the box when there is room, else just inside it.
             const LABEL_H: f32 = 26.;
-            let above = f32::from(min_y - stage.origin.y) - LABEL_H - 4.;
-            let top = if above >= 2. {
-                above
-            } else {
-                f32::from(min_y - stage.origin.y) + 4.
-            };
-            Some((left, top, name))
+            let above = box_y - LABEL_H - 4.;
+            let top = if above >= 2. { above } else { box_y + 4. };
+            Some((box_x, top, name))
         });
         let weak = cx.entity().downgrade();
         let paint_weak = weak.clone();
@@ -1108,6 +1118,11 @@ impl Editor {
                     .and_then(|id| this.hover_box(id, size, deadline).map(|t| (id, t)));
                 if hover != this.viewer_state.hover {
                     this.viewer_state.hover = hover;
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
+                if !*hovering && this.viewer_state.hover.take().is_some() {
                     cx.notify();
                 }
             }))

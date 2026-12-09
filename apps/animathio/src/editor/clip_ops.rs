@@ -72,14 +72,20 @@ impl Editor {
         self.audio_inspector_track = None;
         self.selected = primary;
         self.selection = ids;
+        if self
+            .viewer_state
+            .hover
+            .is_some_and(|(id, _)| Some(id) == primary)
+        {
+            self.viewer_state.hover = None;
+        }
         // Click-to-edit (ux-audit 2.10): a new primary clip opens the
         // Inspector at its Quick edit section — scroll to the top and flash
         // the section briefly so the eye lands there. Reduce motion skips the
         // flash; the scroll still shows the section first.
         if primary_changed {
-            if !self.preferences.reduce_motion {
-                self.quick_edit_flash = Some(Instant::now());
-            }
+            self.quick_edit_flash =
+                (primary.is_some() && !self.preferences.reduce_motion).then(Instant::now);
             self.inspector_scroll
                 .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         }
@@ -100,6 +106,7 @@ impl Editor {
         self.selection.clear();
         self.selected_field = None;
         self.selected_keyframe = None;
+        self.quick_edit_flash = None;
     }
 
     /// Drop clips that no longer exist after an edit, keeping a primary clip.
