@@ -316,7 +316,7 @@ fn the_disclosure_triangle_hit_band_toggles(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn property_labels_name_the_inspector_fields(cx: &mut TestAppContext) {
+fn property_labels_name_the_inspector_fields(_cx: &mut TestAppContext) {
     assert_eq!(
         keyframe_target_label(&Target::Transform(TransformProperty::X)),
         "Position X"
