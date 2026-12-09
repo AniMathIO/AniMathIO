@@ -388,7 +388,9 @@ selected clip's keyframe diamonds, and dragging a keyframe shows its time in the
 
 ![Inspector keyframe diamonds with previous/next arrows and the Auto-keying bar](../docs/screenshots/editor-keyframe-inspector.png)
 
-![Timeline keyframe diamonds on the lane line, with a keyframe mid-drag](../docs/screenshots/editor-keyframe-timeline.png) The
+![Timeline keyframe diamonds on the lane line, with a keyframe mid-drag](../docs/screenshots/editor-keyframe-timeline.png)
+
+The
 Media tab of the Library offers a grid or list, a search field, kind filter chips, per-card type
 badges, duration and resolution, audio waveforms, and hover-scrubbing of video posters.
 
@@ -413,7 +415,9 @@ Each drag is one undo step; the floating readout shows
 the delta, speed and source timecodes, and Select and Ripple trims plus plain clip moves show
 duration and offset the same way.
 
-![A Select trim in progress, with the live duration and offset readout](../docs/screenshots/editor-trim-readout.png) Equals/minus zooms and backslash fits the timeline.
+![A Select trim in progress, with the live duration and offset readout](../docs/screenshots/editor-trim-readout.png)
+
+Equals/minus zooms and backslash fits the timeline.
 Shift+Left/Right steps the playhead five frames; Ctrl/Cmd+Shift+K adds edits on all unlocked tracks.
 Q and W ripple-trim the previous/next edit to the playhead, Ctrl/Cmd+D applies the default
 transition (1 s fades) to the selection, Ctrl/Cmd+Shift+D to audio clips and Shift+D to both,
