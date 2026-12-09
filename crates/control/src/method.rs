@@ -247,6 +247,54 @@ pub struct MediaAddSequenceParams {
     pub source_hash: Option<String>,
 }
 
+/// Rendered status and playback presentation metrics for `render.status` and `render.wait_presented`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RenderStatus {
+    /// Active preview backend (`"cpu"`, `"gpu"`, `"cpu_fallback"`, or `"unknown"`).
+    pub backend: String,
+    /// Latest render generation requested by the editor.
+    pub request_generation: u64,
+    /// Latest render generation received from the render worker.
+    pub delivered_generation: u64,
+    /// Latest render generation painted by the viewer canvas.
+    pub presented_generation: u64,
+    /// Total distinct rendered frames painted by the viewer canvas.
+    pub presented_frames: u64,
+    /// Total `Editor::render()` UI passes since startup.
+    pub ui_renders: u64,
+    /// Worker resolve + render duration in milliseconds of the latest delivered frame.
+    pub last_render_ms: Option<f64>,
+    /// Duration from `request_render` to `pump_results` in milliseconds of the latest delivered frame.
+    pub last_e2e_ms: Option<f64>,
+    /// Duration from `request_render` to viewer `paint` in milliseconds of the latest presented frame.
+    pub last_present_ms: Option<f64>,
+    /// Metrics from the active or most recent playback session.
+    pub playback: Option<PlaybackStats>,
+}
+
+/// Per-session playback timing and drop counters collected by the editor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackStats {
+    /// Whether playback is still running.
+    pub active: bool,
+    /// Elapsed milliseconds since playback started (or until paused/stopped).
+    pub elapsed_ms: f64,
+    /// Video frames requested from the render worker during playback.
+    pub requested_frames: u64,
+    /// Frames completed by the render worker during playback.
+    pub worker_completed_frames: u64,
+    /// Distinct rendered frames actually painted in the viewer during playback.
+    pub presented_frames: u64,
+    /// Requested frames that were superseded or not presented during playback.
+    pub dropped_frames: u64,
+    /// Inter-frame presentation intervals in milliseconds during playback.
+    pub frame_intervals_ms: Vec<f64>,
+    /// Worker resolve + render durations in milliseconds during playback.
+    pub render_times_ms: Vec<f64>,
+    /// Intervals between `Editor::render()` UI passes in milliseconds during playback.
+    pub ui_frame_times_ms: Vec<f64>,
+}
+
 /// Every protocol method, tagged with its method name.
 // `command.apply` carries a full `animathio_core::Command` by value; the enum
 // is a serialization shape, not a hot path, so indirection is unnecessary here.
@@ -295,6 +343,29 @@ pub enum Call {
     RenderFrame {
         /// Rendering arguments.
         params: RenderFrameParams,
+    },
+    /// Read preview render/presentation status and latest playback statistics.
+    #[serde(rename = "render.status")]
+    RenderStatus,
+    /// Wait until the viewer has painted at least `generation` (defaults to the current
+    /// `request_generation`), returning the resulting `RenderStatus`.
+    #[serde(rename = "render.wait_presented")]
+    RenderWaitPresented {
+        /// Minimum `request_generation` to wait for; defaults to the editor's current generation.
+        #[serde(default)]
+        generation: Option<u64>,
+        /// Maximum wait time in milliseconds before returning an error (default `30_000`).
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    /// Replace the editor's clip selection.
+    #[serde(rename = "selection.set")]
+    SelectionSet {
+        /// Selected clip identities.
+        clips: Vec<ClipId>,
+        /// Primary selected clip for inspector focus; defaults to the first clip.
+        #[serde(default)]
+        primary: Option<ClipId>,
     },
     /// Export a snapshot offline to H.264/AAC MP4; returns its path after completion.
     #[serde(rename = "export")]

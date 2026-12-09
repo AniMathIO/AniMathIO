@@ -1,0 +1,103 @@
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'Number of timed runs per scenario'
+        required: false
+        default: '3'
+  push:
+    branches:
+      - 'bench/**'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: bench-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      CARGO_BUILD_JOBS: 3
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev \
+            libfontconfig-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libvulkan1 \
+            mesa-vulkan-drivers \
+            libgl1-mesa-dri \
+            libglx-mesa0 \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-xkb-dev \
+            libxcb-randr0-dev \
+            libxcb-render0-dev \
+            libxcb-xinput-dev \
+            libxcb-sync-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            xvfb \
+            ffmpeg \
+            python3-pil \
+            cmake \
+            libclang-dev \
+            pkg-config
+
+      - name: Install stable toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Install wasm32-wasip2 target
+        run: rustup target add wasm32-wasip2
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+          prefix-key: bench-release
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/bench/') }}
+          cache-on-failure: true
+
+      - name: Build plugins
+        run: ./scripts/build-plugins.sh
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p animathio -p animathio-cli
+
+      - name: Run benchmarks under Xvfb
+        env:
+          RUNS: ${{ inputs.runs || '3' }}
+        run: |
+          chmod +x scripts/virtual-display.sh
+          scripts/virtual-display.sh /usr/bin/python3 scripts/bench/ci_bench.py \
+            --out target/bench-out \
+            --bin target/release \
+            --plugins target/plugins \
+            --runs "$RUNS"
+
+      - name: Write step summary
+        if: always() && hashFiles('target/bench-out/summary.md') != ''
+        run: cat target/bench-out/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-results
+          path: |
+            target/bench-out/results.json
+            target/bench-out/summary.md
+            target/bench-out/logs
+          if-no-files-found: ignore

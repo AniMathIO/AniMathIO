@@ -860,6 +860,9 @@ impl Editor {
 
     pub(super) fn viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let image = self.image.clone();
+        // The generation of `image`, captured together so paint marks exactly
+        // the frame it draws as presented, even if a newer one arrives meanwhile.
+        let image_generation = self.image_generation;
         let fit = self.viewer_fit;
         let safe = self.safe_areas;
         let grid = self.viewer_state.grid;
@@ -1024,6 +1027,9 @@ impl Editor {
                                         0,
                                         false,
                                     );
+                                    let _ = paint_weak.update(cx, |this, _| {
+                                        this.mark_image_presented(image_generation);
+                                    });
                                 }
                                 if safe {
                                     paint_safe_areas(frame, window, cx);

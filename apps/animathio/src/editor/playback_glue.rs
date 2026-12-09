@@ -1,8 +1,158 @@
 //! Playback glue.
 
 use super::*;
+use animathio_control::{PlaybackStats, RenderStatus};
+use std::sync::mpsc::SyncSender;
+
+const MAX_PLAYBACK_SAMPLES: usize = 4096;
+
+pub(super) struct PresentedWaiter {
+    pub(super) target_generation: u64,
+    pub(super) deadline: Instant,
+    pub(super) reply: SyncSender<Result<Value, ControlError>>,
+}
+
+pub(super) struct PlaybackCollector {
+    pub(super) active: bool,
+    pub(super) started_at: Instant,
+    pub(super) stopped_at: Option<Instant>,
+    pub(super) requested_frames: u64,
+    pub(super) worker_completed_frames: u64,
+    pub(super) presented_frames: u64,
+    pub(super) last_presented_at: Option<Instant>,
+    pub(super) last_ui_render_at: Option<Instant>,
+    pub(super) frame_intervals_ms: Vec<f64>,
+    pub(super) render_times_ms: Vec<f64>,
+    pub(super) ui_frame_times_ms: Vec<f64>,
+}
+
+impl PlaybackCollector {
+    pub(super) fn start(now: Instant) -> Self {
+        Self {
+            active: true,
+            started_at: now,
+            stopped_at: None,
+            requested_frames: 0,
+            worker_completed_frames: 0,
+            presented_frames: 0,
+            last_presented_at: None,
+            last_ui_render_at: None,
+            frame_intervals_ms: Vec::new(),
+            render_times_ms: Vec::new(),
+            ui_frame_times_ms: Vec::new(),
+        }
+    }
+
+    pub(super) fn snapshot(&self, now: Instant) -> PlaybackStats {
+        let end = self.stopped_at.unwrap_or(now);
+        PlaybackStats {
+            active: self.active,
+            elapsed_ms: end.saturating_duration_since(self.started_at).as_secs_f64() * 1000.0,
+            requested_frames: self.requested_frames,
+            worker_completed_frames: self.worker_completed_frames,
+            presented_frames: self.presented_frames,
+            dropped_frames: self.requested_frames.saturating_sub(self.presented_frames),
+            frame_intervals_ms: self.frame_intervals_ms.clone(),
+            render_times_ms: self.render_times_ms.clone(),
+            ui_frame_times_ms: self.ui_frame_times_ms.clone(),
+        }
+    }
+}
 
 impl Editor {
+    pub(super) fn start_playback_stats(&mut self) {
+        self.playback_stats = Some(PlaybackCollector::start(Instant::now()));
+    }
+
+    pub(super) fn stop_playback_stats(&mut self) {
+        if let Some(stats) = &mut self.playback_stats
+            && stats.active
+        {
+            stats.active = false;
+            stats.stopped_at = Some(Instant::now());
+        }
+    }
+
+    pub(super) fn record_playback_ui_render(&mut self) {
+        let now = Instant::now();
+        if let Some(stats) = &mut self.playback_stats
+            && stats.active
+            && let Some(prev) = stats.last_ui_render_at.replace(now)
+            && stats.ui_frame_times_ms.len() < MAX_PLAYBACK_SAMPLES
+        {
+            stats
+                .ui_frame_times_ms
+                .push(now.saturating_duration_since(prev).as_secs_f64() * 1000.0);
+        }
+    }
+
+    pub(super) fn render_status(&self) -> RenderStatus {
+        let now = Instant::now();
+        RenderStatus {
+            backend: self.worker.active_backend().as_str().to_owned(),
+            request_generation: self.request_generation,
+            delivered_generation: self.delivered_generation,
+            presented_generation: self.presented_generation,
+            presented_frames: self.presented_frames,
+            ui_renders: self.ui_renders,
+            last_render_ms: self.last_render_ms,
+            last_e2e_ms: self.last_e2e_ms,
+            last_present_ms: self.last_present_ms,
+            playback: self.playback_stats.as_ref().map(|s| s.snapshot(now)),
+        }
+    }
+
+    pub(super) fn mark_image_presented(&mut self, generation: u64) {
+        let now = Instant::now();
+        if generation > self.presented_generation {
+            self.presented_generation = generation;
+            self.presented_frames = self.presented_frames.saturating_add(1);
+            self.last_present_ms = self
+                .image_requested_at
+                .map(|requested| now.saturating_duration_since(requested).as_secs_f64() * 1000.0);
+            if let Some(stats) = &mut self.playback_stats
+                && stats.active
+            {
+                stats.presented_frames = stats.presented_frames.saturating_add(1);
+                if let Some(prev) = stats.last_presented_at.replace(now)
+                    && stats.frame_intervals_ms.len() < MAX_PLAYBACK_SAMPLES
+                {
+                    stats
+                        .frame_intervals_ms
+                        .push(now.saturating_duration_since(prev).as_secs_f64() * 1000.0);
+                }
+            }
+        }
+        self.flush_presented_waiters(now);
+    }
+
+    pub(super) fn flush_presented_waiters(&mut self, now: Instant) {
+        if self.presented_waiters.is_empty() {
+            return;
+        }
+        let status = self.render_status();
+        let waiters = std::mem::take(&mut self.presented_waiters);
+        for waiter in waiters {
+            if self.presented_generation >= waiter.target_generation {
+                let _ = waiter
+                    .reply
+                    .send(serde_json::to_value(&status).map_err(ControlError::from));
+            } else if now >= waiter.deadline {
+                let _ = waiter.reply.send(Err(ControlError::Other(
+                    "timed out waiting for frame presentation".into(),
+                )));
+            } else {
+                self.presented_waiters.push(waiter);
+            }
+        }
+    }
+
+    pub(super) fn expire_presented_waiters(&mut self) {
+        if !self.presented_waiters.is_empty() {
+            self.flush_presented_waiters(Instant::now());
+        }
+    }
+
     pub(super) fn make_clock(&self) -> Box<dyn Clock> {
         self.env
             .make_clock(&self.project, &self.pool, &self.playback_effects)
@@ -42,11 +192,18 @@ impl Editor {
     }
 
     fn request_render_inner(&mut self, time: Time, size: (u32, u32), invalidate_older: bool) {
+        let now = Instant::now();
         self.request_generation = self.request_generation.wrapping_add(1);
         if invalidate_older {
             self.min_valid_generation = self.request_generation;
         }
         self.last_requested = Some(time);
+        if self.playing
+            && let Some(stats) = &mut self.playback_stats
+            && stats.active
+        {
+            stats.requested_frames = stats.requested_frames.saturating_add(1);
+        }
         let scene = evaluate(&self.project, time);
         let epoch = self.worker.epoch();
         let evicted = self.preview_cache.sync_epoch(epoch);
@@ -65,6 +222,7 @@ impl Editor {
             // No worker frame will arrive for this request; wake the UI so the
             // cached frame presents on the next pump instead of up to one poll
             // interval later.
+            self.image_requested_at = Some(now);
             self.wake.notify();
             return;
         }
@@ -73,6 +231,7 @@ impl Editor {
             generation: self.request_generation,
             cache_key,
             cache_epoch: epoch,
+            requested_at: now,
             scene,
             size,
         });
@@ -181,11 +340,27 @@ impl Editor {
         }
         if let Some(result) = newest {
             changed = true;
-            if let Some(bench) = &mut self.bench {
-                let now = Instant::now();
-                if let Some(last) = bench.last_delivery.replace(now) {
-                    bench.cadence_ms.push((now - last).as_secs_f64() * 1000.0);
+            let now = Instant::now();
+            self.delivered_generation = self.delivered_generation.max(result.generation);
+            self.last_render_ms = Some(result.render_ms);
+            self.last_e2e_ms = Some(
+                now.saturating_duration_since(result.requested_at)
+                    .as_secs_f64()
+                    * 1000.0,
+            );
+            if self.playing
+                && let Some(stats) = &mut self.playback_stats
+                && stats.active
+            {
+                stats.worker_completed_frames = stats.worker_completed_frames.saturating_add(1);
+                if stats.render_times_ms.len() < MAX_PLAYBACK_SAMPLES {
+                    stats.render_times_ms.push(result.render_ms);
                 }
+            }
+            if let Some(bench) = &mut self.bench
+                && let Some(last) = bench.last_delivery.replace(now)
+            {
+                bench.cadence_ms.push((now - last).as_secs_f64() * 1000.0);
             }
             let epoch = self.worker.epoch();
             let stale_evicted = self.preview_cache.sync_epoch(epoch);
@@ -224,6 +399,9 @@ impl Editor {
                         );
                         self.retire_cache_evictions(evicted, Some(window));
                     }
+                    // The frame is about to be presented; remember when its request
+                    // started so `last_present_ms` covers worker frames too.
+                    self.image_requested_at = Some(result.requested_at);
                     self.apply_presented_frame(
                         window,
                         result.generation,
