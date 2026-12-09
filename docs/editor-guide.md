@@ -19,7 +19,8 @@ Desktop workflows, controls and examples for AniMathIO 2. See also the
    press Ctrl/Cmd+K to split. Splitting with the playhead outside every clip shows a hint instead
    of doing nothing. Ctrl/Cmd+Z undoes any of it.
 4. **Animate and polish.** Select a clip, then use **Effects** for effects, animation presets and
-   fades (the tab reminds you to select a clip first), or the inspector's keyframe diamonds.
+   fades (the tab reminds you to select a clip first), or the inspector's keyframe diamonds
+   (see [Keyframes](#keyframes)).
 5. **Export.** **Export** in the title bar (Ctrl/Cmd+M) opens the export form. An empty project
    says there is nothing to export yet; an in/out or custom range that is empty or outside the
    project is explained in the dialog.
@@ -50,6 +51,112 @@ and the box itself is drawn with a dark understroke under the accent outline so 
 light and dark content. Moving the pointer over a different clip draws a faint outline around
 it first, so a click lands where you expect; the outline follows the clip's real shape, not
 its bounding rectangle.
+
+## Keyframes
+
+A keyframe stores one property's value at one moment inside a clip. Between two keyframes the
+value interpolates; before the first and after the last key the value stays at that end key.
+A property that has keyframes is animated: the viewer then shows it changing over time, and
+its listed value follows the playhead.
+
+### Where keyframes show
+
+- **Inspector.** Every animatable row carries a keyframe column to the left of the label: a
+  filled diamond means a keyframe sits at the playhead, a hollow one means the property is
+  animated but has no key here. The chevrons next to the diamond jump to the property's
+  previous or next keyframe; they are enabled once the property has keys. Rows that pair two
+  properties (Position, Scale) share one diamond that keys or clears both, and their chevrons
+  jump to the nearest key of either. The **Quick edit** rows carry the same diamonds.
+- **Timeline.** The selected clip draws its keyframes as small diamonds along a faint lane
+  line near the bottom of the clip block. Diamonds of every animated property are painted at
+  their times.
+
+### Adding, moving and removing
+
+- **Add.** Click a hollow diamond: it writes a keyframe at the playhead holding the property's
+  current value, so nothing jumps. Press the diamond again later (or edit the value, see
+  auto-key below) to add more keys.
+- **Move.** Drag a diamond along the timeline lane. A key stays inside its own clip, and a
+  drag is one undo step.
+- **Remove.** Click a filled diamond at the playhead to remove that key, or right-click a
+  diamond in the timeline and choose **Remove keyframe**. Removing a property's last key
+  removes its animation entirely; later edits then change the static value again.
+- **Jump.** Press `[` or `]` to step the playhead to the previous or next keyframe (of the
+  selected clip, or of any clip when none is selected); see
+  [keyboard shortcuts](keyboard-shortcuts.md#playback-and-navigation).
+
+Keyframe times are clip-local: they move with the clip and keep their offsets when the clip is
+dragged. Keys outside a trimmed clip stay in the project but are not shown as jump targets.
+
+### Interpolation
+
+Each keyframe stores how the value travels **from** it to the next key. Three choices exist:
+
+| Interpolation | Behaviour |
+| --- | --- |
+| **linear** | Constant speed between the two keys (the default). |
+| **hold** | Keep this key's value until the next key, then switch. |
+| **ease** | Smooth acceleration in and deceleration out (cubic smoothstep). |
+
+Set the choice on a selected keyframe: right-click its diamond in the timeline, or use the
+**Keyframe** section that appears in the inspector while a timeline keyframe is selected.
+Text, choices, switches and asset references never interpolate; they hold until the next key.
+Numbers interpolate per value, colours per channel, points per coordinate.
+
+### Auto-key
+
+Editing an animated property writes keyframes for you. The rule the editor applies to every
+value edit (number fields, sliders, scrub labels, colour pickers, plugin parameters):
+
+- If the property already has keyframes, the edit **adds or updates a keyframe at the
+  playhead** with the edited value. A key that already sits at the playhead is updated in
+  place, keeping its interpolation; otherwise a new key is inserted there.
+- If the property has no keyframes, the edit changes the **static base value** and nothing is
+  keyed.
+
+So animation starts either by clicking a hollow diamond (which writes the first key) or by
+adding a keyframe another way; from then on, every edit at a new playhead position creates a
+key there. This is intentional auto-key: to change a property's whole animation shape you move
+the playhead to the key you want and edit there. To avoid accidental keys, remove the
+property's keys (the last click on a filled diamond clears the animation) and edit the static
+value instead. Undo (Ctrl/Cmd+Z) also reverts any unwanted key.
+
+### What can be animated
+
+- **Transform:** position X and Y, scale X and Y, rotation and opacity, each keyed separately.
+- **Clip and plugin parameters** whose values interpolate: numbers, colours and points (for
+  example a graph coefficient, a fill colour, a math 3D camera angle). Text, choices and
+  switches get no keyframe controls.
+- **Effect parameters** of a clip's video effects and clip audio effects, addressed per effect
+  instance. Track-level audio effects cannot carry keyframes.
+- **Animation presets** (inspector **Animations** or **Effects → Animations**) write ordinary
+  keyframes for you — entrances at the clip start, exits at its end, emphasis in the middle —
+  as one undo step, so they need no plugin afterwards. See [Library](#library).
+
+### A worked example: fade in and slide a formula over 2 s
+
+1. Add a LaTeX clip and select it. Park the playhead at the clip's start.
+2. In the inspector's **Compositing** section click the **Opacity** diamond once: a keyframe
+   is written at the playhead. Type `0` — because Opacity is now animated, this updates that
+   key to 0.
+3. Click the **Position** diamond once (it keys X and Y together) and type the starting X.
+4. Move the playhead 2 seconds forward (still inside the clip) and set Opacity to `1` and X to
+   the end position. Both edits auto-key at the playhead.
+5. Play: the formula fades in while it moves across the first 2 seconds. Select a keyframe
+   diamond in the timeline and pick **ease** from the right-click menu to soften either
+   motion.
+
+### Keyframes over MCP and the CLI
+
+The MCP `add_keyframe` tool writes the same keyframes: pass the clip `id`, a `target`
+(`x`, `y`, `scale_x`, `scale_y`, `rotation`, `opacity`, or a parameter name; add `effect_id`
+for an effect parameter), clip-local `time_ms`, the `value`, and optionally `interpolation`
+(`linear`, `hold`, `ease_in_out`). See the
+[MCP tool table](mcp.md#tools); `apply_animation_preset` applies a whole preset as keyframes.
+Headlessly, `animathio-cli mcp --project file.amio` exposes the same tools, and
+`animathio-cli animations apply` writes a preset's keys into a project archive
+([CLI reference](cli.md#animations)). Removing keys works through the raw `command` method
+(`RemoveKeyframe`) or the editor UI.
 
 ## Library
 
