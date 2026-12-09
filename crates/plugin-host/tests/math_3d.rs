@@ -734,3 +734,45 @@ fn per_object_rotation_rotates_solids_and_normals_without_moving_axes() {
     );
     assert_eq!(animated, cyl_ry90);
 }
+
+#[test]
+fn source_jobs_run_on_other_threads_fill_the_cache_with_resolve_output() {
+    let size = (64, 48);
+    let scene = Scene {
+        background: [0, 0, 0, 255],
+        canvas: size,
+        clips: vec![SceneClip {
+            track: TrackId(1),
+            id: ClipId(1),
+            kind: ClipKind::Plugin {
+                plugin_id: MATH_3D.into(),
+                params: json!({ "object": "parametric", "spin": 30.0, "axes": true }),
+            },
+            source_time: Time(SECOND / 3),
+            source_taps: Vec::new(),
+            transform: Transform::default(),
+            fit: animathio_core::Fit::default(),
+            params: BTreeMap::new(),
+            effects: Vec::new(),
+            transition: None,
+        }],
+    };
+    let direct = test_support::host().resolve(&scene, size);
+
+    let mut host = test_support::host();
+    let jobs = host.uncached_source_jobs(&scene, size);
+    assert_eq!(jobs.len(), 1);
+    for job in jobs {
+        let output = std::thread::spawn(job.run).join().unwrap().unwrap();
+        host.store_source_output(job.key, output);
+    }
+    assert_eq!(host.uncached_source_jobs(&scene, size).len(), 0);
+    let resolved = host.resolve(&scene, size);
+    let (ClipKind::Raster(expected), ClipKind::Raster(actual)) =
+        (&direct.clips[0].kind, &resolved.clips[0].kind)
+    else {
+        panic!("{:?} / {:?}", direct.clips[0].kind, resolved.clips[0].kind);
+    };
+    assert_eq!(expected.size(), actual.size());
+    assert_eq!(expected.pixels(), actual.pixels());
+}
