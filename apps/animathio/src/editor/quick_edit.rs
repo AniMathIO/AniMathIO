@@ -161,7 +161,7 @@ impl Editor {
         let visible: Vec<&str> = wanted
             .iter()
             .copied()
-            .filter(|name| plugin_param_visible(plugin_id, name, &value_of))
+            .filter(|name| plugin_param_visible(plugin_id, name, value_of))
             .collect();
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut rest = visible.as_slice();

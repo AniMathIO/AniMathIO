@@ -949,8 +949,8 @@ impl Editor {
             let box_x = min_x - f32::from(stage.origin.x);
             let box_y = min_y - f32::from(stage.origin.y);
             // Above the box when there is room, else just inside it.
-            const LABEL_H: f32 = 26.;
-            let above = box_y - LABEL_H - 4.;
+            let label_height = 26.;
+            let above = box_y - label_height - 4.;
             let top = if above >= 2. { above } else { box_y + 4. };
             Some((box_x, top, name))
         });
@@ -1208,7 +1208,7 @@ impl Editor {
                         );
                         window.paint_quad(outline(frame, hex(color::BORDER), BorderStyle::Solid));
                         if let Some((hover_id, hover_t)) = hover
-                            && !selected.is_some_and(|(id, _, _)| id == hover_id)
+                            && selected.is_none_or(|(id, _, _)| id != hover_id)
                         {
                             paint_hover_outline(hover_t, frame, window);
                         }
