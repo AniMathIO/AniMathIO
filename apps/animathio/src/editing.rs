@@ -435,10 +435,9 @@ mod tests {
         let command = write_off_command(&project.tracks()[0].clips()[&ClipId(1)]).unwrap();
         let mut history = History::default();
         history.execute(&mut project, &command).unwrap();
-        assert!(
-            project.tracks()[0].clips()[&ClipId(1)]
-                .animations
-                .is_empty()
+        assert_eq!(
+            project.tracks()[0].clips()[&ClipId(1)].animations,
+            [] as [animathio_core::Animation; 0]
         );
         history.undo(&mut project).unwrap();
         assert_eq!(project, written);

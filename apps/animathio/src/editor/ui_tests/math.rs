@@ -227,7 +227,10 @@ fn math_edit_dialog_toggles_write_on_off_in_one_undo_step(cx: &mut TestAppContex
     ui.click(apply.center(), gpui::Modifiers::default());
     ui.settle();
     ui.read(|e| {
-        assert!(e.find_clip(ClipId(1)).expect("clip").animations.is_empty());
+        assert_eq!(
+            e.find_clip(ClipId(1)).expect("clip").animations,
+            [] as [animathio_core::Animation; 0]
+        );
     });
     // The parameter edit and the keyframe removal undo together as one step.
     ui.dispatch(Undo);

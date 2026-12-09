@@ -229,17 +229,17 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.commit_pending_inspector_inputs(cx);
-        let draft = edit
-            .and_then(|id| self.find_clip(id))
-            .map(|clip| {
+        let draft = edit.and_then(|id| self.find_clip(id)).map_or_else(
+            || MathObjectDraft::new(kind),
+            |clip| {
                 // The switch starts in the clip's current Write on state, so the edit
                 // dialog can toggle an existing reveal animation off again.
                 let mut draft = math_object_draft(clip, project_size(&self.project))
                     .unwrap_or_else(|| MathObjectDraft::new(kind));
                 draft.write_on = clip_writes_on(clip);
                 draft
-            })
-            .unwrap_or_else(|| MathObjectDraft::new(kind));
+            },
+        );
         let range = edit
             .and_then(|id| self.find_clip(id).map(|c| c.range))
             .or_else(|| math_object_range(self.position));
