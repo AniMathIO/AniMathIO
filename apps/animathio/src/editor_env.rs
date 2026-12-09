@@ -62,6 +62,10 @@ pub(crate) struct EditorEnv {
     /// Whether background threads (render worker, control bridge) spawn an immediate async wake
     /// listener on the UI loop. Off in the headless test harness to keep `TestScheduler` deterministic.
     pub(crate) immediate_wake: bool,
+    /// Whether committed edits defer their UI refresh to the frame that presents the new
+    /// preview, instead of painting a stale-preview frame first. Off in the headless test
+    /// harness, where nothing drains the render worker between `run_until_parked` calls.
+    pub(crate) presentation_driven_refresh: bool,
     /// Where microphone recordings come from. Production opens the real input devices unless
     /// `ANIMATHIO_AUDIO` turns audio off; the headless default never opens one, and tests inject
     /// a `SyntheticCapture`.
@@ -114,6 +118,7 @@ impl EditorEnv {
             adaptive_density: true,
             assist: Arc::new(HttpConverter::new()),
             immediate_wake: true,
+            presentation_driven_refresh: true,
             capture: production_capture(),
         }
     }
@@ -131,6 +136,7 @@ impl EditorEnv {
             adaptive_density: false,
             assist: Arc::new(OfflineConverter),
             immediate_wake: false,
+            presentation_driven_refresh: false,
             capture: Arc::new(NullCapture::new(NO_INPUT_REASON)),
         }
     }

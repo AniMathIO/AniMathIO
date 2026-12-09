@@ -74,7 +74,9 @@ impl Editor {
         match ColorEdit::preview(&mut self.project, command, &mut self.color_edit) {
             Ok(()) => {
                 self.request_render(self.current_render_time());
-                cx.notify();
+                // Unlike the drag gestures above, typing keeps its text visible in the
+                // field's own buffer, so the redraw can wait for the presenting frame.
+                self.defer_refresh(cx);
             }
             Err(error) => {
                 self.error = Some(error.0);

@@ -493,9 +493,15 @@ fn should_accept_result(
     result_generation >= min_valid_generation && result_generation > presented_generation
 }
 
+/// Whether the newest requested frame has not been presented yet. Edits use this
+/// to defer their UI refresh to the presenting frame (see `Editor::defer_refresh`).
+pub(super) fn presentation_pending(presented_generation: u64, request_generation: u64) -> bool {
+    presented_generation < request_generation
+}
+
 #[cfg(test)]
 mod tests {
-    use super::should_accept_result;
+    use super::{presentation_pending, should_accept_result};
 
     #[test]
     fn accepts_completed_playback_frame_even_when_newer_due_frame_was_requested() {
@@ -507,5 +513,17 @@ mod tests {
         // Seek/edit bumps min_valid to 15, rejecting pre-seek generation 14.
         assert!(!should_accept_result(14, 15, 11));
         assert!(should_accept_result(15, 15, 11));
+    }
+
+    #[test]
+    fn presentation_pending_tracks_whether_the_newest_request_was_presented() {
+        // An edit bumped the request past what is on screen: its presenting frame
+        // has not painted yet, so the edit must not trigger a second redraw.
+        assert!(presentation_pending(11, 12));
+        // Once the presenting frame marked the generation, nothing is pending.
+        assert!(!presentation_pending(12, 12));
+        // Generations compare directly, matching `mark_image_presented`.
+        assert!(presentation_pending(0, 1));
+        assert!(!presentation_pending(13, 12));
     }
 }

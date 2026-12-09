@@ -761,6 +761,10 @@ pub(crate) struct Editor {
     window_tracker: crate::window_state::BoundsTracker,
     /// Pending debounced window-state save (see `schedule_window_state_save`).
     window_save_task: Option<Task<()>>,
+    /// Watchdog for presentation-driven refreshes (see `Editor::defer_refresh`): armed
+    /// while an edit waits for its presenting frame, so a lost render still refreshes
+    /// the UI after a bounded delay instead of stalling until the next event.
+    refresh_watchdog: Option<Task<()>>,
     pool_drag_pos: Point<Pixels>,
     fields: fields::FieldPool,
     waveforms: std::cell::RefCell<BTreeMap<AssetId, Arc<Waveform>>>,
@@ -1206,6 +1210,7 @@ impl Editor {
             pool_drag: None,
             window_tracker: crate::window_state::BoundsTracker::default(),
             window_save_task: None,
+            refresh_watchdog: None,
             pool_drag_pos: Point::default(),
             fields: fields::FieldPool::default(),
             waveforms: std::cell::RefCell::default(),
@@ -1312,7 +1317,18 @@ impl Editor {
                             let render_changed = this.pump_results(window);
                             let before_gen = this.request_generation;
                             this.drain_control(cx);
-                            if render_changed || this.request_generation != before_gen {
+                            // An edit that just requested a render defers its redraw to the
+                            // presenting frame (see `Editor::defer_refresh`); notifying here
+                            // would paint a stale preview one frame early. The generation
+                            // check stays as the safety net for control calls that change
+                            // state without going through `after_edit`.
+                            if render_changed
+                                || (this.request_generation != before_gen
+                                    && !playback_glue::presentation_pending(
+                                        this.presented_generation,
+                                        this.request_generation,
+                                    ))
+                            {
                                 cx.notify();
                             }
                         })

@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// How long a committed edit waits for its presenting frame before the refresh
+/// watchdog forces a redraw. Well past a healthy presentation (worker render plus
+/// one UI frame), so it only fires when the render never arrives.
+const REFRESH_WATCHDOG: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Media an autosave may copy in total (1 GiB); larger projects are saved explicitly.
 const AUTOSAVE_MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -110,7 +115,41 @@ impl Editor {
         self.sync_audio(cx);
         let time = self.current_render_time();
         self.request_render(time);
-        cx.notify();
+        self.defer_refresh(cx);
+    }
+
+    /// Refresh the UI after a committed edit: immediately in the headless test
+    /// harness, otherwise on the frame that presents the edit's new preview.
+    ///
+    /// [`Self::after_edit`] already requested a render; presentation-driven mode
+    /// lets that presenting frame redraw the inspector, timeline and preview
+    /// together instead of painting a stale-preview frame first. Widgets that hold
+    /// their own state (input buffers, drag gestures) keep redrawing through their
+    /// own entity notifications. A watchdog bounds the wait, so a lost or failed
+    /// render still refreshes the editor after a bounded delay instead of leaving
+    /// it stale until the next unrelated event.
+    pub(super) fn defer_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.env.presentation_driven_refresh {
+            cx.notify();
+            return;
+        }
+        // One outstanding watchdog covers later edits too: it compares the
+        // presented and requested generations, not the edit that armed it.
+        if self.refresh_watchdog.is_some() {
+            return;
+        }
+        self.refresh_watchdog = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REFRESH_WATCHDOG).await;
+            let _ = this.update(cx, |this, cx| {
+                this.refresh_watchdog = None;
+                if playback_glue::presentation_pending(
+                    this.presented_generation,
+                    this.request_generation,
+                ) {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Swap the player's project snapshot after an edit and rebuild the mixer if the
