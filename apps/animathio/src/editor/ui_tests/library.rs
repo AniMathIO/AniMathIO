@@ -586,6 +586,124 @@ fn clicking_media_in_a_trackless_project_creates_a_track_and_selects_the_clip(
     ui.read(|editor| editor.project.validate().expect("the project stays valid"));
 }
 
+/// A Library click selects the card (owner decision in #476); inserting stays
+/// with Enter on the focused card, the card's + button and a double-click.
+#[gpui::test]
+fn clicking_a_media_card_selects_it_and_enter_plus_or_double_click_inserts(
+    cx: &mut TestAppContext,
+) {
+    let (sample_project, assets) = sample();
+    let asset_id = sample_project
+        .assets()
+        .iter()
+        .find(|(_, asset)| asset.media_type.starts_with("image/"))
+        .map(|(id, _)| id.clone())
+        .expect("sample has an image");
+    let mut ui = Ui::open(cx, sample_project, assets);
+    ui.update(|e, _, cx| e.select_left_tab(LeftTab::Media, cx));
+    ui.settle();
+    let clips = ui.read(clip_count);
+    let card = bounds_of(&mut ui, format!("asset-{}", asset_id.as_str())).expect("media card");
+    // A single click only selects the card, highlighting it without placing media.
+    ui.click(card.center(), gpui::Modifiers::default());
+    assert_eq!(ui.read(clip_count), clips, "a single click inserts nothing");
+    assert_eq!(
+        ui.read(|e| e.media_view.selected.clone()),
+        Some(crate::editor::media_pool::LibrarySelection::Asset(
+            asset_id.clone()
+        ))
+    );
+    // Enter on the focused, selected card inserts at the playhead.
+    ui.press("enter");
+    assert_eq!(ui.read(clip_count), clips + 1);
+    ui.dispatch(Undo);
+    assert_eq!(ui.read(clip_count), clips);
+    // The card's + button inserts.
+    let plus =
+        bounds_of(&mut ui, format!("asset-add-{}", asset_id.as_str())).expect("media + button");
+    ui.click(plus.center(), gpui::Modifiers::default());
+    assert_eq!(ui.read(clip_count), clips + 1);
+    ui.dispatch(Undo);
+    // A double-click also inserts.
+    ui.double_click(card.center());
+    assert_eq!(ui.read(clip_count), clips + 1);
+}
+
+/// Elements behave like every other Library card: a click selects and reveals
+/// the configure button, while Enter, + and double-click insert with defaults.
+#[gpui::test]
+fn clicking_an_element_card_selects_it_and_plus_or_double_click_inserts(cx: &mut TestAppContext) {
+    if !require_plugins("clicking_an_element_card_selects_it_and_plus_or_double_click_inserts") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    search_library(&mut ui, LeftTab::Elements, "latex");
+    let clips = ui.read(clip_count);
+    let card = bounds_of(&mut ui, "element-card-0").expect("the LaTeX card");
+    // A single click only selects the card and reveals its configure button.
+    ui.click(card.center(), gpui::Modifiers::default());
+    assert_eq!(ui.read(clip_count), clips, "a single click inserts nothing");
+    assert_eq!(
+        ui.read(|e| e.media_view.selected.clone()),
+        Some(crate::editor::media_pool::LibrarySelection::Element(0))
+    );
+    let configure = bounds_of(&mut ui, "element-configure-0")
+        .expect("the configure button appears on the selected card");
+    ui.click(configure.center(), gpui::Modifiers::default());
+    ui.settle();
+    assert!(ui.cx.debug_bounds("math-apply").is_some(), "dialog opened");
+    assert_eq!(ui.read(clip_count), clips, "configuring inserts nothing");
+    ui.press("escape");
+    assert!(ui.cx.debug_bounds("math-apply").is_none());
+    assert_eq!(ui.read(clip_count), clips);
+    // The card's + button inserts with defaults.
+    let plus = bounds_of(&mut ui, "element-default-0").expect("element + button");
+    ui.click(plus.center(), gpui::Modifiers::default());
+    assert_eq!(ui.read(clip_count), clips + 1);
+    ui.read(|e| {
+        let clip = e.find_clip(e.selected.expect("new selection")).unwrap();
+        assert!(matches!(
+            &clip.kind,
+            animathio_core::ClipKind::Plugin { plugin_id, .. } if plugin_id == "org.animathio.latex"
+        ));
+    });
+    ui.dispatch(Undo);
+    assert_eq!(ui.read(clip_count), clips);
+    // A double-click also inserts with defaults.
+    ui.double_click(card.center());
+    assert_eq!(ui.read(clip_count), clips + 1);
+}
+
+/// Titles behave like every other Library card: a click selects, a double-click
+/// inserts (the card's + and Enter paths are covered by their own tests).
+#[gpui::test]
+fn clicking_a_title_card_selects_it_and_double_click_inserts(cx: &mut TestAppContext) {
+    if !require_plugins("clicking_a_title_card_selects_it_and_double_click_inserts") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| e.select_left_tab(LeftTab::Titles, cx));
+    ui.settle();
+    let clips = ui.read(clip_count);
+    let card = bounds_of(&mut ui, "title-centered_title").expect("title card");
+    // A single click only selects the card.
+    ui.click(card.center(), gpui::Modifiers::default());
+    assert_eq!(ui.read(clip_count), clips, "a single click inserts nothing");
+    assert_eq!(
+        ui.read(|e| e.media_view.selected.clone()),
+        Some(crate::editor::media_pool::LibrarySelection::Title(
+            "centered_title".into()
+        ))
+    );
+    // A double-click inserts at the playhead.
+    ui.double_click(card.center());
+    assert_eq!(ui.read(clip_count), clips + 1);
+    ui.dispatch(Undo);
+    assert_eq!(ui.read(clip_count), clips);
+}
+
 #[gpui::test]
 fn library_header_plus_follows_the_active_tab(cx: &mut TestAppContext) {
     let (project, assets) = sample();

@@ -466,6 +466,9 @@ them).
 
 ### Library cards and lists
 
+- Every insertable Library card follows one convention: a click selects the card (accent
+  fill and border), its `+` button, a double-click and Enter insert at the playhead.
+  Effects rows apply to the selected clip instead; the Plugins tab manages installs.
 - Grids compute their column count from the panel width (minimum card width 7rem) and
   never clip a card at the panel edge.
 - Grid cards: thumbnail at the asset's aspect inside a 16:9 frame (`radius::CARD`), name

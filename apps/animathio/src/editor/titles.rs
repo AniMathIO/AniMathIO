@@ -1,7 +1,7 @@
 //! Title library cards, CPU thumbnail cache and linked text-field inspector.
 
 use super::*;
-use crate::style::{color, hex, tokens::TextRole as _};
+use crate::style::{self, color, hex, tokens::TextRole as _};
 use animathio_control::{TitleAddParams, title_preset_command, title_presets};
 
 #[derive(Default)]
@@ -128,7 +128,7 @@ impl Editor {
                 .col_span_full()
                 .text_role(crate::style::Role::Label)
                 .text_color(hex(color::TEXT_MUTED))
-                .child("Double-click to add at playhead, or drag to the timeline"),
+                .child("Click to select; double-click, + or drag adds at the playhead"),
         );
         let mut section = "";
         for preset in title_presets()
@@ -151,8 +151,13 @@ impl Editor {
                 );
             }
             let id = preset.id.clone();
+            let select_id = id.clone();
             let drag = id.clone();
             let keyboard_id = id.clone();
+            let selected = matches!(
+                &self.media_view.selected,
+                Some(super::media_pool::LibrarySelection::Title(selected)) if *selected == id
+            );
             let thumbnail = self
                 .title_library
                 .thumbnails
@@ -189,8 +194,16 @@ impl Editor {
                     .rounded(px(crate::style::radius::CARD))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(hex(color::BORDER))
-                    .bg(hex(color::RAISED))
+                    .border_color(if selected {
+                        hex(color::ACCENT)
+                    } else {
+                        hex(color::BORDER)
+                    })
+                    .bg(if selected {
+                        style::tint(color::ACCENT, style::Alpha::Wash)
+                    } else {
+                        hex(color::RAISED)
+                    })
                     .cursor_pointer()
                     .hover(|s| s.border_color(hex(color::ACCENT)).bg(hex(color::HOVER)))
                     .focusable()
@@ -240,9 +253,19 @@ impl Editor {
                             ),
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        // Keyboard activation inserts through the key handler above.
+                        if event.is_keyboard() {
+                            return;
+                        }
                         this.pool_drag = None;
-                        if event.click_count() == 2 {
+                        // A single click selects the card; a double-click inserts it.
+                        if event.click_count() >= 2 {
                             this.add_title_preset(&id, this.position, cx);
+                        } else {
+                            this.media_view.selected = Some(
+                                super::media_pool::LibrarySelection::Title(select_id.clone()),
+                            );
+                            cx.notify();
                         }
                     }))
                     .on_mouse_down(

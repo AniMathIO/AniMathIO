@@ -36,6 +36,43 @@ pub(super) struct MediaView {
     subscriptions: Vec<Subscription>,
     thumbnails: BTreeMap<AssetId, Option<MediaThumbnail>>,
     hovered: Option<(AssetId, usize)>,
+    /// The Library card a click selected, shown with the accent selected style.
+    /// Selection never touches the timeline: inserting stays with `+`, a
+    /// double-click and Enter (see `LibrarySelection`).
+    pub(super) selected: Option<LibrarySelection>,
+}
+
+/// Which Library card a click selected, one at a time across the tabs. A click
+/// only selects; every card inserts through its `+` button, a double-click or
+/// Enter on the focused card, so selection prepares the keyboard path and
+/// highlights the card without placing anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LibrarySelection {
+    /// A Media tab asset card, by asset id.
+    Asset(AssetId),
+    /// An Elements tab object card, by its fixed position in
+    /// `animathio_control::MathObjectKind::ALL` (the card ids use the same index).
+    Element(usize),
+    /// An Elements tab plugin source card, by plugin id.
+    PluginElement(String),
+    /// A Titles tab preset card, by preset id.
+    Title(String),
+}
+
+impl LibrarySelection {
+    /// Whether this selection marks the Media asset with `id`.
+    fn selects_asset(&self, id: &AssetId) -> bool {
+        matches!(self, LibrarySelection::Asset(selected) if selected == id)
+    }
+
+    /// The tab whose card this selection marks.
+    fn tab(&self) -> LeftTab {
+        match self {
+            LibrarySelection::Asset(_) => LeftTab::Media,
+            LibrarySelection::Element(_) | LibrarySelection::PluginElement(_) => LeftTab::Elements,
+            LibrarySelection::Title(_) => LeftTab::Titles,
+        }
+    }
 }
 
 struct MediaThumbnail {
@@ -255,6 +292,22 @@ impl Editor {
     pub(super) fn arm_pool_drag(&mut self, drag: PoolDrag, cx: &mut Context<Self>) {
         self.pool_drag = Some(drag);
         cx.notify();
+    }
+
+    /// Insert the selected Library card at the playhead. This is the panel-level
+    /// Enter path: a click leaves the focus on the panel, not on the card it
+    /// selected, and a card focused through Tab inserts via its own handler.
+    fn insert_library_selection(&mut self, selection: &LibrarySelection, cx: &mut Context<Self>) {
+        match selection {
+            LibrarySelection::Asset(id) => self.add_asset_at_playhead(id.clone(), cx),
+            LibrarySelection::Element(index) => {
+                if let Some(kind) = animathio_control::MathObjectKind::ALL.get(*index).copied() {
+                    self.add_math_default(kind, self.position, cx);
+                }
+            }
+            LibrarySelection::PluginElement(id) => self.add_plugin_clip_by_id(id, cx),
+            LibrarySelection::Title(id) => self.add_title_preset(id, self.position, cx),
+        }
     }
 
     /// Finish a media-pool drag at a window position over the timeline.
@@ -767,9 +820,17 @@ impl Editor {
                 }
                 let mut cards = div().grid().grid_cols(columns as u16).gap_2();
                 for (id, asset) in assets {
-                    let add_id = id.clone();
+                    let select_id = id.clone();
+                    let click_insert_id = id.clone();
+                    let key_insert_id = id.clone();
+                    let button_id = id.clone();
                     let drop_id = id.clone();
                     let hover_id = id.clone();
+                    let selected = self
+                        .media_view
+                        .selected
+                        .as_ref()
+                        .is_some_and(|selected| selected.selects_asset(id));
                     let thumb = self.media_view.thumbnails.get(id).and_then(Option::as_ref);
                     let icon = if asset.media_type.starts_with("video/") {
                         IconName::Video
@@ -896,13 +957,28 @@ impl Editor {
                     );
                     let mut card = div()
                         .id(SharedString::from(format!("asset-{}", id.as_str())))
+                        .debug_selector({
+                            let key = format!("asset-{}", id.as_str());
+                            move || key.clone()
+                        })
                         .rounded(px(style::radius::CARD))
                         .overflow_hidden()
                         .border_1()
-                        .border_color(hex(color::BORDER))
-                        .bg(hex(color::RAISED))
+                        .border_color(if selected {
+                            hex(color::ACCENT)
+                        } else {
+                            hex(color::BORDER)
+                        })
+                        .bg(if selected {
+                            style::tint(color::ACCENT, style::Alpha::Wash)
+                        } else {
+                            hex(color::RAISED)
+                        })
                         .hover(|s| s.border_color(hex(color::ACCENT)).bg(hex(color::HOVER)))
                         .cursor_pointer()
+                        .focusable()
+                        .tab_index(0)
+                        .focus_visible(|s| s.border_color(hex(color::ACCENT)))
                         .child(preview)
                         .child(
                             div()
@@ -912,10 +988,37 @@ impl Editor {
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .truncate()
-                                        .text_role(style::Role::Label)
-                                        .text_color(hex(color::TEXT))
-                                        .child(asset.name.clone()),
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_role(style::Role::Label)
+                                                .text_color(hex(color::TEXT))
+                                                .child(asset.name.clone()),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "asset-add-{}",
+                                                id.as_str()
+                                            )))
+                                            .debug_selector({
+                                                let key = format!("asset-add-{}", id.as_str());
+                                                move || key.clone()
+                                            })
+                                            .ghost()
+                                            .compact()
+                                            .icon(icons::icon(IconName::Plus))
+                                            .tooltip("Add at playhead")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.pool_drag = None;
+                                                this.add_asset_at_playhead(button_id.clone(), cx);
+                                                cx.stop_propagation();
+                                            })),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -946,10 +1049,28 @@ impl Editor {
                                 cx.notify();
                             }
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                            // Keyboard activation inserts through the key handler below.
+                            if event.is_keyboard() {
+                                return;
+                            }
                             // A click completes the press that armed a drag; drop the ghost.
                             this.pool_drag = None;
-                            this.add_asset_at_playhead(add_id.clone(), cx);
+                            // A single click selects the card; a double-click inserts it.
+                            if event.click_count() >= 2 {
+                                this.add_asset_at_playhead(click_insert_id.clone(), cx);
+                            } else {
+                                this.media_view.selected =
+                                    Some(LibrarySelection::Asset(select_id.clone()));
+                                cx.notify();
+                            }
+                        }))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                            // Enter or Space on the focused card inserts at the playhead.
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                this.add_asset_at_playhead(key_insert_id.clone(), cx);
+                                cx.stop_propagation();
+                            }
                         }))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1211,6 +1332,25 @@ impl Editor {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| window.focus(&this.panel_focus[3], cx)),
             )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                // A click leaves the focus on this panel; Enter then inserts the card
+                // the click selected (on this tab). A card focused through Tab inserts
+                // through its own key handler, and the search input is not focused here.
+                if event.keystroke.key.as_str() != "enter"
+                    || !this.panel_focus[3].is_focused(window)
+                {
+                    return;
+                }
+                let selected = this
+                    .media_view
+                    .selected
+                    .clone()
+                    .filter(|selected| selected.tab() == this.left_tab);
+                if let Some(selected) = selected {
+                    this.insert_library_selection(&selected, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .w_full()
             .h_full()
             .flex()
@@ -1384,11 +1524,16 @@ impl Editor {
             cards = cards.child(div().text_role(style::Role::Heading).child(label));
             for descriptor in sources {
                 let id = descriptor.id.clone();
+                let select_id = id.clone();
                 let drag = id.clone();
                 let keyboard = id.clone();
                 let add = id.clone();
                 let add_id = id.clone();
                 let selector = format!("element-plugin-{id}");
+                let selected = matches!(
+                    &self.media_view.selected,
+                    Some(LibrarySelection::PluginElement(selected)) if *selected == id
+                );
                 cards = cards.child(
                     div()
                         .id(SharedString::from(selector.clone()))
@@ -1399,8 +1544,16 @@ impl Editor {
                         .items_center()
                         .rounded(px(style::radius::CARD))
                         .border_1()
-                        .border_color(hex(color::BORDER))
-                        .bg(hex(color::RAISED))
+                        .border_color(if selected {
+                            hex(color::ACCENT)
+                        } else {
+                            hex(color::BORDER)
+                        })
+                        .bg(if selected {
+                            style::tint(color::ACCENT, style::Alpha::Wash)
+                        } else {
+                            hex(color::RAISED)
+                        })
                         .hover(|s| s.border_color(hex(color::ACCENT)).bg(hex(color::HOVER)))
                         .focusable()
                         .tab_index(0)
@@ -1412,9 +1565,20 @@ impl Editor {
                                 cx.stop_propagation();
                             }
                         }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                            // Keyboard activation inserts through the key handler above.
+                            if event.is_keyboard() {
+                                return;
+                            }
                             this.pool_drag = None;
-                            this.add_plugin_clip_by_id(&id, cx);
+                            // A single click selects the card; a double-click inserts it.
+                            if event.click_count() >= 2 {
+                                this.add_plugin_clip_by_id(&id, cx);
+                            } else {
+                                this.media_view.selected =
+                                    Some(LibrarySelection::PluginElement(select_id.clone()));
+                                cx.notify();
+                            }
                         }))
                         .on_mouse_down(
                             MouseButton::Left,

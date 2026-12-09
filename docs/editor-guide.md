@@ -10,11 +10,12 @@ Desktop workflows, controls and examples for AniMathIO 2. See also the
    around them.
 2. **Add something.** On an empty project the viewer offers the three first steps as buttons:
    **Add LaTeX…**, **Add text** and **Import media…**. In **Library → Media** click
-   **Import media** (Ctrl/Cmd+I) and click or drag a card onto the timeline; on a project
-   without tracks, clicking or dropping media creates one and selects the placed clip. In
-   **Elements** pick Text, LaTeX, a shape or a graph and press **Add**; new elements land on a
-   free layer above the media at the playhead. An empty timeline row says what can be dropped
-   there.
+   **Import media** (Ctrl/Cmd+I), then insert a card at the playhead with its + button, a
+   double-click or Enter, or drag it onto the timeline; on a project without tracks, inserting
+   or dropping media creates one and selects the placed clip. A single click only selects a
+   library card (accent highlight), never the timeline. In **Elements** pick Text, LaTeX, a
+   shape or a graph and press **Add**; new elements land on a free layer above the media at
+   the playhead. An empty timeline row says what can be dropped there.
 3. **Edit on the timeline.** Drag a clip to move it, drag an edge to trim, move the playhead and
    press Ctrl/Cmd+K to split. Splitting with the playhead outside every clip shows a hint instead
    of doing nothing. Ctrl/Cmd+Z undoes any of it.
@@ -64,9 +65,9 @@ columns at the default width and three in a wide dock.
 
 | Tab | Contents and actions |
 | --- | --- |
-| **Media** | Imported assets only. Search names, filter All/Video/Images/Audio, switch grid/list, import with the header + button, click to place or drag to the timeline. |
-| **Elements** | Text & formulas (LaTeX, Text), Shapes & geometry (points, lines, vectors, polygons, circles, ellipses), Graphs & grids (plots, Cartesian and polar grids). Click a card or press Enter/Space to configure; + adds defaults; drag its preview to the timeline. More shapes retains the generic Shapes source for rectangles, stars and arrows. Third-party clip sources appear under Plugins in this tab. |
-| **Titles** | Title compositions and caption presets. Double-click, the card's + button or Enter/Space adds at the playhead; drag to place on the timeline. Linked text fields remain editable in the inspector. |
+| **Media** | Imported assets only. Search names, filter All/Video/Images/Audio, switch grid/list, import with the header + button. A click selects a card; its + button, a double-click or Enter places it at the playhead; drag to the timeline. |
+| **Elements** | Text & formulas (LaTeX, Text), Shapes & geometry (points, lines, vectors, polygons, circles, ellipses), Graphs & grids (plots, Cartesian and polar grids). A click selects a card and reveals its configure button; +, double-click or Enter/Space adds defaults at the playhead; drag its preview to the timeline. More shapes retains the generic Shapes source for rectangles, stars and arrows. Third-party clip sources appear under Plugins in this tab. |
+| **Titles** | Title compositions and caption presets. A click selects the card; double-click, the card's + button or Enter/Space adds at the playhead; drag to place on the timeline. Linked text fields remain editable in the inspector. |
 | **Effects** | While no clip is selected a hint says to select one first. Video effects (including Clipped slide), audio effects, one-second transitions/fades, animation presets grouped by In/Out/Emphasis, and Write on for a selected LaTeX clip. Effects still drag onto clips; clicking or Enter/Space applies to the selection. Transition buttons apply to selected clips. |
 | **Plugins** | Installed first-party and community plugins, the Community plugins switch, live Enable/Remove controls, Install from file (the + button), and Browse with search, verified installs and explicit updates. First-party plugins stay enabled. Load failures are listed here too. |
 
@@ -362,11 +363,11 @@ show their real keyboard shortcut (the same bindings as the menu bar and Help > 
 shortcuts), for example Cut, Copy, Duplicate, Split, Delete, Ripple delete and Unlink
 (Ctrl/Cmd+L also links unlinked selected clips).
 
-**Adding elements.** Text, shapes, LaTeX and graphs from the library (click a card, or drag
-it onto the timeline) are overlays: they land on the dropped row or the first free track above
+**Adding elements.** Text, shapes, LaTeX and graphs from the library (a card's + button or
+a double-click, or drag it onto the timeline) are overlays: they land on the dropped row or the first free track above
 everything they overlap, and a new track is created when none is free, so you never have to
 move the playhead past existing media. Track and clip are one undo step. MCP `add_math` and
-`add_graph` do the same. Media clicked or dropped from the Media tab follows the same rule: when
+`add_graph` do the same. Media inserted from the Media tab (+ button, double-click or Enter) or dropped onto the timeline follows the same rule: when
 the chosen track is busy (or locked) over that time, the clip goes to a free layer (or a new track)
 instead of failing, as one undo step. A new formula starts at 14 % of the shorter frame edge, centred, so it reads
 the same on 16:9 and 9:16.
@@ -477,7 +478,7 @@ Shift+Enter for a new line.
 without inserting clips or changing the playhead. Files that cannot be imported are named in
 the error message together with the accepted formats (PNG, JPEG, WebP, BMP; WAV, MP3, FLAC, AAC,
 M4A, OGG; MP4, MOV, MKV, WebM); the other files in the same selection still import. Drag a library card onto a timeline
-track to place it, or click it to add at the playhead. Use **Add track** in the timeline
+track to place it, or add it at the playhead with its + button, a double-click or Enter; a single click only selects the card. Use **Add track** in the timeline
 header to create an empty foreground layer at the top; adding a track is undoable.
 Foreground visual tracks appear above background tracks, with audio-only tracks below.
 Track headers, drops, selection and reorder gestures use this same display order; the
@@ -510,8 +511,8 @@ shows the registered bindings. Text fields support selection, paste and IME.
 
 The library's **Titles** tab offers eight animated compositions (plus the typography presets below): centered title,
 title + subtitle, lower third, caption bar, chapter card, end card, kinetic word
-pop and math title. Double-click a card to add five seconds at the playhead, or
-drag it to a timeline position. The inspector exposes the linked composition's
+pop and math title. Double-click a card, or use its + button, to add five seconds at the
+playhead, or drag it to a timeline position; a single click selects the card. The inspector exposes the linked composition's
 text fields. All layers move together and insertion undoes in one step.
 Thumbnails render on the CPU in the background and are cached per canvas size.
 Text/shapes plugins are required; math titles also need the LaTeX plugin.
@@ -623,7 +624,8 @@ guide](design.md).
 
 The library's **Elements** tab provides grouped preview cards for LaTeX, text, points, lines,
 vectors, polygons, plots, circles, ellipses and Cartesian/polar grids. Click a
-card for typed fields and a live preview, use its plus button for defaults, or
+card to select it (the selected card reveals a configure button for typed fields
+and a live preview), use its plus button or a double-click for defaults, or
 drag it onto the timeline. Double-click an existing object to edit it. LaTeX has
 snippets, formula templates and a Write on preset. In its dialog, Color and Write on sit
 beside the source (above the palette); the Write on switch works while adding and while

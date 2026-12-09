@@ -335,7 +335,7 @@ impl Editor {
                     .w_full()
                     .text_size(style::type_size::LABEL)
                     .text_color(hex(color::TEXT_SECONDARY))
-                    .child("Click to configure, + adds, drag to place."),
+                    .child("Click to select, + or double-click adds, drag to place."),
             );
         }
         let mut previous_group = "";
@@ -369,6 +369,10 @@ impl Editor {
             } else {
                 thumbnail = thumbnail.child(icons::icon(IconName::Shapes));
             }
+            let selected = matches!(
+                &self.media_view.selected,
+                Some(super::media_pool::LibrarySelection::Element(selected)) if *selected == i
+            );
             cards = cards.child(
                 div()
                     .id(("math-card", i))
@@ -382,25 +386,44 @@ impl Editor {
                     .rounded(px(style::radius::CARD))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(hex(color::BORDER))
+                    .border_color(if selected {
+                        hex(color::ACCENT)
+                    } else {
+                        hex(color::BORDER)
+                    })
+                    .when(selected, |card| {
+                        card.bg(style::tint(color::ACCENT, style::Alpha::Wash))
+                    })
                     .cursor_pointer()
                     .focusable()
                     .tab_index(0)
                     .tooltip(|window, cx| {
                         gpui_component::tooltip::Tooltip::new(
-                            "Click to configure, + adds defaults, drag to place",
+                            "Click to select, + or double-click adds defaults, drag to place",
                         )
                         .build(window, cx)
                     })
                     .hover(|s| s.border_color(hex(color::ACCENT)).bg(hex(color::HOVER)))
                     .focus_visible(|s| s.border_color(hex(color::ACCENT)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        // Keyboard activation inserts through the key handler below.
+                        if event.is_keyboard() {
+                            return;
+                        }
                         this.pool_drag = None;
-                        this.open_math(kind, None, window, cx);
+                        // A single click selects the card; a double-click inserts it.
+                        if event.click_count() >= 2 {
+                            this.add_math_default(kind, this.position, cx);
+                        } else {
+                            this.media_view.selected =
+                                Some(super::media_pool::LibrarySelection::Element(i));
+                            cx.notify();
+                        }
                     }))
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                        // Enter or Space on the focused card inserts with defaults.
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            this.open_math(kind, None, window, cx);
+                            this.add_math_default(kind, this.position, cx);
                             cx.stop_propagation();
                         }
                     }))
@@ -428,6 +451,21 @@ impl Editor {
                                     .text_size(style::type_size::LABEL)
                                     .child(kind.label()),
                             )
+                            // Selecting a card reveals its options: the configure
+                            // dialog opens from here instead of every click.
+                            .children(selected.then(|| {
+                                Button::new(("math-configure", i))
+                                    .debug_selector(move || format!("element-configure-{i}"))
+                                    .ghost()
+                                    .compact()
+                                    .icon(icons::icon(IconName::PenLine))
+                                    .tooltip("Configure before adding")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.pool_drag = None;
+                                        this.open_math(kind, None, window, cx);
+                                        cx.stop_propagation();
+                                    }))
+                            }))
                             .child(
                                 Button::new(("math-default", i))
                                     .debug_selector(move || format!("element-default-{i}"))
