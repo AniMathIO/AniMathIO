@@ -1,20 +1,25 @@
---- a/cargo/vendor/gpui-pre-0.3.15/src/app.rs
-+++ b/cargo/vendor/gpui-pre-0.3.15/src/app.rs
-@@ -5,5 +5,5 @@
+--- a/cargo/vendor/gpui-pre-0.3.16/src/app.rs
++++ b/cargo/vendor/gpui-pre-0.3.16/src/app.rs
+@@ -6,7 +6,7 @@
+     collections::VecDeque,
      ffi::OsString,
      marker::PhantomData,
 -    mem::{self, DropGuard},
 +    mem,
      ops::{Deref, DerefMut},
      path::{Path, PathBuf},
-@@ -3792,5 +3792,5 @@
+     rc::{Rc, Weak},
+@@ -3920,7 +3920,7 @@
+ 
  /// A mutable reference to an entity owned by GPUI
  pub struct GpuiBorrow<'a, T> {
 -    guard: DropGuard<(Lease<T>, &'a mut App), fn((Lease<T>, &'a mut App))>,
 +    lease: Option<(Lease<T>, &'a mut App)>,
  }
-
-@@ -3800,10 +3800,15 @@
+ 
+ impl<'a, T: 'static> GpuiBorrow<'a, T> {
+@@ -3928,24 +3928,29 @@
+         app.start_update();
          let lease = app.entities.lease(&inner);
          Self {
 -            guard: DropGuard::new((lease, app), |(lease, app)| {
@@ -22,50 +27,52 @@
 -                app.entities.end_lease(lease);
 -                app.finish_update();
 -            }),
--        }
 +            lease: Some((lease, app)),
-+        }
-+    }
-+}
-+
+         }
+     }
+ }
+ 
 +impl<T> Drop for GpuiBorrow<'_, T> {
 +    fn drop(&mut self) {
 +        let (lease, app) = self.lease.take().unwrap();
 +        app.notify(lease.id);
 +        app.entities.end_lease(lease);
 +        app.finish_update();
-     }
- }
-@@ -3811,5 +3816,5 @@
++    }
++}
++
  impl<'a, T: 'static> std::borrow::Borrow<T> for GpuiBorrow<'a, T> {
      fn borrow(&self) -> &T {
 -        &self.guard.0
 +        &self.lease.as_ref().unwrap().0
      }
  }
-@@ -3817,5 +3822,5 @@
+ 
  impl<'a, T: 'static> std::borrow::BorrowMut<T> for GpuiBorrow<'a, T> {
      fn borrow_mut(&mut self) -> &mut T {
 -        &mut self.guard.0
 +        &mut self.lease.as_mut().unwrap().0
      }
  }
-@@ -3825,5 +3830,5 @@
-
+ 
+@@ -3953,13 +3958,13 @@
+     type Target = T;
+ 
      fn deref(&self) -> &Self::Target {
 -        &self.guard.0
 +        &self.lease.as_ref().unwrap().0
      }
  }
-@@ -3831,5 +3836,5 @@
+ 
  impl<'a, T: 'static> std::ops::DerefMut for GpuiBorrow<'a, T> {
      fn deref_mut(&mut self) -> &mut T {
 -        &mut self.guard.0
 +        &mut self.lease.as_mut().unwrap().0
      }
  }
---- a/cargo/vendor/gpui-pre-macros-0.3.15/src/derive_inspector_reflection.rs
-+++ b/cargo/vendor/gpui-pre-macros-0.3.15/src/derive_inspector_reflection.rs
+ 
+--- a/cargo/vendor/gpui-pre-macros-0.3.16/src/derive_inspector_reflection.rs
++++ b/cargo/vendor/gpui-pre-macros-0.3.16/src/derive_inspector_reflection.rs
 @@ -166,7 +166,7 @@
              && let Lit::Str(lit_str) = &expr_lit.lit
          {
@@ -75,10 +82,10 @@
              doc_lines.push(line.to_string());
          }
      }
---- a/cargo/vendor/gpui-pre-linux-0.3.15/src/linux/platform.rs
-+++ b/cargo/vendor/gpui-pre-linux-0.3.15/src/linux/platform.rs
-@@ -1689,6 +1689,7 @@
-
+--- a/cargo/vendor/gpui-pre-linux-0.3.16/src/linux/platform.rs
++++ b/cargo/vendor/gpui-pre-linux-0.3.16/src/linux/platform.rs
+@@ -1689,7 +1689,8 @@
+ 
      fn read_sysfs_hex_id(path: &str) -> Option<u32> {
          let content = std::fs::read_to_string(path).ok()?;
 -        let trimmed = content.trim().trim_prefix("0x");
@@ -86,3 +93,4 @@
 +        let trimmed = trimmed.strip_prefix("0x").unwrap_or(trimmed);
          u32::from_str_radix(trimmed, 16).ok()
      }
+ 

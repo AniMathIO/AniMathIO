@@ -66,10 +66,9 @@ nothing else: no shipped code calls chrono directly and no other tracked
 lockfile contains it. gpui-pre 0.3.16 no longer depends on chrono (it migrated
 to jiff; the crates.io dependency lists of 0.3.15 and 0.3.16 were compared).
 
-Renovate PR #461 updates the exact-pinned GPUI stack to `=0.3.16` and is
-blocked upstream until gpui-kit publishes a release pinning gpui-pre 0.3.16.
-Remove this exception when PR #461 merges; until then the daily audit stays
-green without hiding any vulnerability.
+Resolved 2026-12-09: PR #494 (superseding Renovate #461 and #469) moved the
+stack to GPUI Kit 0.13 / gpui-pre 0.3.16, chrono left the lockfile and the
+`deny.toml` exception was removed.
 
 ## Windows slot demotion guard
 

@@ -60,7 +60,7 @@ modules:
         path: ../..
         skip: [.git, target, .flatpak-builder, build-dir]
       - cargo-sources.json
-      # GPUI Kit 0.12 pins GPUI 0.3.15, which uses DropGuard and trim_prefix (stable in Rust 1.100).
+      # GPUI Kit 0.13 pins GPUI 0.3.16, which uses DropGuard and trim_prefix (stable in Rust 1.100).
       # Apply after extracting the checked registry archives. Remove when the SDK reaches Rust 1.100.
       - type: patch
-        path: gpui-0.3.15-rust-1.98.patch
+        path: gpui-0.3.16-rust-1.98.patch
