@@ -4595,12 +4595,7 @@ mod new_tools_tests {
             );
         }
         let project = server.backend.lock().await.project_get().unwrap().project;
-        assert!(
-            find_clip(&project, ClipId(1))
-                .unwrap()
-                .animations
-                .is_empty()
-        );
+        assert_eq!(find_clip(&project, ClipId(1)).unwrap().animations.len(), 0);
     }
 
     #[tokio::test]
@@ -4658,6 +4653,6 @@ mod new_tools_tests {
         assert_eq!(image.mime_type, "image/png");
         assert!(json.get("base64").is_none(), "{json}");
         assert_eq!(json["size"], json!([32, 18]));
-        assert!(!image.data.is_empty());
+        assert_ne!(image.data, "");
     }
 }
