@@ -6,7 +6,7 @@ use animathio_core::{ParamValue, Target};
 use gpui::{Focusable as _, px};
 
 use super::fixtures::sample;
-use super::helpers::{bounds_of, last_error};
+use super::helpers::bounds_of;
 use super::{
     Clip, ClipId, ClipKind, Command, TICKS_PER_SECOND, TestAppContext, Time, TimeRange, Track,
     TrackId, Ui, require_plugins,
@@ -207,10 +207,10 @@ fn commit_quick_field(ui: &mut Ui, input_key: &str, text: &str) {
 }
 
 /// The Quick edit Rotate fields edit the object's own `rotate_x`, `rotate_y`
-/// and `rotate_z` parameters through the full inspector's plugin-param path: a
-/// non-number is rejected with the field left alone, a number commits in one
-/// undo step, and once the curve is started from the row's keyframe diamond
-/// an edit auto-keys it at the playhead.
+/// and `rotate_z` parameters through the full inspector's plugin-param path:
+/// the numeric field refuses a non-number with the parameter left alone, a
+/// number commits in one undo step, and once the curve is started from the
+/// row's keyframe diamond an edit auto-keys it at the playhead.
 #[gpui::test]
 fn quick_edit_rotate_edits_follow_the_plugin_param_path(cx: &mut TestAppContext) {
     if !require_plugins("quick_edit_rotate_edits_follow_the_plugin_param_path") {
@@ -235,10 +235,13 @@ fn quick_edit_rotate_edits_follow_the_plugin_param_path(cx: &mut TestAppContext)
     let field = format!("c{}:q:pn:rotate_x", id.0);
     assert_eq!(stored(&ui), ParamValue::Number(0.), "the unedited default");
 
-    // Something that is not a number explains itself and changes nothing.
+    // The numeric field refuses text that is not a number, so nothing is
+    // committed and the parameter keeps its default.
     commit_quick_field(&mut ui, &field, "half a turn");
-    let error = last_error(&ui);
-    assert!(error.starts_with("That is not a number"), "{error}");
+    let shown = ui
+        .cx
+        .update(|_, cx| ui.editor.read(cx).fields.input_text(&field, cx));
+    assert_eq!(shown.as_deref(), Some("0"), "the field refused the text");
     assert_eq!(stored(&ui), ParamValue::Number(0.), "invalid edit ignored");
 
     // A number commits to the plugin parameter, and one undo reverts it.
