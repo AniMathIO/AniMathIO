@@ -12,27 +12,59 @@ const TRACK_HEIGHT_WIDTH: Rems = Rems(6.0);
 
 impl Editor {
     pub(super) fn edit_tool_feedback(&self) -> String {
+        let rate = self.project.frame_rate();
+        if let Some(drag) = &self.keyframe_drag {
+            return format!(
+                "Keyframe at {}",
+                // Keyframes are clip-local; show project time like the ruler.
+                timecode::format_timecode(
+                    Time(drag.clip_start.0.saturating_add(drag.current.0)),
+                    rate
+                )
+            );
+        }
+        if let Some(TimelineGesture::Drag(drag)) = &self.gesture {
+            let delta = drag.current_start.0 - drag.origin_start.0;
+            let sign = if delta >= 0 { "+" } else { "-" };
+            let offset = timecode::short_duration(Time(delta.abs()), rate);
+            return format!(
+                "Move to {} ({sign}{offset})",
+                timecode::format_timecode(drag.current_start, rate)
+            );
+        }
         if let Some(TimelineGesture::Ramp(drag)) = &self.gesture {
             return format!(
                 "Speed key {:.0}% at {}",
                 drag.speed.percent(),
-                timecode::format_timecode(drag.time, self.project.frame_rate())
+                timecode::format_timecode(drag.time, rate)
             );
         }
         let Some(TimelineGesture::Trim(t)) = &self.gesture else {
             return String::new();
         };
-        if !matches!(
-            t.tool,
-            Tool::RateStretch | Tool::Slip | Tool::Slide | Tool::Rolling
-        ) {
-            return String::new();
-        }
         let origin = match t.edge {
             TrimEdge::Left => t.origin_start,
             TrimEdge::Right => t.origin_end,
         };
         let delta = t.current.0 - origin.0;
+        if !matches!(
+            t.tool,
+            Tool::RateStretch | Tool::Slip | Tool::Slide | Tool::Rolling
+        ) {
+            let (start, end) = match t.edge {
+                TrimEdge::Left => (t.current.min(t.origin_end), t.origin_end),
+                TrimEdge::Right => (t.origin_start, t.current.max(t.origin_start)),
+            };
+            let duration = Time((end.0 - start.0).max(0));
+            let sign = if delta >= 0 { "+" } else { "-" };
+            let offset = timecode::short_duration(Time(delta.abs()), rate);
+            return format!(
+                "Duration {} ({sign}{offset}) | {} – {}",
+                timecode::short_duration(duration, rate),
+                timecode::format_timecode(start, rate),
+                timecode::format_timecode(end, rate),
+            );
+        }
         let mut candidate = self.project.clone();
         if let Some((cmd, _)) =
             editing::tool_command(&self.project, t.clip_id, t.tool, t.edge, delta)
@@ -59,8 +91,8 @@ impl Editor {
             "Delta {:+} ticks | {:.2}% | source {} – {}",
             delta,
             c.time_map.speed.percent(),
-            timecode::format_timecode(a, self.project.frame_rate()),
-            timecode::format_timecode(b, self.project.frame_rate())
+            timecode::format_timecode(a, rate),
+            timecode::format_timecode(b, rate)
         )
     }
 

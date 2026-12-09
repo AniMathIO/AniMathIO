@@ -580,12 +580,10 @@ impl Editor {
             .iter()
             .map(|_| cx.focus_handle())
             .collect();
-        let range = choices(
-            vec!["Whole project".into(), "In/out".into(), "Custom".into()],
-            usize::from(self.marks.marked()),
-            window,
-            cx,
-        );
+        let range_choices = ["Whole project", "In/out", "Custom"];
+        let range = std::rc::Rc::new(std::cell::Cell::new(usize::from(self.marks.marked())));
+        let range_focus: Vec<FocusHandle> =
+            range_choices.iter().map(|_| cx.focus_handle()).collect();
         let from = input(
             timecode::format_timecode(default_range.start, rate),
             window,
@@ -599,16 +597,14 @@ impl Editor {
         let output = PathInput::new(self.next_export_path(), "", window, cx);
         // The dialog re-renders when a choice changes: Custom start/end appear only for the
         // Custom range, and the summary follows the preset and format.
-        for select in [&preset, &range] {
-            cx.subscribe_in(
-                select,
-                window,
-                |_, _, _: &gpui_component::select::SelectEvent<Vec<String>>, window, _| {
-                    window.refresh();
-                },
-            )
-            .detach();
-        }
+        cx.subscribe_in(
+            &preset,
+            window,
+            |_, _, _: &gpui_component::select::SelectEvent<Vec<String>>, window, _| {
+                window.refresh();
+            },
+        )
+        .detach();
         cx.subscribe_in(
             &output.state,
             window,
@@ -634,12 +630,12 @@ impl Editor {
                         .into_iter()
                         .find(|p| p.label() == preset_name);
                     let container = format.get();
-                    let choice = selected(&range, cx);
+                    let choice = range_choices[range.get()];
                     let from = timecode::parse_timecode(&from.read(cx).value(), rate);
                     let to = timecode::parse_timecode(&to.read(cx).value(), rate);
                     let output = output.path(cx, true);
                     let outcome = editor.update(cx, |this, cx| {
-                        this.submit_export(preset, container, &choice, from, to, output, front, cx)
+                        this.submit_export(preset, container, choice, from, to, output, front, cx)
                     });
                     match outcome {
                         Submitted::Invalid => {}
@@ -657,7 +653,7 @@ impl Editor {
                 .into_iter()
                 .find(|p| p.label() == selected(&preset, cx));
             let container = format.get();
-            let custom_range = selected(&range, cx) == "Custom";
+            let custom_range = range.get() == 2;
             let (size, rate_label) = chosen_preset.map_or_else(
                 || (project_resolution, project_rate.clone()),
                 |p| (p.resolution(), "30 fps".to_owned()),
@@ -687,6 +683,18 @@ impl Editor {
                 }
             };
             let format_options = animathio_export::Format::ALL.map(format_option);
+            let range_options = [
+                style::SegmentedOption::new("export-range-project", "Whole project", None),
+                style::SegmentedOption::new("export-range-inout", "In/out", None),
+                style::SegmentedOption::new("export-range-custom", "Custom", None),
+            ];
+            let on_range = {
+                let range = range.clone();
+                move |index: usize, window: &mut Window, _: &mut App| {
+                    range.set(index);
+                    window.refresh();
+                }
+            };
             let browse = style::secondary_button("export-browse", cx)
                 .debug_selector(|| "export-browse".into())
                 .label("Browse…")
@@ -754,7 +762,25 @@ impl Editor {
                             .child(tagged_input("export-output", Input::new(&output.state)))
                             .child(browse),
                     ))
-                    .child(style::form_row("Range", Select::new(&range)))
+                    .child(style::form_row(
+                        "Range",
+                        outlined(div())
+                            .id("export-range-select")
+                            .debug_selector(|| "export-range-select".into())
+                            .w_full()
+                            .child(
+                                style::segmented(
+                                    "export-range",
+                                    &range_options,
+                                    &range_focus,
+                                    range.get(),
+                                    None,
+                                    true,
+                                    on_range,
+                                )
+                                .p_0(),
+                            ),
+                    ))
                     .when(custom_range, |form| {
                         form.child(style::form_row(
                             "Start",
@@ -953,13 +979,22 @@ impl Editor {
         front: bool,
         cx: &mut Context<Self>,
     ) {
+        // A front job only starts now when nothing else is running.
+        let toast = if front && self.export_queue.running().is_none() {
+            let name = spec
+                .params
+                .output
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("video");
+            format!("Exporting {name}…")
+        } else {
+            "Added to export queue".to_owned()
+        };
         self.export_queue.enqueue(spec, front);
         self.export_queue_open = true;
         self.pump_export_queue();
-        if !front {
-            self.notices
-                .push(crate::style::Toast::info("Added to export queue"));
-        }
+        self.notices.push(crate::style::Toast::info(toast));
         cx.notify();
     }
 

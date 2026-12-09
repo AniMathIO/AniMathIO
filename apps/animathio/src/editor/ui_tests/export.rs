@@ -219,3 +219,32 @@ fn export_explains_an_empty_project_and_a_bad_range(cx: &mut TestAppContext) {
     let error = last_error(&ui);
     assert!(error.contains("HH:MM:SS:FF"), "custom range hint: {error}");
 }
+
+#[gpui::test]
+fn export_range_segmented_toggles_custom_timecode_inputs(cx: &mut TestAppContext) {
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(Editor::open_export_dialog);
+    dialog_ready(&mut ui);
+
+    assert!(ui.cx.debug_bounds("export-range-select").is_some());
+    assert!(ui.cx.debug_bounds("export-custom-start").is_none());
+    assert!(ui.cx.debug_bounds("export-custom-end").is_none());
+
+    let custom = ui
+        .cx
+        .debug_bounds("export-range-custom")
+        .expect("Custom range segment");
+    ui.click(custom.center(), gpui::Modifiers::default());
+    dialog_ready(&mut ui);
+    assert!(ui.cx.debug_bounds("export-custom-start").is_some());
+    assert!(ui.cx.debug_bounds("export-custom-end").is_some());
+
+    let whole = ui
+        .cx
+        .debug_bounds("export-range-project")
+        .expect("Whole project range segment");
+    ui.click(whole.center(), gpui::Modifiers::default());
+    dialog_ready(&mut ui);
+    assert!(ui.cx.debug_bounds("export-custom-start").is_none());
+}
