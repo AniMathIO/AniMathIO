@@ -965,7 +965,10 @@ impl Editor {
         let initial_next_id = next_id(&project);
         let clock = env.make_clock(&project, &pool, &playback_effects);
         let wake = control.as_ref().map_or_default(|c| c.wake.clone());
-        let worker = match RenderWorker::spawn_with_wake(wake.clone()) {
+        let worker = match RenderWorker::spawn_with_wake(
+            plugin_host.as_ref().map(PluginHost::clone_shared),
+            wake.clone(),
+        ) {
             Ok(worker) => worker,
             Err(spawn_error) => {
                 let message = format!("preview renderer could not start: {spawn_error}");
@@ -982,6 +985,8 @@ impl Editor {
         }
         worker.set_backend(preview.backend());
         worker.load(Arc::new(assets.clone()));
+        let math_library =
+            math::MathLibrary::with_host(plugin_host.as_ref().map(PluginHost::clone_shared));
         let canvas_chosen =
             path.is_some() || !project.tracks().is_empty() || !project.assets().is_empty();
         let mut this = Self {
@@ -1110,7 +1115,7 @@ impl Editor {
             failed_effect_clips: BTreeSet::new(),
             media_view: media_pool::MediaView::default(),
             title_library: titles::TitleLibrary::default(),
-            math_library: math::MathLibrary::default(),
+            math_library,
             safe_areas: false,
             viewer_menu_open: false,
             closed_sections: BTreeSet::new(),

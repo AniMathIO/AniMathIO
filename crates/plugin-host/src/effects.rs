@@ -185,6 +185,22 @@ impl EffectRuntime {
         }
     }
 
+    pub(crate) fn clone_registry(&self) -> Self {
+        let plugins = self
+            .plugins
+            .read()
+            .expect("effect runtime lock poisoned")
+            .clone();
+        Self {
+            engine: self.engine.clone(),
+            linker: Arc::clone(&self.linker),
+            limits: self.limits,
+            typeset: Arc::clone(&self.typeset),
+            plugins: RwLock::new(plugins),
+            _epoch_ticker: Arc::clone(&self._epoch_ticker),
+        }
+    }
+
     /// Instantiate `component` once to `describe` it and list its filters, then register it.
     pub(crate) fn register(
         &self,

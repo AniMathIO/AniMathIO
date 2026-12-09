@@ -326,6 +326,7 @@ impl Editor {
                         spec.project.clone(),
                         spec.assets.clone(),
                         params,
+                        self.plugin_host.as_ref().map(PluginHost::clone_shared),
                         Some(reply.clone()),
                     ) {
                         Ok(task) => {

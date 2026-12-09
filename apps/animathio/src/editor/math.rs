@@ -27,6 +27,15 @@ pub(super) struct MathLibrary {
     pub(super) preview_host: Arc<MathPreviewHost>,
 }
 
+impl MathLibrary {
+    pub(super) fn with_host(host: Option<PluginHost>) -> Self {
+        Self {
+            preview_host: Arc::new(MathPreviewHost::with_host(host)),
+            ..Self::default()
+        }
+    }
+}
+
 /// Retains compiled components and bounded plugin output caches across math preview jobs.
 #[derive(Default)]
 pub(super) struct MathPreviewHost {
@@ -35,6 +44,15 @@ pub(super) struct MathPreviewHost {
 }
 
 impl MathPreviewHost {
+    fn with_host(host: Option<PluginHost>) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(Mutex::new(host));
+        Self {
+            host: cell,
+            pending_community: Mutex::new(None),
+        }
+    }
+
     pub(super) fn sync_community_plugins(&self, store: CommunityStore) {
         // Only the workers hold the host lock. The UI queues the latest store without
         // waiting for an in-flight typeset or render.

@@ -78,6 +78,33 @@ impl AudioRuntime {
         }
     }
 
+    pub(crate) fn clone_registry(&self) -> Self {
+        let plugins = self
+            .plugins
+            .read()
+            .expect("audio runtime lock poisoned")
+            .iter()
+            .map(|(id, entry)| {
+                (
+                    id.clone(),
+                    Arc::new(AudioPluginEntry {
+                        pre: entry.pre.clone(),
+                        effects: entry.effects.clone(),
+                        pool: Mutex::new(Vec::new()),
+                    }),
+                )
+            })
+            .collect();
+        Self {
+            engine: self.engine.clone(),
+            linker: Arc::clone(&self.linker),
+            limits: self.limits,
+            typeset: Arc::clone(&self.typeset),
+            plugins: RwLock::new(plugins),
+            _epoch_ticker: Arc::clone(&self._epoch_ticker),
+        }
+    }
+
     /// Instantiate `component` once to `describe` it and list its filters, then register it.
     pub(crate) fn register(
         &self,

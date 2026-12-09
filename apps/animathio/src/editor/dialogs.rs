@@ -967,8 +967,15 @@ impl Editor {
     /// into toasts. Returns whether anything changed.
     pub(super) fn pump_export_queue(&mut self) -> bool {
         use crate::export_queue::Event;
+        let plugin_host = &self.plugin_host;
         let assets_and_spawn = |spec: crate::export_queue::JobSpec| {
-            crate::export_worker::ExportTask::spawn(spec.project, spec.assets, spec.params, None)
+            crate::export_worker::ExportTask::spawn(
+                spec.project,
+                spec.assets,
+                spec.params,
+                plugin_host.as_ref().map(PluginHost::clone_shared),
+                None,
+            )
         };
         let events = self.export_queue.pump(assets_and_spawn);
         let changed = !events.is_empty();

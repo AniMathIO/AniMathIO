@@ -154,6 +154,7 @@ pub fn preset_window(role: PresetRole, clip_duration: Time, window: Time) -> (Ti
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct PresetPlugin {
     pre: Pre,
     presets: Vec<PresetDescriptor>,
