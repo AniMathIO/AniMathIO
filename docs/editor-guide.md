@@ -501,7 +501,9 @@ press Record. Recording is off when `ANIMATHIO_AUDIO=none`.
 Drop OS media files on the pool to import assets, or on a timeline track to import
 and place them at that position. Multiple files are placed consecutively. The Plugins
 tab's **Write on…** action replaces a selected LaTeX clip's reveal animation with
-0-to-1 keyframes over a chosen duration, in one undo step. Help → Keyboard shortcuts
+0-to-1 keyframes over a chosen duration, in one undo step. The math dialog's
+**Write on** switch (below) toggles the same one-second reveal on an existing clip,
+including off again, and undoes as one step. Help → Keyboard shortcuts
 shows the registered bindings. Text fields support selection, paste and IME.
 
 ### Titles and social formats
@@ -624,8 +626,13 @@ vectors, polygons, plots, circles, ellipses and Cartesian/polar grids. Click a
 card for typed fields and a live preview, use its plus button for defaults, or
 drag it onto the timeline. Double-click an existing object to edit it. LaTeX has
 snippets, formula templates and a Write on preset. In its dialog, Color and Write on sit
-beside the source (above the palette); a window at least 960 px wide puts the Snippets and
-Templates palette in a second column, so nothing is below a scroll at 1280 × 720. See the
+beside the source (above the palette); the Write on switch works while adding and while
+editing: switching it on applies the one-second typewriter entrance and switching it off
+removes the clip's reveal animation, always in the same undo step as the rest of the
+dialog's Apply. Numeric fields are plain number fields like the Inspector's — no
+"−"/"+" stepper buttons; the arrow keys step the focused field. A window at least 960 px
+wide puts the Snippets and Templates palette in a second column, so nothing is below a
+scroll at 1280 × 720. See the
 [math workflow](architecture.md#mathematical-object-workflow) and the
 [CLI guide](cli.md) for automation equivalents.
 
