@@ -1,7 +1,7 @@
 //! Timeline per-property keyframe rows: the disclosure triangle on a keyed clip, one
 //! thin labelled row per animated property under it, and per-property diamond hits.
 
-use gpui::{Modifiers, point, px, size};
+use gpui::{Modifiers, point, px};
 
 use super::fixtures::{MS, sample};
 use super::{
@@ -14,53 +14,43 @@ use crate::editor::support::{
 };
 use crate::timeline;
 
-/// The sample's image clip: an animated clip (its own keys are Rotation at 0 and 2 s).
+/// The sample's image clip (display row 4): animated, with its own Rotation keys at
+/// 0 and 2 s. Used for the handler-level tests, which need no visible row.
 const IMAGE: ClipId = ClipId(2);
+/// The sample's text clip: display row 0, so clicks on it always land inside the
+/// scrolled track viewport (the dock caps that viewport well below the window height).
+const TEXT: ClipId = ClipId(6);
+/// Its own keys animate Opacity at 0 and 2 s, so it is keyed too.
 
-/// A linear Position X key at `ms` on the image clip, adding a second animated property.
-fn add_position_key(project: &mut Project, ms: i64) {
+/// A linear key at `ms` on `clip`'s transform `property`.
+fn add_key(project: &mut Project, clip: ClipId, property: TransformProperty, ms: i64, value: f64) {
     Command::AddKeyframe {
-        id: IMAGE,
-        target: Target::Transform(TransformProperty::X),
+        id: clip,
+        target: Target::Transform(property),
         time: Time(ms * MS),
         keyframe: animathio_core::Keyframe {
-            value: 0.5.into(),
+            value: value.into(),
             interpolation: Interpolation::Linear,
         },
     }
     .apply(project)
-    .expect("add Position X key");
+    .expect("add keyframe");
 }
 
-/// A linear key at `ms` on the image clip's Rotation (the sample's own property there).
-fn add_rotation_key(project: &mut Project, ms: i64) {
-    Command::AddKeyframe {
-        id: IMAGE,
-        target: Target::Transform(TransformProperty::Rotation),
-        time: Time(ms * MS),
-        keyframe: animathio_core::Keyframe {
-            value: 0.25.into(),
-            interpolation: Interpolation::Linear,
-        },
-    }
-    .apply(project)
-    .expect("add Rotation key");
-}
-
-/// Select the image clip and expand its per-property rows.
-fn expand_image(ui: &mut Ui) {
+/// Select `clip` and expand its per-property rows.
+fn expand(ui: &mut Ui, clip: ClipId) {
     ui.update(|e, _, cx| {
-        e.select_only(IMAGE, cx);
-        e.toggle_keyframe_rows(IMAGE, cx);
+        e.select_only(clip, cx);
+        e.toggle_keyframe_rows(clip, cx);
     });
 }
 
-/// The image clip's display row, its range, and its number of keyed properties.
-fn image_row_of(e: &Editor) -> (usize, Time, Time, usize) {
+/// `clip`'s display row, its range, and its number of keyed properties.
+fn row_of(e: &Editor, clip: ClipId) -> (usize, Time, Time, usize) {
     timeline::display_tracks(&e.project)
         .into_iter()
         .enumerate()
-        .find_map(|(row, track)| track.clips().get(&IMAGE).map(|clip| (row, clip)))
+        .find_map(|(row, track)| track.clips().get(&clip).map(|clip| (row, clip)))
         .map(|(row, clip)| {
             let count = clip
                 .animations
@@ -69,19 +59,19 @@ fn image_row_of(e: &Editor) -> (usize, Time, Time, usize) {
                 .count();
             (row, clip.range.start, clip.range.end, count)
         })
-        .expect("the image clip")
+        .expect("the clip")
 }
 
-/// [`image_row_of`] through the [`Ui`] handle.
-fn image_row(ui: &Ui) -> (usize, Time, Time, usize) {
-    ui.read(image_row_of)
+/// [`row_of`] through the [`Ui`] handle.
+fn row(ui: &Ui, clip: ClipId) -> (usize, Time, Time, usize) {
+    ui.read(|e| row_of(e, clip))
 }
 
-/// The expanded image clip's per-property panel, in canvas coordinates.
-fn image_panel(ui: &Ui) -> (f32, f32, f32, f32) {
+/// `clip`'s expanded per-property panel, in canvas coordinates.
+fn panel(ui: &Ui, clip: ClipId) -> (f32, f32, f32, f32) {
     ui.read(|e| {
         let layout = e.current_layout();
-        let (row, start, end, count) = image_row_of(e);
+        let (row, start, end, count) = row_of(e, clip);
         keyframe_rows_rect(&layout, row, start, end, count).expect("the panel")
     })
 }
@@ -145,13 +135,13 @@ fn disclosure_toggles_are_per_clip_view_state(cx: &mut TestAppContext) {
 #[gpui::test]
 fn expanded_clip_gets_one_labelled_row_per_property(cx: &mut TestAppContext) {
     let (mut project, assets) = sample();
-    add_position_key(&mut project, 250);
-    add_position_key(&mut project, 1000);
+    add_key(&mut project, IMAGE, TransformProperty::X, 250, 0.5);
+    add_key(&mut project, IMAGE, TransformProperty::X, 1000, 0.5);
     let mut ui = Ui::open(cx, project, assets);
     ui.update(|e, _, cx| e.select_only(IMAGE, cx));
     // Collapsed: the clip paints the shared lane only, no property rows.
     assert_eq!(snapshot_rows(&mut ui), Vec::new());
-    expand_image(&mut ui);
+    expand(&mut ui, IMAGE);
     // Rows follow the clip's target order; keys stay in their own property's row, in
     // project time (the clip starts at zero), with the other property's keys left out.
     // The sample's own image keys are Rotation at 0 and 2 s.
@@ -170,12 +160,12 @@ fn expanded_clip_gets_one_labelled_row_per_property(cx: &mut TestAppContext) {
 #[gpui::test]
 fn property_rows_panel_hangs_below_the_clip_block(cx: &mut TestAppContext) {
     let (mut project, assets) = sample();
-    add_position_key(&mut project, 250);
+    add_key(&mut project, IMAGE, TransformProperty::X, 250, 0.5);
     let mut ui = Ui::open(cx, project, assets);
-    expand_image(&mut ui);
+    expand(&mut ui, IMAGE);
     ui.update(|e, _, _| {
         let layout = e.current_layout();
-        let (row, start, end, count) = image_row_of(e);
+        let (row, start, end, count) = row_of(e, IMAGE);
         let (x0, y0, x1, y1) =
             keyframe_rows_rect(&layout, row, start, end, count).expect("the panel");
         // The panel starts at the block's bottom edge plus the gap, and is one thin row
@@ -199,12 +189,12 @@ fn property_rows_panel_hangs_below_the_clip_block(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_property_row_diamond_hit_names_its_property(cx: &mut TestAppContext) {
     let (mut project, assets) = sample();
-    add_position_key(&mut project, 250);
-    add_rotation_key(&mut project, 250);
+    add_key(&mut project, IMAGE, TransformProperty::X, 250, 0.5);
+    add_key(&mut project, IMAGE, TransformProperty::Rotation, 250, 0.25);
     let mut ui = Ui::open(cx, project, assets);
-    expand_image(&mut ui);
+    expand(&mut ui, IMAGE);
     // Both rows carry a key at 250 ms: Position X on row 0, Rotation on row 1.
-    let (_, y0, ..) = image_panel(&ui);
+    let (_, y0, ..) = panel(&ui, IMAGE);
     ui.update(|e, _, _| {
         let layout = e.current_layout();
         let x = timeline::time_to_x(&layout, Time(250 * MS));
@@ -246,18 +236,12 @@ fn a_property_row_diamond_hit_names_its_property(cx: &mut TestAppContext) {
 #[gpui::test]
 fn clicking_a_row_diamond_selects_that_keyframe(cx: &mut TestAppContext) {
     let (mut project, assets) = sample();
-    add_position_key(&mut project, 250);
-    // A window tall enough to show every track row, so the click lands on the canvas
-    // (the image clip sits on display row 4; vertical scroll stays at zero).
-    let mut ui = Ui::open_sized(
-        cx,
-        project,
-        assets,
-        super::test_env(),
-        Some(size(px(1600.), px(2000.))),
-    );
-    expand_image(&mut ui);
-    let (_, y0, ..) = image_panel(&ui);
+    // The text clip sits on display row 0, inside the track viewport; its own keys
+    // animate Opacity, so adding Position X gives it two rows.
+    add_key(&mut project, TEXT, TransformProperty::X, 250, 0.5);
+    let mut ui = Ui::open(cx, project, assets);
+    expand(&mut ui, TEXT);
+    let (_, y0, ..) = panel(&ui, TEXT);
     let (canvas_x, canvas_y) = ui.read(|e| {
         let layout = e.current_layout();
         (
@@ -271,22 +255,22 @@ fn clicking_a_row_diamond_selects_that_keyframe(cx: &mut TestAppContext) {
     let selection = ui
         .read(|e| e.selected_keyframe.clone())
         .expect("a selected keyframe");
-    assert_eq!(selection.clip_id, IMAGE);
+    assert_eq!(selection.clip_id, TEXT);
     assert_eq!(selection.target, Target::Transform(TransformProperty::X));
     assert_eq!(selection.time, Time(250 * MS));
-    assert_eq!(ui.read(|e| e.selected), Some(IMAGE));
+    assert_eq!(ui.read(|e| e.selected), Some(TEXT));
 }
 
 #[gpui::test]
 fn dragging_moves_only_its_own_property_row(cx: &mut TestAppContext) {
     let (mut project, assets) = sample();
-    add_position_key(&mut project, 250);
+    add_key(&mut project, IMAGE, TransformProperty::X, 250, 0.5);
     let mut ui = Ui::open(cx, project, assets);
-    expand_image(&mut ui);
+    expand(&mut ui, IMAGE);
     // A mid-drag Position X key (250 ms, now at 600 ms): its row's diamond follows the
     // drag, the other property's diamonds stay put.
     ui.update(|e, _, _| {
-        let (_, start, ..) = image_row_of(e);
+        let (_, start, ..) = row_of(e, IMAGE);
         e.keyframe_drag = Some(KeyframeDrag {
             clip_id: IMAGE,
             target: Target::Transform(TransformProperty::X),
@@ -298,10 +282,7 @@ fn dragging_moves_only_its_own_property_row(cx: &mut TestAppContext) {
     assert_eq!(
         snapshot_rows(&mut ui),
         vec![
-            (
-                "Position X".to_owned(),
-                vec![Time(600 * MS), Time(1000 * MS)]
-            ),
+            ("Position X".to_owned(), vec![Time(600 * MS)]),
             ("Rotation".to_owned(), vec![Time(0), Time(2000 * MS)]),
         ]
     );
@@ -310,16 +291,9 @@ fn dragging_moves_only_its_own_property_row(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_disclosure_triangle_hit_band_toggles(cx: &mut TestAppContext) {
     let (project, assets) = sample();
-    // A window tall enough to show every track row, so the click lands on the canvas.
-    let mut ui = Ui::open_sized(
-        cx,
-        project,
-        assets,
-        super::test_env(),
-        Some(size(px(1600.), px(2000.))),
-    );
-    ui.update(|e, _, cx| e.select_only(IMAGE, cx));
-    let (row, ..) = image_row(&ui);
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| e.select_only(TEXT, cx));
+    let (row, ..) = row(&ui, TEXT);
     let block_top = ui.read(|e| {
         let layout = e.current_layout();
         layout.ruler_height + row as f32 * layout.row_height + 3.0
@@ -329,7 +303,7 @@ fn the_disclosure_triangle_hit_band_toggles(cx: &mut TestAppContext) {
         // On the triangle (label row, after the kind icon): a hit.
         assert_eq!(
             e.hit_disclosure(&layout, 27.5, block_top + 11.5),
-            Some(IMAGE)
+            Some(TEXT)
         );
         // Away from it: no hit, so the press keeps selecting or dragging the clip.
         assert!(e.hit_disclosure(&layout, 60.0, block_top + 11.5).is_none());
@@ -341,7 +315,7 @@ fn the_disclosure_triangle_hit_band_toggles(cx: &mut TestAppContext) {
     ui.click(press, Modifiers::default());
     assert_eq!(
         ui.read(|e| e.expanded_keyframes.clone()),
-        BTreeSet::from([IMAGE])
+        BTreeSet::from([TEXT])
     );
     ui.click(press, Modifiers::default());
     assert_eq!(ui.read(|e| e.expanded_keyframes.clone()), BTreeSet::new());
