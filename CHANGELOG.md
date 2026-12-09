@@ -4,6 +4,20 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.11.0](https://github.com/AniMathIO/AniMathIO/compare/v2.10.0...v2.11.0) - 2026-12-09
+
+
+### Added
+
+- *(math-3d)* Add per-object rotate_x/rotate_y/rotate_z parameters ([#496](https://github.com/AniMathIO/AniMathIO/pull/496))
+- *(editor)* Click-to-edit Quick edit section, viewer selection label and hover outline ([#499](https://github.com/AniMathIO/AniMathIO/pull/499))
+- *(editor)* Plain math dialog number fields and a Write on switch when editing ([#498](https://github.com/AniMathIO/AniMathIO/pull/498))
+
+### Fixed
+
+- *(plugins)* Retry transient Windows file locks in community store writes ([#493](https://github.com/AniMathIO/AniMathIO/pull/493))
+
+
 ## [2.10.0](https://github.com/AniMathIO/AniMathIO/compare/v2.9.1...v2.10.0) - 2026-12-09
 
 
