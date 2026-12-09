@@ -26,9 +26,25 @@ const QUICK_PLUGIN_PARAMS: &[(&str, &[&str])] = &[
     ("org.animathio.latex", &["source", "color", "size"]),
     (
         "org.animathio.math-3d",
-        &["object", "size", "color", "phi", "theta", "axes"],
+        &[
+            "object", "size", "color", "rotate_x", "rotate_y", "rotate_z", "phi", "theta", "axes",
+        ],
     ),
 ];
+
+/// The Quick edit label of the clip transform's 2D rotation. A math-3d clip
+/// spins the object itself through its `Rotate X/Y/Z` fields above and orbits
+/// the scene through `Camera phi/theta`, and a bare `Rotation` was read as the
+/// object spin while it turns the whole rendered clip (ux report), so the row
+/// spells out what it rotates.
+fn clip_rotation_label(clip: &Clip) -> &'static str {
+    match &clip.kind {
+        ClipKind::Plugin { plugin_id, .. } if plugin_id == "org.animathio.math-3d" => {
+            "Clip rotation"
+        }
+        _ => "Rotation",
+    }
+}
 
 impl Editor {
     /// How far the Quick edit highlight has faded (0 fresh, 1 gone), or `None`
@@ -426,8 +442,10 @@ impl Editor {
             .debug_selector(|| "quick-param-Fit".to_owned())
     }
 
-    /// Position, Scale and Rotation under `q` keys, mirroring the Transform
-    /// section's rows (without its Fit row, which Quick edit lists first).
+    /// Position, Scale and the rotation row under `q` keys, mirroring the
+    /// Transform section's rows (without its Fit row, which Quick edit lists
+    /// first). The rotation row's label names the clip ([`clip_rotation_label`]),
+    /// so a math-3d clip does not read it as its object spin.
     fn quick_transform_rows(
         &mut self,
         id: ClipId,
@@ -496,7 +514,15 @@ impl Editor {
         }
         let rotation = Field::Transform(TransformProperty::Rotation);
         let value = field_display_value(&rotation, sampled(&rotation));
-        rows.push(self.quick_number_row(id, rotation, "Rotation", value, None, window, cx));
+        rows.push(self.quick_number_row(
+            id,
+            rotation,
+            clip_rotation_label(&clip),
+            value,
+            None,
+            window,
+            cx,
+        ));
         rows
     }
 

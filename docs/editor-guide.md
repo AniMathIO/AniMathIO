@@ -39,8 +39,11 @@ shows the running version.
 Click a clip in the viewer or on the timeline to select it. The inspector opens with a
 **Quick edit** section at the top: the few properties most people change for that kind of clip
 (text: content, font size, colour; LaTeX: expression, colour, size; shapes: fill, stroke and
-size; image and video: fit; math 3D: object, size, colour, camera phi/theta and the axes
-switch), followed by position, scale, rotation and opacity for every visual clip. The section
+size; image and video: fit; math 3D: object, size, colour, the object's Rotate X / Rotate Y /
+Rotate Z, camera phi/theta and the axes switch), followed by position, scale, rotation and
+opacity for every visual clip. For a math 3D clip the rotation row reads **Clip rotation**:
+it turns the whole rendered clip, while **Rotate X / Y / Z** spin the object itself (degrees,
+also keyframeable) and **Camera phi/theta** orbit the scene camera. The section
 flashes briefly with an accent outline so the eye lands on it (skipped under
 **Preferences → Reduce motion**), and the inspector scrolls to the top. Selecting the same
 clip again does not flash again. The full parameter list stays below in its usual groups, so

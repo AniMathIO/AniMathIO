@@ -930,7 +930,8 @@ impl Editor {
             InputTarget::PluginNumber { id, name } => self
                 .font_size_units(*id, name)
                 .map(|_| "%")
-                .or_else(|| self.shape_number_suffix(*id, name)),
+                .or_else(|| self.shape_number_suffix(*id, name))
+                .or_else(|| self.math_3d_number_suffix(*id, name)),
             _ => None,
         }
     }
@@ -951,6 +952,21 @@ impl Editor {
             {
                 Some("px")
             }
+            _ => None,
+        }
+    }
+
+    /// The unit of a math-3d parameter: degrees for the camera angles and the
+    /// per-object rotation (the plugin declares `param.<name>.unit = deg`).
+    fn math_3d_number_suffix(&self, id: ClipId, name: &str) -> Option<&'static str> {
+        let ClipKind::Plugin { plugin_id, .. } = &self.find_clip(id)?.kind else {
+            return None;
+        };
+        if plugin_id != "org.animathio.math-3d" {
+            return None;
+        }
+        match name {
+            "phi" | "theta" | "spin" | "rotate_x" | "rotate_y" | "rotate_z" => Some("\u{b0}"),
             _ => None,
         }
     }
