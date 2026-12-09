@@ -4382,6 +4382,16 @@ mod new_tools_tests {
                             TimeRange::new(Time(0), Time(2 * TICKS_PER_SECOND)).unwrap(),
                         ),
                     },
+                    Command::AddEffect {
+                        id: ClipId(1),
+                        index: 0,
+                        effect: animathio_core::EffectInstance::new(
+                            EffectId(7),
+                            "org.animathio.effects-basic",
+                            "blur",
+                            std::collections::BTreeMap::from([(String::from("radius"), 2.0)]),
+                        ),
+                    },
                 ],
             })
             .unwrap();
