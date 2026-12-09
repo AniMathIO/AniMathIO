@@ -48,11 +48,89 @@ impl Editor {
         }
         self.last_requested = Some(time);
         let scene = evaluate(&self.project, time);
+        let epoch = self.worker.epoch();
+        let evicted = self.preview_cache.sync_epoch(epoch);
+        self.retire_cache_evictions(evicted, None);
+        // Skip the cache entirely in benchmark mode so `--bench-viewport`
+        // measures real renders rather than cache hits.
+        let cache_key = if self.bench.is_some() {
+            None
+        } else {
+            preview_cache::scene_key(&scene, size)
+        };
+        if let Some(cached) = cache_key.and_then(|key| self.preview_cache.get(&key)) {
+            // The key covers the current request's scene and size, so the hit is
+            // at least as new as `min_valid_generation` by construction.
+            self.pending_cached_frame = Some((self.request_generation, cached));
+            // No worker frame will arrive for this request; wake the UI so the
+            // cached frame presents on the next pump instead of up to one poll
+            // interval later.
+            self.wake.notify();
+            return;
+        }
+        self.pending_cached_frame = None;
         self.worker.request(RenderRequest {
             generation: self.request_generation,
+            cache_key,
+            cache_epoch: epoch,
             scene,
             size,
         });
+    }
+
+    fn retire_cache_evictions(
+        &mut self,
+        evicted: Vec<Arc<RenderImage>>,
+        mut window: Option<&mut Window>,
+    ) {
+        for image in evicted {
+            if self
+                .image
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &image))
+                || self.preview_cache.contains_image(&image)
+            {
+                continue;
+            }
+            if let Some(w) = window.as_deref_mut() {
+                let _ = w.drop_image(image);
+            } else {
+                self.retired_images.push(image);
+            }
+        }
+    }
+
+    fn apply_presented_frame(
+        &mut self,
+        window: &mut Window,
+        generation: u64,
+        image: Arc<RenderImage>,
+        failed_effect_clips: BTreeSet<ClipId>,
+        effect_error: Option<String>,
+        changed: &mut bool,
+    ) {
+        *changed = true;
+        self.failed_effect_clips = failed_effect_clips;
+        // A failing effect is passed through in the frame, but the warning badge
+        // and a one-time toast stay.
+        if let Some(error) = effect_error {
+            if self.effect_warning.as_ref() != Some(&error) {
+                self.notices.push(crate::style::Toast::warning(format!(
+                    "Clip effect unavailable: {error}"
+                )));
+            }
+            self.effect_warning = Some(error);
+        } else if self.failed_effect_clips.is_empty() {
+            self.effect_warning = None;
+        }
+        // Track the presented generation exactly as a worker frame does, so cache
+        // hits keep acceptance and metrics (`image_generation`) correct.
+        self.image_generation = generation;
+        if let Some(old) = self.image.replace(image)
+            && !self.preview_cache.contains_image(&old)
+        {
+            let _ = window.drop_image(old);
+        }
     }
 
     pub(super) fn pump_results(&mut self, window: &mut Window) -> bool {
@@ -61,6 +139,14 @@ impl Editor {
             let _ = window.drop_image(evicted);
         }
         for retired in self.retired_images.drain(..) {
+            if self
+                .image
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &retired))
+                || self.preview_cache.contains_image(&retired)
+            {
+                continue;
+            }
             let _ = window.drop_image(retired);
         }
         for warning in self.playback_effects.take_warnings() {
@@ -69,6 +155,22 @@ impl Editor {
             )));
             changed = true;
         }
+        if let Some((generation, cached)) = self.pending_cached_frame.take()
+            && generation == self.request_generation
+        {
+            // A cache hit is keyed to the current request's scene and size, so its
+            // generation is at least `min_valid_generation` by construction.
+            self.apply_presented_frame(
+                window,
+                generation,
+                cached.image,
+                cached.failed_effect_clips,
+                cached.effect_error,
+                &mut changed,
+            );
+        }
+        // Keep only the newest worker result that is still valid and newer than
+        // what is on screen; every result presented below passed this gate.
         let mut newest = None;
         let mut best_gen = self.image_generation;
         while let Some(result) = self.worker.try_result() {
@@ -85,10 +187,14 @@ impl Editor {
                     bench.cadence_ms.push((now - last).as_secs_f64() * 1000.0);
                 }
             }
-            self.failed_effect_clips = result.failed_effect_clips;
+            let epoch = self.worker.epoch();
+            let stale_evicted = self.preview_cache.sync_epoch(epoch);
+            self.retire_cache_evictions(stale_evicted, Some(window));
+            self.failed_effect_clips
+                .clone_from(&result.failed_effect_clips);
             // A failing effect is passed through in the frame, but the warning badge
             // and a one-time toast stay.
-            if let Some(error) = result.effect_error {
+            if let Some(error) = result.effect_error.clone() {
                 if self.effect_warning.as_ref() != Some(&error) {
                     self.notices.push(crate::style::Toast::warning(format!(
                         "Clip effect unavailable: {error}"
@@ -101,10 +207,31 @@ impl Editor {
                     if self.failed_effect_clips.is_empty() {
                         self.effect_warning = None;
                     }
-                    self.image_generation = result.generation;
-                    if let Some(old) = self.image.replace(image) {
-                        let _ = window.drop_image(old);
+                    // Every result here already passed `should_accept_result`; the
+                    // epoch guard additionally keeps frames rendered before an
+                    // asset/backend/plugin change out of the cache.
+                    if result.cache_epoch == epoch
+                        && let Some(key) = result.cache_key
+                    {
+                        let evicted = self.preview_cache.insert(
+                            key,
+                            preview_cache::CachedFrame {
+                                image: Arc::clone(&image),
+                                failed_effect_clips: result.failed_effect_clips.clone(),
+                                effect_error: result.effect_error.clone(),
+                                bytes: preview_cache::frame_bytes(result.size),
+                            },
+                        );
+                        self.retire_cache_evictions(evicted, Some(window));
                     }
+                    self.apply_presented_frame(
+                        window,
+                        result.generation,
+                        image,
+                        result.failed_effect_clips,
+                        result.effect_error,
+                        &mut changed,
+                    );
                 }
                 Err(error) => {
                     if self.effect_warning.as_ref() != Some(&error) {

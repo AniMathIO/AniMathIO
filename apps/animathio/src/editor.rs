@@ -59,6 +59,7 @@ mod media_pool;
 mod menus;
 mod playback_glue;
 mod plugin_retry;
+mod preview_cache;
 mod project_io;
 mod recording;
 mod reframe;
@@ -615,6 +616,8 @@ pub(crate) struct Editor {
     selected_field: Option<Field>,
     worker: RenderWorker,
     image: Option<Arc<RenderImage>>,
+    preview_cache: preview_cache::PreviewCache,
+    pending_cached_frame: Option<(u64, preview_cache::CachedFrame)>,
     request_generation: u64,
     /// Lowest render generation still valid for presentation; bumped on seek/edit/open/backend
     /// changes, while playback advances keep accepting newer completed frames without waiting for
@@ -1014,6 +1017,8 @@ impl Editor {
             selected_field: None,
             worker,
             image: None,
+            preview_cache: preview_cache::PreviewCache::default(),
+            pending_cached_frame: None,
             request_generation: 0,
             min_valid_generation: 0,
             image_generation: 0,
