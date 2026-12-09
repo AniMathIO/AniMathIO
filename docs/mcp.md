@@ -29,7 +29,7 @@ animathio-cli --version
 
 `animathio-cli mcp` works in two modes through the exact same `ControlHandler` interface:
 
-- **Live editor mode** (`animathio-cli mcp`): Connects over a user-only local socket to a running editor started with `animathio --control` (or `ANIMATHIO_CONTROL=1`). Edits appear immediately in the timeline and undo stack; if no editor is running, `animathio-cli mcp` exits with an error telling you to pass `--project`.
+- **Live editor mode** (start the editor with `animathio --control` or `ANIMATHIO_CONTROL=1`, then run `animathio-cli mcp`): Connects over a user-only local socket. Edits appear immediately in the timeline and undo stack; if no editor is running, `animathio-cli mcp` exits with an error telling you to pass `--project`.
 - **Headless project-file mode** (`animathio-cli mcp --project /path/to/project.amio`): Opens a `.amio` archive or `project.json` in memory without launching the GUI. Call `save_project` to persist edits back to disk, or `render_frame` / `export_video` to render outputs directly.
 
 Create a starter project if you don't have one yet:
@@ -320,7 +320,7 @@ Plugin clips are rendered through `crates/plugin-host`, with the same sandbox an
 
 Debug builds also look for `plugins` next to the executable's parent directory (for `target/{debug,release}/animathio*` → `target/plugins`). No build searches the current working directory. Only executable-relative directories and the explicit environment override can supply reserved `org.animathio.*` ids. Packages claiming those ids in the user directory are skipped before compilation/instantiation. Missing plugins remain preserved in the project. Preview and PNG renders draw them as `PLUGIN`/`ERROR` placeholders (the editor and CLI print why the plugins did not load), but **export never writes placeholders**: it fails with `clip N (plugin 'id') cannot be exported: ...` when any plugin clip in the exported range is unresolved or errors, so check the host log or run `scripts/build-plugins.sh` first. For an in-tree release build, set `ANIMATHIO_PLUGIN_DIR` to the absolute path of `target/plugins` produced by `scripts/build-plugins.sh`.
 
-Both `animathio-cli mcp` and `animathio --control` keep PNG sequences in the shared on-disk asset cache and other assets in memory once; see the [CLI memory model](cli.md#memory-model). The server advertises MCP protocol `2024-11-05` with tools enabled and instructions noting the ms/pixel conventions.
+Both `animathio --control` and headless `animathio-cli mcp` keep PNG sequences in the shared on-disk asset cache and other assets in memory once; see the [CLI memory model](cli.md#memory-model). The server advertises MCP protocol `2024-11-05` with tools enabled and instructions noting the ms/pixel conventions.
 
 ---
 
