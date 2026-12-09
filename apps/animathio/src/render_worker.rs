@@ -1,16 +1,21 @@
 use crate::wake::WakeSignal;
 use animathio_core::AssetMap;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
+use animathio_core::ClipKind;
 use animathio_core::Scene;
-use animathio_plugin_host::CommunityStore;
+use animathio_plugin_host::{CommunityStore, HostError, PluginHost, SourceKey};
 use animathio_render::{BackendKind, RenderCtx, preview_backend, render_preview};
 use gpui::RenderImage;
 
 /// One immutable frame job; plugin resolution and rasterization run on the worker.
 pub(crate) struct RenderRequest {
+    /// A playback frame: it does not invalidate older requests, so the worker may render
+    /// its plugin clips in parallel with those of the frames before it.
+    pub(crate) playback: bool,
     pub(crate) generation: u64,
     pub(crate) cache_key: Option<[u8; 32]>,
     pub(crate) cache_epoch: u64,
@@ -259,22 +264,107 @@ impl Drop for CloseOnDrop {
     }
 }
 
-/// Stage one: apply project/plugin changes and run plugin clips for the newest request.
-/// It overlaps with the rasterizer drawing the previous frame, so a frame costs
-/// `max(resolve, raster)` of throughput instead of their sum.
+/// Most plugin renders of playback frames run at once, beside the rasterizer and UI.
+fn plugin_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).clamp(1, 3))
+}
+
+type PoolJob = (
+    u64,
+    SourceKey,
+    Box<dyn FnOnce() -> Result<ClipKind, HostError> + Send>,
+);
+type PoolDone = (u64, SourceKey, Result<ClipKind, HostError>);
+
+/// Threads that run uncached plugin clips of playback frames, so a slow plugin
+/// (a supersampled 3D raster can take longer than a frame) renders several upcoming
+/// frames at once instead of one after another.
+struct PluginPool {
+    jobs: Sender<PoolJob>,
+    done: Receiver<PoolDone>,
+    threads: usize,
+}
+
+impl PluginPool {
+    fn spawn(threads: usize) -> Self {
+        let (jobs, job_rx) = channel::<PoolJob>();
+        let (done_tx, done) = channel::<PoolDone>();
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        let mut spawned = 0;
+        for index in 0..threads {
+            let job_rx = Arc::clone(&job_rx);
+            let done_tx = done_tx.clone();
+            let started = std::thread::Builder::new()
+                .name(format!("animathio-plugin-{index}"))
+                .spawn(move || {
+                    loop {
+                        let job = match job_rx.lock() {
+                            Ok(rx) => rx.recv(),
+                            Err(_) => return,
+                        };
+                        let Ok((epoch, key, run)) = job else {
+                            return;
+                        };
+                        // A panicking plugin job must not leave its frame waiting forever.
+                        let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                            .unwrap_or_else(|_| {
+                                Err(HostError::Trapped("plugin render panicked".into()))
+                            });
+                        if done_tx.send((epoch, key, output)).is_err() {
+                            return;
+                        }
+                    }
+                });
+            if started.is_ok() {
+                spawned += 1;
+            }
+        }
+        Self {
+            jobs,
+            done,
+            threads: spawned,
+        }
+    }
+}
+
+/// A playback frame whose plugin clips are rendering on the pool.
+struct Waiting {
+    request: RenderRequest,
+    keys: Vec<SourceKey>,
+}
+
+/// Stage one: apply project/plugin changes and run plugin clips for the newest requests.
+/// It overlaps with the rasterizer drawing the previous frame, and during playback runs
+/// the plugins of consecutive frames in parallel on a [`PluginPool`]; every frame's
+/// pixels are still exactly what one `resolve` and `render` of its scene produce.
 fn resolve_loop(
     rx: &Receiver<WorkerMsg>,
     stage: &Arc<Mailbox>,
     mut host: Option<animathio_plugin_host::PluginHost>,
 ) {
     let _close = CloseOnDrop(Arc::clone(stage));
-    while let Ok(msg) = rx.recv() {
-        // Drain whatever is queued now, keep only the newest render, and apply any
-        // asset and plugin changes before it. Older requests are discarded unrendered.
-        let mut pending = vec![msg];
+    let pool = host.as_ref().map(|_| PluginPool::spawn(plugin_threads()));
+    let mut state = ResolveState::default();
+    loop {
+        // While plugin jobs run, poll for their results between messages.
+        let first = if state.in_flight.is_empty() {
+            match rx.recv() {
+                Ok(msg) => Some(msg),
+                Err(_) => break,
+            }
+        } else {
+            match rx.recv_timeout(std::time::Duration::from_millis(1)) {
+                Ok(msg) => Some(msg),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        };
+        let mut pending: Vec<WorkerMsg> = first.into_iter().collect();
         while let Ok(next) = rx.try_recv() {
             pending.push(next);
         }
+        // Drain whatever is queued now, keep only the newest render, and apply any
+        // asset and plugin changes before it. Older requests are discarded unrendered.
         let mut assets = None;
         let mut backend = None;
         let mut community = None;
@@ -286,6 +376,10 @@ fn resolve_loop(
                 WorkerMsg::Backend(kind) => backend = Some(kind),
                 WorkerMsg::Render(request) => latest = Some(request),
             }
+        }
+        if community.is_some() || assets.is_some() {
+            // Plugin outputs still running belong to the previous plugins or assets.
+            state.reset();
         }
         if let (Some(store), Some(host)) = (community, &mut host) {
             // The effect processor shares this host's registry.
@@ -304,19 +398,128 @@ fn resolve_loop(
         if let Some(kind) = backend {
             stage.post(|state| state.control.push(StageControl::Backend(kind)));
         }
-        if let Some(mut request) = latest {
-            let resolve_start = std::time::Instant::now();
-            if let Some(host) = &mut host {
-                request.scene = host.resolve(&request.scene, request.size);
-            }
-            let resolve_ms = resolve_start.elapsed().as_secs_f64() * 1000.0;
-            stage.post(|state| {
-                state.frame = Some(StagedFrame {
-                    request,
-                    resolve_ms,
-                });
-            });
+        if let (Some(host), Some(pool)) = (&mut host, &pool) {
+            state.collect(host, pool, stage);
         }
+        if let Some(request) = latest {
+            let pooled = request.playback && pool.as_ref().is_some_and(|pool| pool.threads > 0);
+            if let (true, Some(host), Some(pool)) = (pooled, &mut host, &pool) {
+                state.queued = Some(request);
+                state.start_queued(host, pool, stage);
+            } else {
+                // Seeks and edits resolve right away, ahead of any playback frames.
+                state.waiting.clear();
+                state.queued = None;
+                state.resolve_and_post(host.as_mut(), request, stage);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ResolveState {
+    /// Bumped when plugins or assets change, so older pool results are ignored.
+    epoch: u64,
+    in_flight: HashSet<SourceKey>,
+    waiting: Vec<Waiting>,
+    /// The newest playback frame not started yet because the pool is busy.
+    queued: Option<RenderRequest>,
+    /// Newest generation handed to the rasterizer; older frames are never posted after it.
+    posted: u64,
+}
+
+impl ResolveState {
+    fn reset(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.in_flight.clear();
+        self.waiting.clear();
+    }
+
+    /// Cache finished plugin outputs and post every frame whose plugins are all done.
+    fn collect(&mut self, host: &mut PluginHost, pool: &PluginPool, stage: &Mailbox) {
+        let mut changed = false;
+        while let Ok((epoch, key, output)) = pool.done.try_recv() {
+            if epoch != self.epoch {
+                continue;
+            }
+            self.in_flight.remove(&key);
+            // A failed render is not cached; `resolve` runs it again and reports it.
+            if let Ok(output) = output {
+                host.store_source_output(key, output);
+            }
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        let waiting = std::mem::take(&mut self.waiting);
+        for entry in waiting {
+            if entry.keys.iter().any(|key| self.in_flight.contains(key)) {
+                self.waiting.push(entry);
+            } else {
+                self.resolve_and_post(Some(&mut *host), entry.request, stage);
+            }
+        }
+        self.start_queued(host, pool, stage);
+    }
+
+    /// Start the queued playback frame's plugins when the pool has room.
+    fn start_queued(&mut self, host: &mut PluginHost, pool: &PluginPool, stage: &Mailbox) {
+        let Some(request) = self.queued.take() else {
+            return;
+        };
+        if request.generation <= self.posted {
+            return;
+        }
+        let jobs = host.uncached_source_jobs(&request.scene, request.size);
+        if jobs.is_empty() {
+            self.resolve_and_post(Some(&mut *host), request, stage);
+            return;
+        }
+        let fresh = jobs
+            .iter()
+            .filter(|job| !self.in_flight.contains(&job.key))
+            .count();
+        if !self.in_flight.is_empty() && self.in_flight.len() + fresh > pool.threads {
+            self.queued = Some(request);
+            return;
+        }
+        let keys = jobs.iter().map(|job| job.key).collect();
+        for job in jobs {
+            if self.in_flight.insert(job.key)
+                && pool.jobs.send((self.epoch, job.key, job.run)).is_err()
+            {
+                self.in_flight.remove(&job.key);
+            }
+        }
+        self.waiting.push(Waiting { request, keys });
+    }
+
+    fn resolve_and_post(
+        &mut self,
+        host: Option<&mut PluginHost>,
+        mut request: RenderRequest,
+        stage: &Mailbox,
+    ) {
+        if request.generation <= self.posted {
+            return;
+        }
+        self.posted = request.generation;
+        // Frames still waiting for older plugin renders can no longer be shown.
+        let posted = self.posted;
+        self.waiting
+            .retain(|entry| entry.request.generation > posted);
+        let resolve_start = std::time::Instant::now();
+        if let Some(host) = host {
+            request.scene = host.resolve(&request.scene, request.size);
+        }
+        let resolve_ms = resolve_start.elapsed().as_secs_f64() * 1000.0;
+        stage.post(|state| {
+            state.frame = Some(StagedFrame {
+                request,
+                resolve_ms,
+            });
+        });
     }
 }
 
