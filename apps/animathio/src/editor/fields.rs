@@ -115,7 +115,7 @@ impl From<Div> for RowLabel {
 /// The label a plugin parameter shows in the narrow label column: the
 /// explanatory parenthesis and redundant prefixes are dropped (the tooltip keeps
 /// the full label).
-fn short_label(label: &str) -> String {
+pub(super) fn short_label(label: &str) -> String {
     let base = label.split(" (").next().unwrap_or(label);
     match base {
         "Axes and labels color" => "Axes color".to_owned(),
@@ -127,9 +127,9 @@ fn short_label(label: &str) -> String {
 
 /// One enum choice: the raw stored value plus what the row displays.
 #[derive(Clone, PartialEq)]
-struct EnumChoice {
-    value: String,
-    label: String,
+pub(super) struct EnumChoice {
+    pub(super) value: String,
+    pub(super) label: String,
 }
 impl SelectItem for EnumChoice {
     type Value = String;
@@ -374,7 +374,7 @@ impl FieldPool {
 }
 
 /// Plugin text parameters that hold several lines (formula source, item lists, subtitles).
-fn is_multiline_param(name: &str, default: &str, value: &str) -> bool {
+pub(super) fn is_multiline_param(name: &str, default: &str, value: &str) -> bool {
     matches!(name, "source" | "items" | "text") || default.contains('\n') || value.contains('\n')
 }
 
@@ -404,7 +404,7 @@ fn field_display_scale(target: &InputTarget) -> f64 {
 
 /// How far one pixel of a label drag moves a field, in what the field shows:
 /// the model step times the display scale (a 0.05 opacity step is 5 percent).
-fn scrub_step(target: &InputTarget, step: f64) -> f64 {
+pub(super) fn scrub_step(target: &InputTarget, step: f64) -> f64 {
     step * field_display_scale(target)
 }
 
@@ -434,7 +434,7 @@ fn is_percent_target(target: &InputTarget) -> bool {
 }
 
 /// Whether the field shows a linear gain as decibels (the model stays linear).
-fn is_gain_target(target: &InputTarget) -> bool {
+pub(super) fn is_gain_target(target: &InputTarget) -> bool {
     matches!(
         target,
         InputTarget::Field {
@@ -451,7 +451,7 @@ fn is_gain_target(target: &InputTarget) -> bool {
 /// What the field shows for a model value: gains become decibels, opacities
 /// percents, everything else passes through (rotation is already in degrees
 /// here, converted by `field_display_value` before the row is built).
-fn field_to_display(target: &InputTarget, value: f64) -> f64 {
+pub(super) fn field_to_display(target: &InputTarget, value: f64) -> f64 {
     if is_gain_target(target) {
         super::support::gain_db(value)
     } else {
@@ -895,7 +895,7 @@ impl Editor {
 
     /// A numeric field that shares a pair row with its neighbour (`X`/`Y`),
     /// with the axis letter inside the field.
-    fn number_control_flex(
+    pub(super) fn number_control_flex(
         &mut self,
         key: &str,
         target: InputTarget,
@@ -1132,6 +1132,21 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Div {
         let key = format!("c{}:pta:{name}", id.0);
+        self.textarea_control_keyed(key, id, name, value, window, cx)
+    }
+
+    /// [`Self::textarea_control`] under an explicit widget key, so a parameter
+    /// can also appear in the Quick edit section without sharing state with the
+    /// row in the full list.
+    pub(super) fn textarea_control_keyed(
+        &mut self,
+        key: String,
+        id: ClipId,
+        name: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if !self.fields.textareas.contains_key(&key) {
             let initial = value.to_owned();
             let state = cx.new(|cx| {
@@ -1288,9 +1303,24 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Div {
         let key = format!("c{}:color:{name}", id.0);
+        self.color_control_keyed(key, id, name, color, window, cx)
+    }
+
+    /// [`Self::color_control`] under an explicit widget key, so the same
+    /// parameter can also appear in the Quick edit section.
+    pub(super) fn color_control_keyed(
+        &mut self,
+        key: String,
+        id: ClipId,
+        name: &str,
+        color: [u8; 4],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if !self.fields.colors.contains_key(&key) {
             let state = cx.new(|cx| ColorPickerState::new(window, cx));
             let param = name.to_owned();
+            let event_key = key.clone();
             let subscription = cx.subscribe_in(
                 &state,
                 window,
@@ -1306,8 +1336,7 @@ impl Editor {
                         channel(rgba.b),
                         channel(rgba.a),
                     ];
-                    let key = format!("c{}:color:{param}", id.0);
-                    let Some(field) = this.fields.colors.get_mut(&key) else {
+                    let Some(field) = this.fields.colors.get_mut(&event_key) else {
                         return;
                     };
                     if field.synced == next {
@@ -1486,6 +1515,21 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Div {
         let key = format!("c{}:enum:{name}", id.0);
+        self.enum_control_keyed(key, id, plugin_id, name, options, current, window, cx)
+    }
+
+    /// [`Self::enum_control`] under an explicit widget key.
+    pub(super) fn enum_control_keyed(
+        &mut self,
+        key: String,
+        id: ClipId,
+        plugin_id: &str,
+        name: &str,
+        options: &[String],
+        current: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let param = name.to_owned();
         self.choice_select(
             key,
@@ -1505,7 +1549,8 @@ impl Editor {
         )
     }
 
-    fn choice_select(
+    /// A dropdown for a fixed set of choices that stores the picked value.
+    pub(super) fn choice_select(
         &mut self,
         key: String,
         current: &str,
@@ -1637,9 +1682,26 @@ impl Editor {
     }
 
     fn bool_control(id: ClipId, name: &str, value: bool, cx: &mut Context<Self>) -> Div {
+        Self::bool_control_keyed(id, name, "", value, cx)
+    }
+
+    /// [`Self::bool_control`] with a distinguishing switch id, so the same
+    /// parameter can also appear in the Quick edit section.
+    pub(super) fn bool_control_keyed(
+        id: ClipId,
+        name: &str,
+        suffix: &str,
+        value: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id_part = if suffix.is_empty() {
+            format!("{}-{name}", id.0)
+        } else {
+            format!("{}-{suffix}-{name}", id.0)
+        };
         let param = name.to_owned();
         div().flex().justify_end().child(
-            Switch::new(SharedString::from(format!("switch-{}-{name}", id.0)))
+            Switch::new(SharedString::from(format!("switch-{id_part}")))
                 .checked(value)
                 .on_click(cx.listener(move |this, checked: &bool, _window, cx| {
                     this.execute_plugin_param(id, param.clone(), json!(*checked), cx);
@@ -1652,6 +1714,19 @@ impl Editor {
     /// keyframes, and on row hover (docs/design.md "Inspector").
     #[allow(clippy::if_not_else)]
     pub(super) fn row_diamond(&self, id: ClipId, target: &Target, cx: &mut Context<Self>) -> Div {
+        self.row_diamond_suffix(id, target, "", cx)
+    }
+
+    /// [`Self::row_diamond`] with a distinguishing element id, so the same
+    /// property can also appear in the Quick edit section.
+    #[allow(clippy::if_not_else)]
+    pub(super) fn row_diamond_suffix(
+        &self,
+        id: ClipId,
+        target: &Target,
+        suffix: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let clip = self.find_clip(id);
         let active = clip.is_some_and(|clip| inspector::keyframed(clip, target, self.position));
         let has_keys = clip.is_some_and(|clip| {
@@ -1659,7 +1734,12 @@ impl Editor {
                 .iter()
                 .any(|animation| animation.target == *target)
         });
-        let element_id = SharedString::from(format!("kf-{}-{target:?}", id.0));
+        let id_part = if suffix.is_empty() {
+            format!("{target:?}")
+        } else {
+            format!("{suffix}-{target:?}")
+        };
+        let element_id = SharedString::from(format!("kf-{}-{id_part}", id.0));
         let mut controls = div().flex().items_center().gap_0();
         for (forward, icon) in [
             (false, IconName::ChevronLeft),
@@ -1728,6 +1808,18 @@ impl Editor {
         label: &str,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.row_diamond_pair_suffix(id, targets, "", label, cx)
+    }
+
+    /// [`Self::row_diamond_pair`] with a distinguishing element id.
+    pub(super) fn row_diamond_pair_suffix(
+        &self,
+        id: ClipId,
+        targets: &[Target],
+        suffix: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let clip = self.find_clip(id);
         let active = clip.is_some_and(|clip| {
             targets
@@ -1739,7 +1831,12 @@ impl Editor {
                 .iter()
                 .any(|target| inspector::keyframed(clip, target, self.position))
         });
-        let element_id = SharedString::from(format!("kf-{}-{}-{label}", id.0, targets.len()));
+        let id_part = if suffix.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{suffix}-{label}")
+        };
+        let element_id = SharedString::from(format!("kf-{}-{}-{id_part}", id.0, targets.len()));
         let mut controls = div().flex().items_center().gap_0();
         for (forward, icon) in [
             (false, IconName::ChevronLeft),
@@ -2886,6 +2983,7 @@ impl Editor {
         let mut pane = div()
             .key_context("Inspector")
             .track_focus(&self.panel_focus[2])
+            .relative()
             .w_full()
             .h_full()
             .flex()
@@ -3091,6 +3189,15 @@ impl Editor {
         }
         let is_audio = matches!(clip.kind, ClipKind::Audio(_));
         let mut sections: Vec<Div> = Vec::new();
+        // Click-to-edit (ux-audit 2.10): the Quick edit section leads with the
+        // few properties this clip kind changes most, flashing briefly so the
+        // eye lands there after a selection. Audio leads with its own section.
+        let quick_flash = self.quick_edit_flash_progress();
+        if !is_audio
+            && let Some(quick) = self.quick_edit_section(id, &clip, quick_flash, window, cx)
+        {
+            sections.push(quick);
+        }
         if is_audio {
             // Audio clips lead with what matters for them: gain and mute, then
             // their effect chain in its own Effects section, then Speed.
@@ -3246,6 +3353,17 @@ impl Editor {
             .pb_3()
             .bg(hex(color::PANEL))
             .children(sectioned(sections));
+        // Keep painting while the Quick edit highlight fades out (one second).
+        if quick_flash.is_some() {
+            pane = pane.child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, (), window, _| window.request_animation_frame(),
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
         pane.child(self.scrolled(body))
     }
 

@@ -64,13 +64,25 @@ impl Editor {
         let primary = primary
             .filter(|id| ids.contains(id))
             .or_else(|| ids.iter().next().copied());
-        if self.selected != primary {
+        let primary_changed = self.selected != primary;
+        if primary_changed {
             self.selected_field = None;
             self.selected_keyframe = None;
         }
         self.audio_inspector_track = None;
         self.selected = primary;
         self.selection = ids;
+        // Click-to-edit (ux-audit 2.10): a new primary clip opens the
+        // Inspector at its Quick edit section — scroll to the top and flash
+        // the section briefly so the eye lands there. Reduce motion skips the
+        // flash; the scroll still shows the section first.
+        if primary_changed {
+            if !self.preferences.reduce_motion {
+                self.quick_edit_flash = Some(Instant::now());
+            }
+            self.inspector_scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        }
         if self.selected.is_some() {
             self.marker_selection.clear();
         }

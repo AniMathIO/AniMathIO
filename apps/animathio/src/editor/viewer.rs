@@ -16,11 +16,17 @@ const INK_QUERY_TIMEOUT: Duration = Duration::from_millis(50);
 
 pub(super) struct ViewerState {
     bounds: Bounds<Pixels>,
+    /// The whole viewer stage element, so overlays can place themselves
+    /// relative to it (the selection label sits on the selection box).
+    stage: Bounds<Pixels>,
     source_sizes: BTreeMap<AssetId, Option<(u32, u32)>>,
     /// Ink bounds of the selected generated clip, keyed by what determines them.
     content: Option<ContentCache>,
     pending_content: Option<ContentQuery>,
     ink_queries: InkQueries,
+    /// The clip under the pointer and its on-canvas box, drawn as a faint
+    /// outline before a click selects it. Empty while playing or dragging.
+    hover: Option<(ClipId, Transform)>,
     pub grid: bool,
     pub checker: bool,
     drag: Option<GizmoDrag>,
@@ -36,6 +42,7 @@ impl ViewerState {
         self.content = None;
         self.pending_content = None;
         self.ink_queries.clear();
+        self.hover = None;
     }
 
     /// Accept a finished thumbnail and invalidate the view if it needs to redraw.
@@ -57,10 +64,12 @@ impl Default for ViewerState {
     fn default() -> Self {
         Self {
             bounds: Bounds::default(),
+            stage: Bounds::default(),
             source_sizes: BTreeMap::new(),
             content: None,
             pending_content: None,
             ink_queries: InkQueries::default(),
+            hover: None,
             grid: false,
             checker: false,
             drag: None,
@@ -705,6 +714,34 @@ impl Editor {
         self.selected_visual_until(Instant::now() + INK_QUERY_TIMEOUT)
     }
 
+    /// The on-canvas box of `id` for the hover outline: media clips from their
+    /// fitted bounds, generated clips from their ink bounds. The ink query
+    /// reuses the picking thumbnails' worker and cache; while its result is
+    /// still pending, no outline is drawn and the next pointer move shows it.
+    fn hover_box(&mut self, id: ClipId, size: (u32, u32), deadline: Instant) -> Option<Transform> {
+        let clip = evaluate(&self.project, self.position)
+            .clips
+            .into_iter()
+            .find(|clip| clip.id == id)?
+            .clone();
+        if matches!(clip.kind, ClipKind::Plugin { .. } | ClipKind::Vector(_)) {
+            let host = self.plugin_host.as_ref();
+            let mut queries = std::mem::take(&mut self.viewer_state.ink_queries);
+            let rect = content_rect_of(&mut queries, host, &clip, size, deadline)
+                .ok()
+                .flatten();
+            self.viewer_state.ink_queries = queries;
+            rect.map(|rect| content_transform(clip.transform, size, rect))
+        } else {
+            let source = media_size(
+                &clip.kind,
+                &self.assets,
+                &mut self.viewer_state.source_sizes,
+            );
+            Some(fitted_transform(&clip, size, source))
+        }
+    }
+
     pub(super) fn selected_visual_until(
         &mut self,
         deadline: Instant,
@@ -869,6 +906,44 @@ impl Editor {
         let checker = self.viewer_state.checker;
         let selected = self.selected_visual();
         let dragging = self.viewer_state.drag.is_some();
+        // The hover outline is skipped while playing or dragging: the boxes are
+        // captured once per build and would lag the moving clips.
+        let hover = if dragging || self.playing {
+            None
+        } else {
+            self.viewer_state.hover
+        };
+        // The selected clip's name pill, shown at its box's top-left corner so
+        // the user sees what a click picked (ux-audit 2.10).
+        let selection_label = selected.as_ref().and_then(|(id, _, fitted)| {
+            let clip = self.find_clip(*id)?;
+            let stage = self.viewer_state.stage;
+            let canvas = self.viewer_state.bounds;
+            if canvas.size.width <= px(0.) || stage.size.width <= px(0.) {
+                return None;
+            }
+            let corners = handles(*fitted, canvas);
+            let (min_x, min_y) = corners[..8].iter().fold(
+                (f32::INFINITY, f32::INFINITY),
+                |(min_x, min_y), (corner, _)| {
+                    (
+                        f32::from(corner.x).min(min_x),
+                        f32::from(corner.y).min(min_y),
+                    )
+                },
+            );
+            let name = clip_title(&self.project, clip, 0.0);
+            let left = f32::from(min_x - stage.origin.x);
+            // Above the box when there is room, else just inside it.
+            const LABEL_H: f32 = 26.;
+            let above = f32::from(min_y - stage.origin.y) - LABEL_H - 4.;
+            let top = if above >= 2. {
+                above
+            } else {
+                f32::from(min_y - stage.origin.y) + 4.
+            };
+            Some((left, top, name))
+        });
         let weak = cx.entity().downgrade();
         let paint_weak = weak.clone();
         let viewport = div()
@@ -985,11 +1060,63 @@ impl Editor {
                     }
                 }),
             )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                if this.viewer_state.drag.is_some() || this.playing {
+                    return;
+                }
+                let bounds = this.viewer_state.bounds;
+                let size = project_size(&this.project);
+                let host = this.plugin_host.as_ref();
+                let deadline = Instant::now() + INK_QUERY_TIMEOUT;
+                let position = event.position;
+                let hits = clips_under_pointer(
+                    &this.project,
+                    this.position,
+                    bounds,
+                    position,
+                    &mut |clip| {
+                        if matches!(clip.kind, ClipKind::Image(_) | ClipKind::Video(_)) {
+                            let source = media_size(
+                                &clip.kind,
+                                &this.assets,
+                                &mut this.viewer_state.source_sizes,
+                            );
+                            contains_clip(fitted_transform(clip, size, source), bounds, position)
+                        } else if matches!(clip.kind, ClipKind::Plugin { .. } | ClipKind::Vector(_))
+                        {
+                            scene_clip_has_ink(
+                                &mut this.viewer_state.ink_queries,
+                                host,
+                                clip,
+                                size,
+                                bounds,
+                                position,
+                                deadline,
+                            )
+                        } else {
+                            true
+                        }
+                    },
+                );
+                // Topmost hit that is not already selected; its outline
+                // appears once its ink bounds are known (cached with the
+                // picking thumbnails).
+                let hover = hits
+                    .first()
+                    .copied()
+                    .filter(|id| Some(*id) != this.selected)
+                    .and_then(|id| this.hover_box(id, size, deadline).map(|t| (id, t)));
+                if hover != this.viewer_state.hover {
+                    this.viewer_state.hover = hover;
+                    cx.notify();
+                }
+            }))
             .child(
                 canvas(
                     move |bounds, _, cx| {
                         let frame = canvas_bounds(bounds, (1920, 1080), fit);
                         let _ = weak.update(cx, |this, _| {
+                            this.viewer_state.stage = bounds;
                             this.viewer_state.bounds =
                                 canvas_bounds(bounds, project_size(&this.project), fit);
                         });
@@ -1065,13 +1192,33 @@ impl Editor {
                             },
                         );
                         window.paint_quad(outline(frame, hex(color::BORDER), BorderStyle::Solid));
+                        if let Some((hover_id, hover_t)) = hover
+                            && !selected.is_some_and(|(id, _, _)| id == hover_id)
+                        {
+                            paint_hover_outline(hover_t, frame, window);
+                        }
                         if let Some((_, _, t)) = selected {
                             paint_gizmo(t, frame, dragging, window);
                         }
                     },
                 )
                 .size_full(),
-            );
+            )
+            .children(selection_label.map(|(left, top, name)| {
+                div()
+                    .debug_selector(|| "viewer-selection-label".into())
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .px_2()
+                    .h(style::size::ROW_XS)
+                    .flex()
+                    .items_center()
+                    .rounded(px(style::radius::PILL))
+                    .bg(tint(color::BG, style::Alpha::Scrim))
+                    .text_role(style::Role::Label)
+                    .child(name)
+            }));
         let header = div()
             .h(style::size::HEADER)
             .px_3()
@@ -1323,23 +1470,66 @@ impl Editor {
 }
 
 fn line(a: Point<Pixels>, b: Point<Pixels>, color: Hsla, window: &mut Window) {
-    let mut path = gpui::PathBuilder::stroke(px(1.));
+    line_width(a, b, color, px(1.), window);
+}
+
+fn line_width(a: Point<Pixels>, b: Point<Pixels>, color: Hsla, width: Pixels, window: &mut Window) {
+    let mut path = gpui::PathBuilder::stroke(width);
     path.move_to(a);
     path.line_to(b);
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
     }
 }
+
+/// A faint accent outline around the clip the pointer is over, before a click
+/// selects it (ux-audit 2.10). No handles: it only says "this is what a click
+/// would pick".
+fn paint_hover_outline(t: Transform, canvas: Bounds<Pixels>, window: &mut Window) {
+    let points = handles(t, canvas);
+    for (a, b) in [(0, 2), (2, 4), (4, 6), (6, 0)] {
+        line_width(
+            points[a].0,
+            points[b].0,
+            tint(color::ACCENT, style::Alpha::Edge),
+            px(1.),
+            window,
+        );
+    }
+}
+
 fn paint_gizmo(t: Transform, canvas: Bounds<Pixels>, dragging: bool, window: &mut Window) {
     let points = handles(t, canvas);
+    // A dark understroke beneath the accent lines and handles keeps the
+    // selection readable on any content, light or dark (ux-audit 2.10).
     for (a, b) in [(0, 2), (2, 4), (4, 6), (6, 0), (1, 8)] {
-        line(points[a].0, points[b].0, hex(color::ACCENT), window);
+        line_width(
+            points[a].0,
+            points[b].0,
+            tint(color::BG, style::Alpha::Scrim),
+            px(3.),
+            window,
+        );
+        line_width(
+            points[a].0,
+            points[b].0,
+            hex(color::ACCENT),
+            px(1.5),
+            window,
+        );
     }
     for (p, handle) in points {
-        let bounds = Bounds::new(p - point(px(3.5), px(3.5)), size(px(7.), px(7.)));
+        let bounds = Bounds::new(p - point(px(4.5), px(4.5)), size(px(9.), px(9.)));
+        let halo = Bounds::new(p - point(px(5.5), px(5.5)), size(px(11.), px(11.)));
+        let radius = px(5.5);
+        window.paint_quad(if handle == Handle::Rotate {
+            fill(halo, tint(color::BG, style::Alpha::Scrim)).corner_radii(radius)
+        } else {
+            fill(halo, tint(color::BG, style::Alpha::Scrim))
+        });
         let quad = fill(bounds, hex(color::TEXT));
         window.paint_quad(if handle == Handle::Rotate {
-            quad.corner_radii(px(4.))
+            quad.corner_radii(radius)
         } else {
             quad
         });
