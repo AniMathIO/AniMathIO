@@ -39,7 +39,6 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant 5 is required by the GPUI Linux D-Bus stack; maintenance-only notice. zbus 6 migration must happen upstream." },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 is required by the GPUI Linux D-Bus stack; maintenance-only notice. zbus 6 migration must happen upstream." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 is required by the GPUI Linux D-Bus stack; maintenance-only notice. zbus 6 migration must happen upstream." },
-    { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.45 is transitive only via gpui-pre 0.3.15 in the pinned GPUI stack; unmaintained notice, no vulnerability. gpui-pre 0.3.16 drops chrono for jiff; remove this exception when the gpui 0.3.16 stack update (#461) merges." },
     { id = "RUSTSEC-2025-0052", reason = "async-std exists only in the historical unshipped viewport spike via gpui 0.2.2; maintenance-only notice, no vulnerability." },
     { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 exists only in the historical unshipped viewport spike; maintenance-only build-time macro notice." },
     { id = "RUSTSEC-2026-0441", reason = "pin-utils exists only in the historical unshipped viewport spike; maintenance-only notice, no vulnerability." },

@@ -151,26 +151,19 @@ impl Ui {
         let capture = slot.clone();
         // Opened at `window_size` (the test display's size by default), so the very first frame
         // already sees it.
-        let window = cx.update(|cx| {
-            let bounds = window_size.map_or_else(
-                || gpui::Bounds::maximized(None, cx),
-                |window_size| gpui::Bounds::new(gpui::Point::default(), window_size),
-            );
-            cx.open_window(
-                gpui::WindowOptions {
-                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                move |window, cx| {
-                    let editor = cx.new(|cx| {
-                        Editor::with_env(cx, window, project, assets, None, false, None, false, env)
-                    });
-                    *capture.borrow_mut() = Some(editor.clone());
-                    cx.new(|cx| gpui_component::Root::new(editor, window, cx))
-                },
-            )
-            .expect("open the test window")
-        });
+        let build = move |window: &mut gpui::Window,
+                          cx: &mut gpui::Context<gpui_component::Root>| {
+            let editor = cx.new(|cx| {
+                Editor::with_env(cx, window, project, assets, None, false, None, false, env)
+            });
+            *capture.borrow_mut() = Some(editor.clone());
+            gpui_component::Root::new(editor, window, cx)
+        };
+        let window = if let Some(window_size) = window_size {
+            cx.open_window(window_size, build)
+        } else {
+            cx.add_window(build)
+        };
         let cx = VisualTestContext::from_window(*window, cx).into_mut();
         cx.run_until_parked();
         let editor = slot.borrow_mut().take().expect("editor was built");
