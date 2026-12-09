@@ -95,6 +95,7 @@ fn control_sequence_round_trip_source_metadata_and_trim_limits() {
                 width: 16,
                 height: 16,
                 output: Some(out_png.clone()),
+                overwrite: false,
             },
         })
         .unwrap();
@@ -277,6 +278,7 @@ fn render_pixel(handler: &mut HeadlessHandler, time: Time, out: &Path) -> [u8; 4
                 width: 16,
                 height: 16,
                 output: Some(out.to_owned()),
+                overwrite: true,
             },
         })
         .unwrap();

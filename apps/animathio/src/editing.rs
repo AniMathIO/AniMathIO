@@ -278,6 +278,27 @@ pub(crate) fn write_on_command(clip: &Clip, seconds: f64) -> Option<Command> {
     Some(Command::Batch { commands })
 }
 
+/// Turn a clip's Write on off: remove its whole `reveal` animation, exactly what
+/// [`write_on_command`] and the math dialog's Write on switch add. `None` when the
+/// clip does not write on, so there is nothing to undo.
+pub(crate) fn write_off_command(clip: &Clip) -> Option<Command> {
+    let target = animathio_core::Target::Param("reveal".into());
+    let commands = clip
+        .animations
+        .iter()
+        .find(|animation| animation.target == target)?
+        .keys
+        .keys()
+        .keys()
+        .map(|time| Command::RemoveKeyframe {
+            id: clip.id,
+            target: target.clone(),
+            time: *time,
+        })
+        .collect::<Vec<_>>();
+    (!commands.is_empty()).then_some(Command::Batch { commands })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +398,49 @@ mod tests {
         );
         history.undo(&mut project).unwrap();
         assert_eq!(project, original);
+    }
+
+    #[test]
+    fn write_off_removes_the_reveal_animation_and_no_ops_without_one() {
+        let clip = Clip::new(
+            ClipId(1),
+            ClipKind::Plugin {
+                plugin_id: "org.animathio.latex".into(),
+                params: serde_json::json!({}),
+            },
+            TimeRange::new(Time(0), Time(animathio_core::TICKS_PER_SECOND * 2)).unwrap(),
+        );
+        // A clip without a reveal animation has nothing to turn off.
+        assert!(write_off_command(&clip).is_none());
+
+        let mut project = Project::new(FrameRate::new(30, 1).unwrap());
+        Command::AddTrack {
+            track: Track::new(TrackId(1), "Math"),
+            index: 0,
+        }
+        .apply(&mut project)
+        .unwrap();
+        Command::AddClip {
+            track: TrackId(1),
+            clip,
+        }
+        .apply(&mut project)
+        .unwrap();
+        write_on_command(&project.tracks()[0].clips()[&ClipId(1)], 0.5)
+            .unwrap()
+            .apply(&mut project)
+            .unwrap();
+        let written = project.clone();
+
+        let command = write_off_command(&project.tracks()[0].clips()[&ClipId(1)]).unwrap();
+        let mut history = History::default();
+        history.execute(&mut project, &command).unwrap();
+        assert_eq!(
+            project.tracks()[0].clips()[&ClipId(1)].animations,
+            [] as [animathio_core::Animation; 0]
+        );
+        history.undo(&mut project).unwrap();
+        assert_eq!(project, written);
     }
 
     #[test]

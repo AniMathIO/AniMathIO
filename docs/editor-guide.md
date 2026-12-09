@@ -34,6 +34,23 @@ Enter inserts a newline and Escape returns to the timeline; those edits apply as
 opens this page in the browser, **Help → Report an issue** the issue tracker, and **Help → About**
 shows the running version.
 
+## Selecting and editing
+
+Click a clip in the viewer or on the timeline to select it. The inspector opens with a
+**Quick edit** section at the top: the few properties most people change for that kind of clip
+(text: content, font size, colour; LaTeX: expression, colour, size; shapes: fill, stroke and
+size; image and video: fit; math 3D: object, size, colour, camera phi/theta and the axes
+switch), followed by position, scale, rotation and opacity for every visual clip. The section
+flashes briefly with an accent outline so the eye lands on it (skipped under
+**Preferences → Reduce motion**), and the inspector scrolls to the top. Selecting the same
+clip again does not flash again. The full parameter list stays below in its usual groups, so
+nothing is lost: the quick rows are the same controls at a shorter distance. In the viewer the
+selected clip shows a small pill with its name at the top-left corner of its selection box,
+and the box itself is drawn with a dark understroke under the accent outline so it reads on
+light and dark content. Moving the pointer over a different clip draws a faint outline around
+it first, so a click lands where you expect; the outline follows the clip's real shape, not
+its bounding rectangle.
+
 ## Library
 
 The left dock has five distinct tabs. **View → Media / Elements / Titles / Effects /
@@ -484,7 +501,9 @@ press Record. Recording is off when `ANIMATHIO_AUDIO=none`.
 Drop OS media files on the pool to import assets, or on a timeline track to import
 and place them at that position. Multiple files are placed consecutively. The Plugins
 tab's **Write on…** action replaces a selected LaTeX clip's reveal animation with
-0-to-1 keyframes over a chosen duration, in one undo step. Help → Keyboard shortcuts
+0-to-1 keyframes over a chosen duration, in one undo step. The math dialog's
+**Write on** switch (below) toggles the same one-second reveal on an existing clip,
+including off again, and undoes as one step. Help → Keyboard shortcuts
 shows the registered bindings. Text fields support selection, paste and IME.
 
 ### Titles and social formats
@@ -607,8 +626,13 @@ vectors, polygons, plots, circles, ellipses and Cartesian/polar grids. Click a
 card for typed fields and a live preview, use its plus button for defaults, or
 drag it onto the timeline. Double-click an existing object to edit it. LaTeX has
 snippets, formula templates and a Write on preset. In its dialog, Color and Write on sit
-beside the source (above the palette); a window at least 960 px wide puts the Snippets and
-Templates palette in a second column, so nothing is below a scroll at 1280 × 720. See the
+beside the source (above the palette); the Write on switch works while adding and while
+editing: switching it on applies the one-second typewriter entrance and switching it off
+removes the clip's reveal animation, always in the same undo step as the rest of the
+dialog's Apply. Numeric fields are plain number fields like the Inspector's — no
+"−"/"+" stepper buttons; the arrow keys step the focused field. A window at least 960 px
+wide puts the Snippets and Templates palette in a second column, so nothing is below a
+scroll at 1280 × 720. See the
 [math workflow](architecture.md#mathematical-object-workflow) and the
 [CLI guide](cli.md) for automation equivalents.
 

@@ -62,6 +62,7 @@ mod polish_plugins;
 mod polish_retime;
 mod polish_timeline;
 mod polish_tool_panels;
+mod quick_edit;
 mod recording;
 mod timeline;
 mod workspace;

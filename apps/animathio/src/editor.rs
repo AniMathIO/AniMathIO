@@ -61,6 +61,7 @@ mod playback_glue;
 mod plugin_retry;
 mod preview_cache;
 mod project_io;
+mod quick_edit;
 mod recording;
 mod reframe;
 mod retime;
@@ -747,6 +748,9 @@ pub(crate) struct Editor {
     safe_areas: bool,
     viewer_menu_open: bool,
     closed_sections: BTreeSet<String>,
+    /// When the current selection became primary: the Inspector's Quick edit
+    /// section flashes for about a second (see `quick_edit::QUICK_EDIT_FLASH_MS`).
+    quick_edit_flash: Option<Instant>,
     audio_advanced: BTreeSet<(AudioChain, EffectId)>,
     /// Inspector window lengths for applying In / Out / Emphasis presets.
     preset_durations: animations::PresetDurations,
@@ -1198,6 +1202,7 @@ impl Editor {
             safe_areas: false,
             viewer_menu_open: false,
             closed_sections: BTreeSet::new(),
+            quick_edit_flash: None,
             audio_advanced: BTreeSet::new(),
             preset_durations: animations::PresetDurations::default(),
             preset_options: BTreeMap::new(),

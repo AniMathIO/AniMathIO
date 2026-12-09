@@ -35,6 +35,8 @@ pub(crate) struct ObjectSpec {
     pub opacity: f32,
     pub resolution: usize,
     pub mesh: bool,
+    /// Per-object Euler rotation in degrees `[rotate_x, rotate_y, rotate_z]`, applied X then Y then Z.
+    pub rotate: [f32; 3],
     /// The parsed `x_expr`, `y_expr`, `z_expr` for `object = parametric`.
     pub exprs: Option<[Expr; 3]>,
     pub u_range: [f64; 2],
@@ -136,6 +138,11 @@ fn spec(json: &Json, t: f64, i: usize) -> Result<ObjectSpec, Diagnostic> {
     };
     let resolution =
         number_field(json, field("resolution"), t, &id("resolution"))?.round() as usize;
+    let rotate = [
+        number_field(json, field("rotate_x"), t, &id("rotate_x"))?,
+        number_field(json, field("rotate_y"), t, &id("rotate_y"))?,
+        number_field(json, field("rotate_z"), t, &id("rotate_z"))?,
+    ];
     Ok(ObjectSpec {
         kind,
         center,
@@ -147,6 +154,7 @@ fn spec(json: &Json, t: f64, i: usize) -> Result<ObjectSpec, Diagnostic> {
         opacity,
         resolution,
         mesh: bool_field(json, "mesh", true),
+        rotate,
         exprs,
         u_range,
         v_range,
@@ -520,6 +528,7 @@ mod tests {
         assert_eq!(spec.opacity, 1.0);
         assert_eq!(spec.resolution, 24);
         assert!(spec.mesh);
+        assert_eq!(spec.rotate, [0.0, 0.0, 0.0]);
         assert!(spec.exprs.is_none());
         let first = rgba(COLOR, 1.0);
         assert_eq!(spec.color, first);
@@ -552,7 +561,8 @@ mod tests {
     #[test]
     fn numbers_may_be_expressions_of_t() {
         let spec = parse(
-            r#"[{ "size": "1 + t", "center_z": "2 sin(pi / 2)", "opacity": "t / 10" }]"#,
+            r#"[{ "size": "1 + t", "center_z": "2 sin(pi / 2)", "opacity": "t / 10",
+                 "rotate_x": "15 * t", "rotate_y": 30, "rotate_z": "45 * t" }]"#,
             2.0,
         )
         .expect("parses")
@@ -560,14 +570,18 @@ mod tests {
         assert_eq!(spec.size, 3.0);
         assert_eq!(spec.center, vec3(0.0, 0.0, 2.0));
         assert_eq!(spec.opacity, 0.2);
+        assert_eq!(spec.rotate, [30.0, 30.0, 90.0]);
     }
 
     #[test]
     fn values_are_clamped_like_the_flat_parameters() {
-        let spec = one(r#"[{ "size": 500, "opacity": -1, "resolution": 24.7 }]"#);
+        let spec = one(
+            r#"[{ "size": 500, "opacity": -1, "resolution": 24.7, "rotate_x": 5000, "rotate_z": -5000 }]"#,
+        );
         assert_eq!(spec.size, 100.0);
         assert_eq!(spec.opacity, 0.0);
         assert_eq!(spec.resolution, 25);
+        assert_eq!(spec.rotate, [3600.0, 0.0, -3600.0]);
     }
 
     #[test]
@@ -612,6 +626,8 @@ mod tests {
         );
         let d = error(r#"[{ "size": "1 +" }]"#);
         assert!(d.message.contains("objects[0].size"), "{}", d.message);
+        let d = error(r#"[{ "rotate_z": "1 +" }]"#);
+        assert!(d.message.contains("objects[0].rotate_z"), "{}", d.message);
         let d = error(r##"[{ "color": "#zz0000" }]"##);
         assert!(d.message.contains("objects[0].color"), "{}", d.message);
         let d = error(r#"[{ "color": [1, 2] }]"#);

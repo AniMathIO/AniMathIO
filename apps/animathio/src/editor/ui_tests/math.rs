@@ -11,6 +11,32 @@ use crate::editor::actions::{Redo, Undo};
 use crate::editor::math::MathEditor;
 use crate::editor::support::project_size;
 
+/// A minimal project with one two-second LaTeX clip (`ClipId(1)`) whose formula
+/// is `source`.
+fn latex_clip_project(source: &str) -> Project {
+    let mut project = Project::default();
+    Command::AddTrack {
+        track: Track::new(animathio_core::TrackId(1), "Math"),
+        index: 0,
+    }
+    .apply(&mut project)
+    .unwrap();
+    Command::AddClip {
+        track: animathio_core::TrackId(1),
+        clip: animathio_core::Clip::new(
+            ClipId(1),
+            animathio_core::ClipKind::Plugin {
+                plugin_id: "org.animathio.latex".into(),
+                params: serde_json::json!({"source":source,"mode":"latex","size":28.,"units":"percent","color":"#ffffff","reveal":1.}),
+            },
+            animathio_core::TimeRange::new(Time(0), Time(2000 * MS)).unwrap(),
+        ),
+    }
+    .apply(&mut project)
+    .unwrap();
+    project
+}
+
 #[gpui::test]
 fn latex_on_occupied_track_creates_a_layer(cx: &mut TestAppContext) {
     if !require_plugins("latex_on_occupied_track_creates_a_layer") {
@@ -155,6 +181,105 @@ fn write_on_dialog_validates_duration_before_enter_applies(cx: &mut TestAppConte
     dialog_ready(&mut ui);
     assert!(ui.cx.debug_bounds("write-duration").is_none());
     assert!(!ui.read(|e| e.find_clip(ClipId(1)).unwrap().animations.is_empty()));
+    ui.dispatch(Undo);
+    assert_eq!(ui.read(|e| e.project.clone()), before);
+}
+
+#[gpui::test]
+fn math_edit_dialog_shows_the_write_on_switch_without_plugins(cx: &mut TestAppContext) {
+    // The typeset preview fails without plugins, but the form still renders: the
+    // switch must show for an existing clip too, not only while adding.
+    let mut ui = Ui::open(cx, latex_clip_project("x"), BTreeMap::new());
+    ui.update(|e, window, cx| {
+        e.select_only(ClipId(1), cx);
+        e.open_math(MathObjectKind::Latex, Some(ClipId(1)), window, cx);
+    });
+    dialog_ready(&mut ui);
+    assert!(ui.cx.debug_bounds("math-write-on").is_some());
+}
+
+#[gpui::test]
+fn math_edit_dialog_toggles_write_on_off_in_one_undo_step(cx: &mut TestAppContext) {
+    if !require_plugins("math_edit_dialog_toggles_write_on_off_in_one_undo_step") {
+        return;
+    }
+    let mut project = latex_clip_project("x");
+    // The clip writes on, as if the user had picked Write on when adding it.
+    crate::editing::write_on_command(&project.tracks()[0].clips()[&ClipId(1)], 1.)
+        .unwrap()
+        .apply(&mut project)
+        .unwrap();
+    let written = project.clone();
+    let mut ui = Ui::open(cx, project, BTreeMap::new());
+    ui.update(|e, window, cx| {
+        e.select_only(ClipId(1), cx);
+        e.open_math(MathObjectKind::Latex, Some(ClipId(1)), window, cx);
+    });
+    dialog_ready(&mut ui);
+    ui.settle();
+    // Click the switch (starts checked) to turn Write on off, then Apply.
+    let switch = ui
+        .cx
+        .debug_bounds("math-write-on")
+        .expect("write on switch rendered");
+    ui.click(switch.center(), gpui::Modifiers::default());
+    let apply = ui.cx.debug_bounds("math-apply").expect("apply button");
+    ui.click(apply.center(), gpui::Modifiers::default());
+    ui.settle();
+    ui.read(|e| {
+        assert_eq!(
+            e.find_clip(ClipId(1)).expect("clip").animations,
+            [] as [animathio_core::Animation; 0]
+        );
+    });
+    // The parameter edit and the keyframe removal undo together as one step.
+    ui.dispatch(Undo);
+    ui.read(|e| {
+        let animation = &e.find_clip(ClipId(1)).expect("clip").animations[0];
+        assert_eq!(animation.keys.keys().len(), 2);
+    });
+    assert_eq!(ui.read(|e| e.project.clone()), written);
+}
+
+#[gpui::test]
+fn math_edit_dialog_toggles_write_on_on_for_a_plain_clip(cx: &mut TestAppContext) {
+    if !require_plugins("math_edit_dialog_toggles_write_on_on_for_a_plain_clip") {
+        return;
+    }
+    let before = latex_clip_project("x");
+    let mut ui = Ui::open(cx, before.clone(), BTreeMap::new());
+    ui.update(|e, window, cx| {
+        e.select_only(ClipId(1), cx);
+        e.open_math(MathObjectKind::Latex, Some(ClipId(1)), window, cx);
+    });
+    dialog_ready(&mut ui);
+    ui.settle();
+    // Click the switch (starts unchecked) to turn Write on on, then Apply: the
+    // same one-second typewriter entrance the Add dialog applies.
+    let switch = ui
+        .cx
+        .debug_bounds("math-write-on")
+        .expect("write on switch rendered");
+    ui.click(switch.center(), gpui::Modifiers::default());
+    let apply = ui.cx.debug_bounds("math-apply").expect("apply button");
+    ui.click(apply.center(), gpui::Modifiers::default());
+    ui.settle();
+    ui.read(|e| {
+        let animation = &e.find_clip(ClipId(1)).expect("clip").animations[0];
+        assert_eq!(
+            animation.target,
+            animathio_core::Target::Param("reveal".into())
+        );
+        let keys = animation.keys.keys();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[&Time(0)].value.as_number(), Some(0.));
+        assert_eq!(
+            keys[&Time(animathio_core::TICKS_PER_SECOND)]
+                .value
+                .as_number(),
+            Some(1.)
+        );
+    });
     ui.dispatch(Undo);
     assert_eq!(ui.read(|e| e.project.clone()), before);
 }

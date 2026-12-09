@@ -5,6 +5,7 @@
 //! Installing, enabling and removing plugins is deliberately not part of the control protocol:
 //! those are user actions in the editor and the CLI (`animathio-cli plugins ...`).
 
+use animathio_plugin_api::{InspectorParam, PluginKind};
 use animathio_plugin_host::{CommunityStore, PluginHost};
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +109,116 @@ pub fn plugins_listing(
     plugins.sort_by(|a, b| a.id.cmp(&b.id));
     PluginsListing {
         community_enabled,
+        plugins,
+    }
+}
+
+/// One typed field of a math-panel object kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MathObjectFieldInfo {
+    /// Field key passed in `fields` when adding a math object.
+    pub id: String,
+    /// Human-readable label with units.
+    pub label: String,
+    /// True for finite numeric fields; false for text/expression fields.
+    pub numeric: bool,
+    /// Default value when omitted.
+    pub default: String,
+}
+
+/// One typed object kind from the Math panel (`add_math_object`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MathObjectKindInfo {
+    /// Kind identifier (`latex`, `text`, `point`, ...).
+    pub kind: crate::MathObjectKind,
+    /// Display name.
+    pub label: String,
+    /// Default hex color (`#RRGGBB`).
+    pub default_color: String,
+    /// Editable fields for this kind.
+    pub fields: Vec<MathObjectFieldInfo>,
+}
+
+/// One loaded element plugin (`clip-source` or `raster-source`) and its parameter schema.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElementPluginInfo {
+    /// Plugin identifier (e.g. `org.animathio.math-3d`).
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Plugin manifest description.
+    pub description: String,
+    /// Execution kinds (`clip-source` or `raster-source`).
+    pub kinds: Vec<String>,
+    /// Inspector parameter schema exposed by the plugin.
+    pub params: Vec<InspectorParam>,
+}
+
+/// Answer of `elements.list`: typed math objects plus loaded element plugins.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElementKindsListing {
+    /// Typed object kinds from the Math panel (`add_math_object`).
+    pub math_objects: Vec<MathObjectKindInfo>,
+    /// Loaded `clip-source` and `raster-source` plugins with their parameter schemas.
+    pub plugins: Vec<ElementPluginInfo>,
+}
+
+/// Build the library element inventory from `host`.
+#[must_use]
+pub fn element_kinds_listing(host: Option<&PluginHost>) -> ElementKindsListing {
+    let math_objects = crate::MathObjectKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let draft = crate::MathObjectDraft::new(kind);
+            let fields = draft
+                .specs()
+                .into_iter()
+                .map(|field| MathObjectFieldInfo {
+                    id: field.id.to_owned(),
+                    label: field.label.to_owned(),
+                    numeric: field.numeric,
+                    default: field.default.to_owned(),
+                })
+                .collect();
+            MathObjectKindInfo {
+                kind,
+                label: kind.label().to_owned(),
+                default_color: draft.color,
+                fields,
+            }
+        })
+        .collect();
+    let mut plugins = Vec::new();
+    if let Some(host) = host {
+        for id in host.loaded_plugin_ids() {
+            let Some(plugin) = host.get_plugin(&id) else {
+                continue;
+            };
+            if !plugin
+                .manifest
+                .kinds
+                .iter()
+                .any(|k| matches!(k, PluginKind::ClipSource | PluginKind::RasterSource))
+            {
+                continue;
+            }
+            plugins.push(ElementPluginInfo {
+                id,
+                name: plugin.manifest.name.clone(),
+                description: plugin.manifest.description.clone(),
+                kinds: plugin
+                    .manifest
+                    .kinds
+                    .iter()
+                    .map(|k| k.as_str().to_owned())
+                    .collect(),
+                params: plugin.inspector_schema.params.clone(),
+            });
+        }
+    }
+    plugins.sort_by(|a, b| a.id.cmp(&b.id));
+    ElementKindsListing {
+        math_objects,
         plugins,
     }
 }
