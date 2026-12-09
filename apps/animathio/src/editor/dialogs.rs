@@ -979,7 +979,8 @@ impl Editor {
         front: bool,
         cx: &mut Context<Self>,
     ) {
-        let toast = if front {
+        // A front job only starts now when nothing else is running.
+        let toast = if front && self.export_queue.running().is_none() {
             let name = spec
                 .params
                 .output

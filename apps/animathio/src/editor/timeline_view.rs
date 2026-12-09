@@ -16,7 +16,11 @@ impl Editor {
         if let Some(drag) = &self.keyframe_drag {
             return format!(
                 "Keyframe at {}",
-                timecode::format_timecode(drag.current, rate)
+                // Keyframes are clip-local; show project time like the ruler.
+                timecode::format_timecode(
+                    Time(drag.clip_start.0.saturating_add(drag.current.0)),
+                    rate
+                )
             );
         }
         if let Some(TimelineGesture::Drag(drag)) = &self.gesture {
