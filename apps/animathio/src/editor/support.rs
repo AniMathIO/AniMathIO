@@ -141,6 +141,16 @@ pub(super) fn paint_timeline(
             paint_clip(bounds, &layout, clip, &snapshot.waveform_paths, window, cx);
         });
     }
+    // Expanded clips' per-property keyframe panels paint over the tracks below them.
+    for clip in snapshot
+        .clips
+        .iter()
+        .filter(|clip| !ruler_part && !clip.keyframe_rows.is_empty())
+    {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            paint_keyframe_rows(bounds, &layout, clip, window, cx);
+        });
+    }
     for transition in snapshot.transitions.iter().filter(|_| !ruler_part) {
         paint_transition(bounds, &layout, transition, window, cx);
     }
@@ -369,21 +379,52 @@ pub(super) fn paint_clip(
         let icon_bounds = Bounds::new(point(lx + px(7.0), y0 + px(5.5)), size(px(12.0), px(12.0)));
         paint_icon(clip.icon, icon_bounds, cx.theme().foreground, window, cx);
         let warned = clip.effect_warning && x1 - x0 > px(64.0);
+        // A keyed clip gets a disclosure triangle for its per-property keyframe rows:
+        // pointing right while collapsed, down while the rows are expanded.
+        let keyed = clip.selected && !clip.keyframes.is_empty() && x1 - x0 > px(48.0);
         if warned {
             // Missing or failed effect plugin: amber badge beside the kind icon.
-            let badge = Bounds::new(point(lx + px(23.0), y0 + px(2.0)), size(px(16.0), px(14.0)));
+            let badge_x = if keyed { 36.0 } else { 23.0 };
+            let badge = Bounds::new(
+                point(lx + px(badge_x), y0 + px(2.0)),
+                size(px(16.0), px(14.0)),
+            );
             window.paint_quad(fill(badge, style::hex(colors::WARNING)).corner_radii(px(4.0)));
             paint_icon(
                 IconName::TriangleAlert,
-                Bounds::new(point(lx + px(25.0), y0 + px(5.5)), size(px(12.0), px(12.0))),
+                Bounds::new(
+                    point(lx + px(badge_x + 2.0), y0 + px(5.5)),
+                    size(px(12.0), px(12.0)),
+                ),
                 style::hex(colors::BG),
                 window,
                 cx,
             );
         }
+        if keyed {
+            paint_disclosure(
+                point(lx + px(27.5), y0 + px(11.5)),
+                !clip.keyframe_rows.is_empty(),
+                style::hex(colors::TEXT_SECONDARY),
+                window,
+            );
+        }
         if !clip.label.is_empty() {
-            let label_x = lx + px(if warned { 44.0 } else { 22.0 });
-            let label = clip_label_bounds(bounds, layout, clip, block, label_x, window.rem_size());
+            let label_x = if keyed {
+                if warned { 58.0 } else { 36.0 }
+            } else if warned {
+                44.0
+            } else {
+                22.0
+            };
+            let label = clip_label_bounds(
+                bounds,
+                layout,
+                clip,
+                block,
+                lx + px(label_x),
+                window.rem_size(),
+            );
             paint_clip_name_and_duration(
                 &clip.label,
                 layout
@@ -421,25 +462,174 @@ pub(super) fn paint_clip(
         } else {
             colors::TEXT
         };
-        for (half, color) in [(KEYFRAME_OUTLINE_HALF, colors::BG), (px(4.0), color)] {
-            let mut diamond = gpui::PathBuilder::fill();
-            diamond.add_polygon(
-                &[
-                    point(kx, cy - half),
-                    point(kx + half, cy),
-                    point(kx, cy + half),
-                    point(kx - half, cy),
-                ],
-                true,
+        paint_diamond(kx, cy, color, window);
+    }
+}
+
+/// One keyframe diamond: an 8 px rotated square with a BG outline, filled `color`.
+pub(super) fn paint_diamond(kx: Pixels, cy: Pixels, color: u32, window: &mut Window) {
+    for (half, fill_color) in [(KEYFRAME_OUTLINE_HALF, colors::BG), (px(4.0), color)] {
+        let mut diamond = gpui::PathBuilder::fill();
+        diamond.add_polygon(
+            &[
+                point(kx, cy - half),
+                point(kx + half, cy),
+                point(kx, cy + half),
+                point(kx - half, cy),
+            ],
+            true,
+        );
+        if let Ok(path) = diamond.build() {
+            window.paint_path(path, style::hex(fill_color));
+        }
+    }
+}
+
+/// The disclosure triangle for a keyed clip's per-property keyframe rows: pointing right
+/// while collapsed, down while expanded.
+pub(super) fn paint_disclosure(
+    center: Point<Pixels>,
+    expanded: bool,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let (x, y) = (center.x, center.y);
+    let tip = if expanded { px(4.5) } else { px(4.0) };
+    let corners = if expanded {
+        [
+            point(x - px(4.5), y - px(1.0)),
+            point(x + px(4.5), y - px(1.0)),
+            point(x, y + tip),
+        ]
+    } else {
+        [
+            point(x - px(1.0), y - tip),
+            point(x + tip, y),
+            point(x - px(1.0), y + tip),
+        ]
+    };
+    let mut triangle = gpui::PathBuilder::fill();
+    triangle.add_polygon(&corners, true);
+    if let Ok(path) = triangle.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// The expanded clip's per-property keyframe panel: one thin labelled row per animated
+/// property, its diamonds at their times (a drag already applied). Painted after every
+/// clip, so the panel hangs over the tracks below like a popover.
+pub(super) fn paint_keyframe_rows(
+    bounds: Bounds<Pixels>,
+    layout: &TimelineLayout,
+    clip: &ClipPaint,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some((x0, y0, x1, y1)) = keyframe_rows_rect(
+        layout,
+        clip.row,
+        clip.start,
+        clip.end,
+        clip.keyframe_rows.len(),
+    ) else {
+        return;
+    };
+    let panel = Bounds::from_corners(
+        point(bounds.left() + px(x0), bounds.top() + px(y0)),
+        point(bounds.left() + px(x1), bounds.top() + px(y1)),
+    );
+    let radius = px(style::radius::CLIP);
+    window.paint_quad(fill(panel, cx.theme().popover).corner_radii(radius));
+    window.paint_quad(
+        outline(panel, style::hex(colors::BORDER), BorderStyle::Solid).corner_radii(radius),
+    );
+    let label_font = font(cx.theme().font_family.clone());
+    let label_right = bounds.left() + px(x0 + KEYFRAME_ROWS_LABEL_WIDTH);
+    for (index, row) in clip.keyframe_rows.iter().enumerate() {
+        let cy = bounds.top() + px(keyframe_row_center_y(y0, index));
+        let lane = Bounds::new(
+            point(bounds.left() + px(x0 + 4.0), cy - px(0.5)),
+            size(px(x1 - x0 - 8.0), px(1.0)),
+        );
+        window.paint_quad(fill(lane, style::tint(colors::ACCENT, style::Alpha::Edge)));
+        if !row.label.is_empty() {
+            paint_empty_lane_label(
+                &row.label,
+                point(bounds.left() + px(x0 + 6.0), cy - px(8.0)),
+                label_right,
+                label_font.clone(),
+                window,
+                cx,
             );
-            if let Ok(path) = diamond.build() {
-                window.paint_path(path, style::hex(color));
-            }
+        }
+        for keyframe in &row.keys {
+            let kx = bounds.left() + px(timeline::time_to_x(layout, keyframe.time));
+            let color = if keyframe.selected {
+                colors::ACCENT
+            } else {
+                colors::TEXT
+            };
+            paint_diamond(kx, cy, color, window);
         }
     }
 }
 
 pub(super) const KEYFRAME_OUTLINE_HALF: Pixels = px(5.0);
+
+/// Height of one per-property keyframe row under an expanded clip.
+pub(super) const KEYFRAME_ROW_HEIGHT: f32 = 18.0;
+/// Padding above the first and below the last row of the per-property panel.
+pub(super) const KEYFRAME_PANEL_PAD: f32 = 3.0;
+/// Gap between a clip block's bottom edge and its per-property panel.
+pub(super) const KEYFRAME_ROWS_GAP: f32 = 2.0;
+/// Narrowest per-property panel: a short clip still fits its property labels.
+pub(super) const KEYFRAME_ROWS_MIN_WIDTH: f32 = 150.0;
+/// Horizontal space for a property label inside the per-property panel.
+pub(super) const KEYFRAME_ROWS_LABEL_WIDTH: f32 = 108.0;
+
+/// Canvas-relative rectangle of a clip's expanded per-property keyframe panel: the clip
+/// block's span (never narrower than [`KEYFRAME_ROWS_MIN_WIDTH`]) hanging
+/// [`KEYFRAME_ROWS_GAP`] below the block, one [`KEYFRAME_ROW_HEIGHT`] row per property.
+/// Painting and hit-testing share this geometry, as `(x0, y0, x1, y1)`. Invisible clips
+/// have no panel, so a fully scrolled-out clip leaves no clamped leftovers on screen.
+pub(super) fn keyframe_rows_rect(
+    layout: &TimelineLayout,
+    row: usize,
+    start: Time,
+    end: Time,
+    row_count: usize,
+) -> Option<(f32, f32, f32, f32)> {
+    if row_count == 0 || !timeline::visible_span(layout, start, end) {
+        return None;
+    }
+    let block_bottom = layout.ruler_height + (row + 1) as f32 * layout.row_height - 3.0;
+    let x0 = timeline::time_to_x(layout, start).max(0.0);
+    let x1 = timeline::time_to_x(layout, end).max(x0 + KEYFRAME_ROWS_MIN_WIDTH);
+    let y0 = block_bottom + KEYFRAME_ROWS_GAP;
+    let y1 = y0 + KEYFRAME_PANEL_PAD * 2.0 + row_count as f32 * KEYFRAME_ROW_HEIGHT;
+    Some((x0, y0, x1, y1))
+}
+
+/// Canvas-relative y of the centre of panel row `index` when the panel starts at `y0`.
+pub(super) fn keyframe_row_center_y(panel_y0: f32, index: usize) -> f32 {
+    panel_y0 + KEYFRAME_PANEL_PAD + (index as f32 + 0.5) * KEYFRAME_ROW_HEIGHT
+}
+
+/// The row label for an animated target: the inspector's transform names, or the named
+/// parameter (gain shown as the inspector's "Gain"), or an effect parameter's own name.
+pub(super) fn keyframe_target_label(target: &Target) -> String {
+    match target {
+        Target::Transform(TransformProperty::X) => "Position X".into(),
+        Target::Transform(TransformProperty::Y) => "Position Y".into(),
+        Target::Transform(TransformProperty::ScaleX) => "Scale X".into(),
+        Target::Transform(TransformProperty::ScaleY) => "Scale Y".into(),
+        Target::Transform(TransformProperty::Rotation) => "Rotation".into(),
+        Target::Transform(TransformProperty::Opacity) => "Opacity".into(),
+        Target::Param(name) if name == "gain" => "Gain".into(),
+        Target::Param(name) => name.clone(),
+        Target::Effect { param, .. } => param.clone(),
+    }
+}
 
 pub(super) fn clip_block_bounds(
     timeline: Bounds<Pixels>,

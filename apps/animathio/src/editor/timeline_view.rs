@@ -227,6 +227,12 @@ impl Editor {
             cx.notify();
             return;
         }
+        // The disclosure triangle toggles the clip's per-property keyframe rows before
+        // any keyframe lane hit: it sits in the label row, away from the diamonds.
+        if !edge_tool && let Some(clip_id) = self.hit_disclosure(&layout, x, y) {
+            self.toggle_keyframe_rows(clip_id, cx);
+            return;
+        }
         if !edge_tool && let Some(selection) = self.hit_keyframe(&layout, x, y) {
             let clip = self.find_clip(selection.clip_id).cloned();
             self.select_only(selection.clip_id, cx);
@@ -389,6 +395,11 @@ impl Editor {
         x: f32,
         y: f32,
     ) -> Option<KeyframeSelection> {
+        // The expanded per-property rows hang below the clip block, over the tracks
+        // underneath, so they are hit-tested before the shared lane.
+        if let Some(selection) = self.hit_property_row(layout, x, y) {
+            return Some(selection);
+        }
         let selected = self.selected?;
         if y < layout.ruler_height || self.selected_ids().len() > 1 {
             return None;
@@ -425,6 +436,96 @@ impl Editor {
             }
         }
         found
+    }
+
+    /// The keyframe under a canvas-relative point in the selected clip's expanded
+    /// per-property rows. Only a point inside the panel (below the clip block) counts;
+    /// within a row the nearest diamond wins, the same ±6 px as the shared lane.
+    fn hit_property_row(
+        &self,
+        layout: &TimelineLayout,
+        x: f32,
+        y: f32,
+    ) -> Option<KeyframeSelection> {
+        let selected = self.selected?;
+        if self.selected_ids().len() > 1 || !self.expanded_keyframes.contains(&selected) {
+            return None;
+        }
+        let (row, clip) = timeline::display_tracks(&self.project)
+            .into_iter()
+            .enumerate()
+            .find_map(|(row, track)| track.clips().get(&selected).map(|clip| (row, clip)))?;
+        let keyed: Vec<_> = clip
+            .animations
+            .iter()
+            .filter(|animation| !animation.keys.keys().is_empty())
+            .collect();
+        let (x0, y0, x1, y1) =
+            keyframe_rows_rect(layout, row, clip.range.start, clip.range.end, keyed.len())?;
+        if x < x0 || x > x1 || y < y0 || y > y1 {
+            return None;
+        }
+        let mut found = None;
+        let mut best = f32::MAX;
+        for (index, animation) in keyed.iter().enumerate() {
+            let cy = keyframe_row_center_y(y0, index);
+            for local in animation.keys.keys().keys() {
+                let kx = timeline::time_to_x(layout, Time(clip.range.start.0 + local.0));
+                let distance = (x - kx).abs().max((y - cy).abs());
+                if distance <= 6.0 && distance < best {
+                    best = distance;
+                    found = Some(KeyframeSelection {
+                        clip_id: selected,
+                        target: animation.target.clone(),
+                        time: *local,
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    /// The selected clip's disclosure triangle under a canvas-relative point, when it
+    /// paints one: keyed, alone in the selection, wide enough and on screen. The triangle
+    /// sits in the label row after the kind icon.
+    pub(super) fn hit_disclosure(&self, layout: &TimelineLayout, x: f32, y: f32) -> Option<ClipId> {
+        let selected = self.selected?;
+        if self.selected_ids().len() > 1 {
+            return None;
+        }
+        let (row, clip) = timeline::display_tracks(&self.project)
+            .into_iter()
+            .enumerate()
+            .find_map(|(row, track)| track.clips().get(&selected).map(|clip| (row, clip)))?;
+        if clip
+            .animations
+            .iter()
+            .all(|animation| animation.keys.keys().is_empty())
+        {
+            return None;
+        }
+        let x0 = timeline::time_to_x(layout, clip.range.start);
+        let width = timeline::time_to_x(layout, clip.range.end) - x0;
+        if width < 48.0 || !timeline::visible_span(layout, clip.range.start, clip.range.end) {
+            return None;
+        }
+        let block_top = layout.ruler_height + row as f32 * layout.row_height + 3.0;
+        // The painted triangle is ~9 px at (lx + 27.5, block_top + 11.5); a generous
+        // band around it makes the small target easy to hit.
+        (x >= x0.max(0.0) + 21.0
+            && x <= x0.max(0.0) + 35.0
+            && y >= block_top + 2.0
+            && y <= block_top + 20.0)
+            .then_some(selected)
+    }
+
+    /// Show or hide a clip's per-property keyframe rows. View state only: the set is
+    /// never saved with the project, and a collapsed clip is the default.
+    pub(super) fn toggle_keyframe_rows(&mut self, clip_id: ClipId, cx: &mut Context<Self>) {
+        if !self.expanded_keyframes.remove(&clip_id) {
+            self.expanded_keyframes.insert(clip_id);
+        }
+        cx.notify();
     }
 
     pub(super) fn on_timeline_mouse_move(
@@ -1037,6 +1138,45 @@ impl Editor {
                         }
                     }
                 }
+                // Per-property rows, only for the selected clip while its rows are
+                // expanded; a key being dragged moves in its own property's row.
+                let mut keyframe_rows = Vec::new();
+                if single
+                    && self.selected == Some(clip.id)
+                    && self.expanded_keyframes.contains(&clip.id)
+                {
+                    for animation in &clip.animations {
+                        let mut keys = Vec::new();
+                        for local in animation.keys.keys().keys() {
+                            let time = if let Some(drag) = &self.keyframe_drag
+                                && drag.clip_id == clip.id
+                                && drag.target == animation.target
+                                && drag.origin == *local
+                            {
+                                drag.current
+                            } else {
+                                *local
+                            };
+                            keys.push(KeyframePaint {
+                                time: Time(clip.range.start.0 + time.0),
+                                selected: self.selected_keyframe.as_ref().is_some_and(
+                                    |selection| {
+                                        selection.clip_id == clip.id
+                                            && selection.target == animation.target
+                                            && selection.time == time
+                                    },
+                                ),
+                            });
+                        }
+                        if keys.is_empty() {
+                            continue;
+                        }
+                        keyframe_rows.push(KeyframeRowPaint {
+                            label: keyframe_target_label(&animation.target).into(),
+                            keys,
+                        });
+                    }
+                }
                 let ramp_lane = single && self.selected == Some(clip.id) && !clip.time_map.hold;
                 let ramp_keys = if ramp_lane {
                     self.ramp_paints(clip, start)
@@ -1126,6 +1266,7 @@ impl Editor {
                     kind: clip.kind.clone(),
                     icon: icons::kind_icon(&clip.kind),
                     keyframes,
+                    keyframe_rows,
                     ramp_keys,
                     ramp_lane,
                     waveform,

@@ -436,6 +436,12 @@ struct KeyframePaint {
     selected: bool,
 }
 
+/// One per-property keyframe row of an expanded clip: the property's name and its keys.
+struct KeyframeRowPaint {
+    label: SharedString,
+    keys: Vec<KeyframePaint>,
+}
+
 /// A speed-ramp key as painted: timeline position (any drag applied) and speed.
 struct RampKeyPaint {
     time: Time,
@@ -460,6 +466,8 @@ struct ClipPaint {
     kind: animathio_core::ClipKind,
     icon: IconName,
     keyframes: Vec<KeyframePaint>,
+    /// Per-property keyframe rows, only for the selected clip while expanded.
+    keyframe_rows: Vec<KeyframeRowPaint>,
     /// Speed-ramp handles, for the selected clip when it has speed keys.
     ramp_keys: Vec<RampKeyPaint>,
     /// The clip is the one selected clip, so the speed lane (100% guide) is drawn.
@@ -689,6 +697,9 @@ pub(crate) struct Editor {
     last_export_tick: Instant,
     keyframe_drag: Option<KeyframeDrag>,
     selected_keyframe: Option<KeyframeSelection>,
+    /// Clips whose per-property keyframe rows are expanded on the timeline. View state
+    /// only: never saved with the project.
+    expanded_keyframes: BTreeSet<ClipId>,
     error: Option<String>,
     error_sequence: u64,
     last_error: Option<String>,
@@ -1150,6 +1161,7 @@ impl Editor {
             last_export_tick: Instant::now(),
             keyframe_drag: None,
             selected_keyframe: None,
+            expanded_keyframes: BTreeSet::new(),
             error,
             error_sequence: 0,
             last_error: None,

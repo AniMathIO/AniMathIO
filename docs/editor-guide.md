@@ -402,6 +402,11 @@ names how many properties key automatically and carries clip-wide previous/next 
 `[` and `]` jump between the selected clip's keyframes from the timeline, viewer or inspector, and
 the Animations section sits above Speed and Effects. The timeline draws a lane line through the
 selected clip's keyframe diamonds, and dragging a keyframe shows its time in the header readout.
+A keyed clip also grows a small disclosure triangle beside its name (pointing right collapsed,
+down expanded): expanding it opens one thin row per animated property under the clip, labelled
+Position X, Rotation, Opacity, a parameter or effect name, with that property's diamonds at their
+times. Clicking or dragging a diamond in a row works on that property exactly like the shared
+lane; expansion is remembered per clip for the session and is never saved into the project.
 
 ![Inspector keyframe diamonds with previous/next arrows and the Auto-keying bar](../docs/screenshots/editor-keyframe-inspector.png)
 
