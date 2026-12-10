@@ -64,33 +64,36 @@ AniMathIO headless CPU renderer
 Usage: animathio-cli <COMMAND>
 
 Commands:
-  set-clip-speed  Change a clip's speed/reverse/ramp, preserving its source interval and linked audio
-  freeze-frame    Insert a frame hold at the playhead and ripple trailing clips
-  math-objects    List or add typed objects from the editor Math panel
-  templates       List the bundled project templates
-  new             Create a project from a bundled template
-  render          Render one frame to PNG
-  render-seq      Render [from, to) frame indices to `frame_000000.png`, etc
-  export          Export an offline video: H.264 + AAC MP4 or VP9 + Opus `WebM`
-  validate        Check model invariants and all asset content hashes
-  import-media    Import media into a new project, including linked companion audio
-  media-fit       Set one image/video clip's fit and save an edited project archive
-  import-v1       Convert a v1 `.animathio` project to a `.amio` archive
-  import-manim    Convert a Manim Community scene script to a `.amio` archive
-  animations      List or apply animation presets from the loaded animation-preset plugins
-  plugins         Install, enable, disable and remove community plugins, and switch them on or off
-  transcribe      Transcribe speech locally (no cloud) and write SRT/WebVTT or add subtitle clips
-  autocut         Propose or apply silence and optional filler cuts as one ripple edit
-  learn-noise     Learn a denoise profile from a noise-only timeline interval
-  duck            Lower music under speech with gain keyframes, as one undoable edit
-  markers         List, add or remove timeline markers
-  beats           Detect tempo and beats offline; optionally add markers at the beats
-  scenes          Detect hard scene changes, split clips or add markers
-  reframe         Reframe video to portrait or square with offline subject tracking
-  models          List or download the local Whisper speech models
-  new-sample      Write a three-second animated image/text/shape demo archive
-  mcp             Run an MCP stdio server: connects to a running editor, or drives a project file headlessly when `--project` is given
-  help            Print this message or the help of the given subcommand(s)
+  set-clip-speed      Change a clip's speed/reverse/ramp, preserving its source interval and linked audio
+  freeze-frame        Insert a frame hold at the playhead and ripple trailing clips
+  math-objects        List or add typed objects from the editor Math panel
+  add-math-3d         Add a 3D math scene (org.animathio.math-3d) on a free visual layer and save
+  templates           List the bundled project templates
+  new                 Create a project from a bundled template
+  render              Render one frame to PNG
+  render-seq          Render [from, to) frame indices to `frame_000000.png`, etc
+  export              Export an offline video: H.264 + AAC MP4 or VP9 + Opus `WebM`
+  validate            Check model invariants and all asset content hashes
+  import-media        Import media into a new project, including linked companion audio
+  media-fit           Set one image/video clip's fit and save an edited project archive
+  import-v1           Convert a v1 `.animathio` project to a `.amio` archive
+  import-manim        Convert a Manim Community scene script to a `.amio` archive
+  animations          List or apply animation presets from the loaded animation-preset plugins
+  plugins             Install, enable, disable and remove community plugins, and switch them on or off
+  transcribe          Transcribe speech locally (no cloud) and write SRT/WebVTT or add subtitle clips
+  subtitles           Import SRT/WebVTT files, export subtitle tracks or restyle captions
+  autocut             Propose or apply silence and optional filler cuts as one ripple edit
+  learn-noise         Learn a denoise profile from a noise-only timeline interval
+  duck                Lower music under speech with gain keyframes, as one undoable edit
+  markers             List, add or remove timeline markers
+  beats               Detect tempo and beats offline; optionally add markers at the beats
+  sync-cuts-to-beats  Sync the selected clips' cut points to beats or markers as one batch, and save
+  scenes              Detect hard scene changes, split clips or add markers
+  reframe             Reframe video to portrait or square with offline subject tracking
+  models              List or download the local Whisper speech models
+  new-sample          Write a three-second animated image/text/shape demo archive
+  mcp                 Run an MCP stdio server: connects to a running editor, or drives a project file headlessly when `--project` is given
+  help                Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help     Print help
@@ -530,6 +533,26 @@ animathio-cli transcribe lesson.amio --language de --output lesson-subtitled.ami
 animathio-cli transcribe lesson.amio --style karaoke --position middle -o lesson-captions.amio
 ```
 
+## `subtitles`
+
+Subtitle clips without speech recognition. `import` turns an `.srt`/`.vtt` file into
+caption clips on a new `Subtitles` track (`--offset` shifts the cues, e.g. `-0.5`) with
+the same `--style`, `--position`, `--accent` and `--max-words` caption look flags as
+`transcribe`; `export` writes a subtitle track back as SRT/WebVTT to stdout or `--output`
+(a `.vtt`/`.srt` extension picks the format); `style` restyles existing captions
+(default: every `Subtitles*` track). `import` and `style` save atomically to the input,
+or to `--output`, and protect existing files unless `--overwrite` is passed.
+
+```sh
+animathio-cli subtitles lesson.amio import captions.srt -o subtitled.amio
+animathio-cli subtitles lesson.amio export \
+  --format vtt -o captions.vtt
+animathio-cli subtitles lesson.amio style \
+  --style karaoke -o restyled.amio
+```
+
+For speech-to-subtitles see `transcribe`.
+
 ## `markers`
 
 List, add or remove timeline markers (named, coloured points or ranges on the ruler;
@@ -614,6 +637,24 @@ Options:
   -h, --help                           Print help
 ```
 <!-- /help:beats -->
+
+## `sync-cuts-to-beats`
+
+Sync the selected clips' cut points to the detected beats or to the timeline markers, as
+one batch: `--mode snap` moves existing cut points (clip edges) to the nearest target
+within `--max-shift` as roll edits, `--mode split` cuts each selected clip into segments
+at the targets inside it (at least `--min-segment` long). `--source` picks the targets:
+`beats` (analysed like the `beats` subcommand, with `--analyze-clip`/`--analyze-track`,
+`--min-bpm`/`--max-bpm` and `--bpm`), `markers`, or `both`; `--every` and
+`--downbeats-only` select the beat subset and `--no-frame-align` edits on the exact
+target times instead of the frame grid. Edits that would overlap, collapse a clip or
+touch a locked track are skipped and reported. Saves atomically to the input, or to
+`--output`, and prints the applied edits as JSON.
+
+```sh
+animathio-cli sync-cuts-to-beats song.amio --clip 1 --clip 2 --source beats -o synced.amio
+animathio-cli sync-cuts-to-beats rough-cut.amio --clip 10 --source markers --mode split -o cut.amio
+```
 
 ## `models`
 
@@ -1044,6 +1085,23 @@ Kinds: `latex`, `text`, `point`, `line`, `vector`, `polygon`, `plot`, `circle`,
 Write on uses the animation plugin's typewriter entrance preset and is available
 for LaTeX. Parametric curves are deferred; plots currently use the graph plugin's
 function-of-X expression language.
+
+## `add-math-3d`
+
+Adds an `org.animathio.math-3d` scene clip on a free visual layer and saves the archive:
+spheres, cubes, tori, cylinders, cones and parametric surfaces (`--object`), a
+multi-object scene via `--objects` (a JSON array of up to 16 specs), 3D axes
+(`--x-range`/`--y-range`/`--z-range`, `--axis-labels`), vectors (`--vectors`) and an
+orbit camera (`--phi`, `--theta`, `--spin`, `--zoom`, `--focal-distance`). `--start` and
+`--duration` place the clip; numeric ranges and `#RRGGBB[AA]` colors are validated
+before anything is written. Needs the bundled math-3d plugin (`ANIMATHIO_PLUGIN_DIR`);
+the same plugin renders the clip in exports.
+
+```sh
+animathio-cli add-math-3d lesson.amio --object torus --phi 40 --zoom 1.5 -o torus.amio
+animathio-cli add-math-3d lesson.amio --objects '[{"object":"sphere","center_x":-1},{"object":"cube"}]' -o scene.amio
+animathio-cli add-math-3d lesson.amio --object parametric --z-expr '0.5 sin(u) cos(v)' -o surface.amio
+```
 
 ## `learn-noise`
 
