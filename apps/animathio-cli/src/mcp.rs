@@ -635,6 +635,97 @@ pub(crate) struct AddKeyframe {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub(crate) struct RemoveKeyframeArgs {
+    /// Numeric clip id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) id: String,
+    /// Property name: transform (`x`, `y`, `scale_x`, `scale_y`, `rotation`, `opacity`), a clip/plugin parameter name, or an effect parameter name when `effect_id` is set.
+    pub(crate) target: String,
+    /// Keyframe time in clip-local milliseconds.
+    pub(crate) time_ms: f64,
+    /// Optional effect id within the clip; when set, removes a keyframe of that effect's `target` parameter instead of a clip transform or parameter.
+    pub(crate) effect_id: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct MoveKeyframeArgs {
+    /// Numeric clip id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) id: String,
+    /// Property name: transform (`x`, `y`, `scale_x`, `scale_y`, `rotation`, `opacity`), a clip/plugin parameter name, or an effect parameter name when `effect_id` is set.
+    pub(crate) target: String,
+    /// Current keyframe time in clip-local milliseconds.
+    pub(crate) from_ms: f64,
+    /// Destination clip-local milliseconds; must be free.
+    pub(crate) to_ms: f64,
+    /// Optional effect id within the clip; when set, moves a keyframe of that effect's `target` parameter instead of a clip transform or parameter.
+    pub(crate) effect_id: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct MoveClipArgs {
+    /// Numeric clip id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) clip_id: String,
+    /// Destination track id; omit to stay on the current track.
+    #[serde(default, deserialize_with = "lenient_opt_id")]
+    #[schemars(with = "Option<String>")]
+    pub(crate) track: Option<String>,
+    /// New inclusive start in timeline milliseconds; omit to keep the current start.
+    pub(crate) time_ms: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct MergeClipsArgs {
+    /// Numeric id of the left clip; it ends exactly where the right clip starts and keeps its id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) left_clip_id: String,
+    /// Numeric id of the right clip; it is removed by the merge.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) right_clip_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct SetClipLinkArgs {
+    /// Numeric clip id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) id: String,
+    /// Companion-group id (conventionally the other clip's id); omit or pass null to unlink.
+    #[serde(default, deserialize_with = "lenient_opt_id")]
+    #[schemars(with = "Option<String>")]
+    pub(crate) group: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct OpenProjectArgs {
+    /// Existing `.amio` archive or `project.json` file to load.
+    pub(crate) path: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct SetSelectionArgs {
+    /// Clip ids to select; an empty list clears the selection.
+    #[serde(default)]
+    pub(crate) clips: Vec<u64>,
+    /// Primary selected clip for inspector focus; must be one of `clips`.
+    pub(crate) primary: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct RenderWaitPresentedArgs {
+    /// Minimum `request_generation` to wait for; defaults to the editor's latest request.
+    pub(crate) generation: Option<u64>,
+    /// Maximum wait in milliseconds (default 30000, at most 120000).
+    pub(crate) timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub(crate) struct Seek {
     /// Target playhead time in milliseconds.
     pub(crate) time_ms: f64,
@@ -683,6 +774,14 @@ pub(crate) struct ExportVideo {
     pub(crate) overwrite: bool,
     /// Embed the markers as MP4 chapters (default true). Ignored for webm.
     pub(crate) embed_chapters: Option<bool>,
+    /// Inclusive start of the exported range in milliseconds (default 0).
+    pub(crate) from_ms: Option<f64>,
+    /// Exclusive end of the exported range in milliseconds (default project duration; must be greater than `from_ms`).
+    pub(crate) to_ms: Option<f64>,
+    /// Output frame rate override: a number (`30`), a rational string (`"30000/1001"`), or `{"numerator": 30000, "denominator": 1001}`.
+    pub(crate) fps: Option<FrameRateInput>,
+    /// Constant quality from 0 to 51 (lower is better; default 23, or the `set_export_preset` quality).
+    pub(crate) crf: Option<f32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1346,6 +1445,50 @@ fn parse_interpolation(value: Option<&str>) -> Interpolation {
         Some("ease_in_out") => Interpolation::EaseInOut,
         _ => Interpolation::Linear,
     }
+}
+
+/// Resolve a keyframe target the way `add_keyframe` does: `effect_id` selects that effect
+/// instance's parameter, which must exist; anything else is a transform or clip/plugin
+/// parameter name.
+fn resolve_keyframe_target(
+    clip: &Clip,
+    target: &str,
+    effect_id: Option<u64>,
+) -> Result<Target, McpError> {
+    let Some(effect_id) = effect_id else {
+        return Ok(parse_target(target));
+    };
+    let instance = clip
+        .effects
+        .iter()
+        .chain(&clip.audio_effects)
+        .find(|instance| instance.id == EffectId(effect_id))
+        .ok_or_else(|| {
+            invalid(&format!(
+                "clip {} has no effect with id {effect_id}",
+                clip.id.0
+            ))
+        })?;
+    if !instance.params.contains_key(target) {
+        let known: Vec<&str> = instance.params.keys().map(String::as_str).collect();
+        return Err(invalid(&format!(
+            "effect {effect_id} (`{}`) has no parameter `{target}`; its parameters are: {}",
+            instance.effect,
+            known.join(", ")
+        )));
+    }
+    Ok(Target::Effect {
+        effect: EffectId(effect_id),
+        param: target.to_owned(),
+    })
+}
+
+/// Whether the animation for `target` on `clip` holds a keyframe exactly at `time`.
+fn keyframe_at(clip: &Clip, target: &Target, time: Time) -> bool {
+    clip.animations
+        .iter()
+        .find(|animation| &animation.target == target)
+        .is_some_and(|animation| animation.keys.0.contains_key(&time))
 }
 
 fn parse_transition_kind(
@@ -2354,6 +2497,125 @@ impl McpServer {
     }
 
     #[tool(
+        description = "Move a clip to a new inclusive start time and/or another track as one undo step; duration, source offset, and link group are kept and linked companions follow. Give `track` and/or `time_ms`. Overlapping another clip at the destination or a locked destination track fails the move and leaves the project unchanged."
+    )]
+    async fn move_clip(
+        &self,
+        Parameters(p): Parameters<MoveClipArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let clip_id = parse_clip_id(&p.clip_id)?;
+        if p.track.is_none() && p.time_ms.is_none() {
+            return Err(invalid("give `track` and/or `time_ms`"));
+        }
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let clip = find_clip(&state.project, clip_id).ok_or_else(|| invalid("clip not found"))?;
+        let track_id = match p.track.as_deref() {
+            Some(track) => {
+                let id = track
+                    .parse::<u64>()
+                    .map(TrackId)
+                    .map_err(|_| invalid("track must be a numeric track id"))?;
+                let destination = state
+                    .project
+                    .tracks()
+                    .iter()
+                    .find(|t| t.id() == id)
+                    .ok_or_else(|| invalid(&format!("track {} not found", id.0)))?;
+                if destination.is_locked() {
+                    return Err(invalid(&format!("track {} is locked", id.0)));
+                }
+                id
+            }
+            None => {
+                let Some(track) = state
+                    .project
+                    .tracks()
+                    .iter()
+                    .find(|t| t.clips().contains_key(&clip_id))
+                else {
+                    return Err(invalid("clip not found"));
+                };
+                track.id()
+            }
+        };
+        let start = p
+            .time_ms
+            .map(ms_to_ticks)
+            .transpose()?
+            .unwrap_or(clip.range.start);
+        backend
+            .command_apply(Command::MoveClip {
+                id: clip_id,
+                track: track_id,
+                start,
+            })
+            .map_err(mcp_error)?;
+        tool_text(json!({
+            "clip_id": clip_id.0,
+            "track": track_id.0,
+            "start_ms": ticks_to_ms(start),
+        }))
+    }
+
+    #[tool(
+        description = "Merge two adjacent clips back into one (one undo step). They must share a track, the left clip must end exactly where the right clip starts, and the pair must be continuous in source time with identical settings — a merge only undoes a split. The left clip keeps its id; the right clip is removed."
+    )]
+    async fn merge_clips(
+        &self,
+        Parameters(p): Parameters<MergeClipsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let left = parse_clip_id(&p.left_clip_id)?;
+        let right = parse_clip_id(&p.right_clip_id)?;
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let left_clip = find_clip(&state.project, left)
+            .ok_or_else(|| invalid(&format!("left clip {} not found", left.0)))?;
+        let right_clip = find_clip(&state.project, right)
+            .ok_or_else(|| invalid(&format!("right clip {} not found", right.0)))?;
+        if left_clip.range.end != right_clip.range.start {
+            return Err(invalid(
+                "the left clip must end exactly where the right clip starts",
+            ));
+        }
+        let track_of = |id| {
+            state
+                .project
+                .tracks()
+                .iter()
+                .find(|t| t.clips().contains_key(id))
+                .map(animathio_core::Track::id)
+        };
+        if track_of(&left) != track_of(&right) {
+            return Err(invalid("merge clips must share a track"));
+        }
+        backend
+            .command_apply(Command::MergeClip { left, right })
+            .map_err(mcp_error)?;
+        tool_text(json!({"clip_id": left.0, "removed_clip_id": right.0}))
+    }
+
+    #[tool(
+        description = "Set or clear a clip's companion link group in one undo step: clips sharing a group id move and edit together (set_clip_speed ripples and ripple_delete close gaps across the whole group). The group id is arbitrary — conventionally the other clip's id; omit `group` or pass null to unlink."
+    )]
+    async fn set_clip_link(
+        &self,
+        Parameters(p): Parameters<SetClipLinkArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = parse_clip_id(&p.id)?;
+        let group = p.group.as_deref().map(parse_clip_id).transpose()?;
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        if find_clip(&state.project, id).is_none() {
+            return Err(invalid("clip not found"));
+        }
+        backend
+            .command_apply(Command::SetClipLink { id, group })
+            .map_err(mcp_error)?;
+        tool_text(json!({"clip_id": id.0, "group": group.map(|g| g.0)}))
+    }
+
+    #[tool(
         description = "Update placement (pixels, origin top-left), time frame (milliseconds), or image/video fit (fit, fill, stretch, none). One undo step."
     )]
     async fn update_element(
@@ -2674,34 +2936,7 @@ impl McpServer {
         let state = backend.project_get().map_err(mcp_error)?;
         let clip_id = parse_clip_id(&p.id)?;
         let clip = find_clip(&state.project, clip_id).ok_or_else(|| invalid("clip not found"))?;
-        let target = if let Some(effect_id) = p.effect_id {
-            let instance = clip
-                .effects
-                .iter()
-                .chain(&clip.audio_effects)
-                .find(|instance| instance.id == EffectId(effect_id))
-                .ok_or_else(|| {
-                    invalid(&format!(
-                        "clip {} has no effect with id {effect_id}",
-                        clip_id.0
-                    ))
-                })?;
-            if !instance.params.contains_key(&p.target) {
-                let known: Vec<&str> = instance.params.keys().map(String::as_str).collect();
-                return Err(invalid(&format!(
-                    "effect {effect_id} (`{}`) has no parameter `{}`; its parameters are: {}",
-                    instance.effect,
-                    p.target,
-                    known.join(", ")
-                )));
-            }
-            Target::Effect {
-                effect: EffectId(effect_id),
-                param: p.target.clone(),
-            }
-        } else {
-            parse_target(&p.target)
-        };
+        let target = resolve_keyframe_target(clip, &p.target, p.effect_id)?;
         let value = match p.value {
             KeyframeValue::Number(n) => {
                 if !n.is_finite() {
@@ -2783,6 +3018,79 @@ impl McpServer {
             })
             .map_err(mcp_error)?;
         tool_text(json!({"clip_id": clip_id.0}))
+    }
+
+    #[tool(
+        description = "Remove one keyframe of a clip at clip-local `time_ms` (one undo step; the animation goes away with its last keyframe). Targets a transform property (x, y, scale_x, scale_y, rotation, opacity), a clip/plugin parameter name, or an effect parameter when `effect_id` is supplied. Fails when no keyframe exists at that time."
+    )]
+    async fn remove_keyframe(
+        &self,
+        Parameters(p): Parameters<RemoveKeyframeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let clip_id = parse_clip_id(&p.id)?;
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let clip = find_clip(&state.project, clip_id).ok_or_else(|| invalid("clip not found"))?;
+        let target = resolve_keyframe_target(clip, &p.target, p.effect_id)?;
+        let time = ms_to_ticks(p.time_ms)?;
+        if !keyframe_at(clip, &target, time) {
+            return Err(invalid(&format!(
+                "clip {} has no keyframe for `{}` at {} ms",
+                clip_id.0, p.target, p.time_ms
+            )));
+        }
+        backend
+            .command_apply(Command::RemoveKeyframe {
+                id: clip_id,
+                target,
+                time,
+            })
+            .map_err(mcp_error)?;
+        tool_text(json!({"clip_id": clip_id.0}))
+    }
+
+    #[tool(
+        description = "Move one keyframe of a clip to a new free clip-local time (one undo step). Targets a transform property (x, y, scale_x, scale_y, rotation, opacity), a clip/plugin parameter name, or an effect parameter when `effect_id` is supplied. Fails when the source keyframe is missing, the destination time is occupied, or from_ms equals to_ms."
+    )]
+    async fn move_keyframe(
+        &self,
+        Parameters(p): Parameters<MoveKeyframeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let clip_id = parse_clip_id(&p.id)?;
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let clip = find_clip(&state.project, clip_id).ok_or_else(|| invalid("clip not found"))?;
+        let target = resolve_keyframe_target(clip, &p.target, p.effect_id)?;
+        let from = ms_to_ticks(p.from_ms)?;
+        let to = ms_to_ticks(p.to_ms)?;
+        if from == to {
+            return Err(invalid("from_ms and to_ms must differ"));
+        }
+        if !keyframe_at(clip, &target, from) {
+            return Err(invalid(&format!(
+                "clip {} has no keyframe for `{}` at {} ms",
+                clip_id.0, p.target, p.from_ms
+            )));
+        }
+        if keyframe_at(clip, &target, to) {
+            return Err(invalid(&format!(
+                "clip {} already has a keyframe for `{}` at {} ms",
+                clip_id.0, p.target, p.to_ms
+            )));
+        }
+        backend
+            .command_apply(Command::MoveKeyframe {
+                id: clip_id,
+                target,
+                from,
+                to,
+            })
+            .map_err(mcp_error)?;
+        tool_text(json!({
+            "clip_id": clip_id.0,
+            "from_ms": ticks_to_ms(from),
+            "to_ms": ticks_to_ms(to),
+        }))
     }
 
     #[tool(
@@ -2889,6 +3197,32 @@ impl McpServer {
     }
 
     #[tool(
+        description = "Replace the live editor's clip selection: `clips` lists clip ids (an empty list clears the selection) and `primary`, when given, must be one of them and receives the inspector focus. Every id must exist in the project."
+    )]
+    async fn set_selection(
+        &self,
+        Parameters(p): Parameters<SetSelectionArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let mut clips = Vec::with_capacity(p.clips.len());
+        for id in p.clips {
+            let clip_id = ClipId(id);
+            if find_clip(&state.project, clip_id).is_none() {
+                return Err(invalid(&format!("clip {id} not found")));
+            }
+            clips.push(clip_id);
+        }
+        let primary = p.primary.map(ClipId);
+        if primary.is_some_and(|clip| !clips.contains(&clip)) {
+            return Err(invalid("primary must be one of clips"));
+        }
+        let selected = clips.len();
+        backend.selection_set(clips, primary).map_err(mcp_error)?;
+        tool_text(json!({"selected": selected, "primary": p.primary}))
+    }
+
+    #[tool(
         description = "Save the project to a .amio or project.json path, or overwrite the current file when path is omitted."
     )]
     async fn save_project(
@@ -2900,6 +3234,24 @@ impl McpServer {
             .project_save(p.path.map(PathBuf::from))
             .map_err(mcp_error)?;
         tool_text(json!({"path": path}))
+    }
+
+    #[tool(
+        description = "Load a `.amio` archive or `project.json` file, replacing the current project and clearing its undo history. The path must be an existing regular file."
+    )]
+    async fn open_project(
+        &self,
+        Parameters(p): Parameters<OpenProjectArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let path = animathio_control::validate_existing_file(std::path::Path::new(&p.path))
+            .map_err(mcp_error)?;
+        let mut backend = self.backend.lock().await;
+        backend.project_open(path).map_err(mcp_error)?;
+        let state = backend.project_get().map_err(mcp_error)?;
+        tool_text(json!({
+            "path": state.path,
+            "tracks": state.project.tracks().len(),
+        }))
     }
 
     #[tool(
@@ -2943,6 +3295,37 @@ impl McpServer {
             blocks.push(ContentBlock::image(base64, "image/png"));
         }
         Ok(CallToolResult::success(blocks))
+    }
+
+    #[tool(
+        description = "Read the connected editor's preview render and presentation status (backend, request/delivered/presented generations, frame counters, timings) and the latest playback statistics. Not available headless."
+    )]
+    async fn render_status(&self) -> Result<CallToolResult, McpError> {
+        let mut backend = self.backend.lock().await;
+        let status = backend.render_status().map_err(mcp_error)?;
+        tool_text(status)
+    }
+
+    #[tool(
+        description = "Wait until the connected editor's viewer has painted at least `generation` (default: the latest requested generation), at most `timeout_ms` (default 30000, at most 120000), then return the resulting render status. Not available headless."
+    )]
+    async fn render_wait_presented(
+        &self,
+        Parameters(p): Parameters<RenderWaitPresentedArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        const MAX_RENDER_WAIT_MS: u64 = 120_000;
+        if p.timeout_ms
+            .is_some_and(|timeout| timeout == 0 || timeout > MAX_RENDER_WAIT_MS)
+        {
+            return Err(invalid(&format!(
+                "timeout_ms must be between 1 and {MAX_RENDER_WAIT_MS}"
+            )));
+        }
+        let mut backend = self.backend.lock().await;
+        let status = backend
+            .render_wait_presented(p.generation, p.timeout_ms)
+            .map_err(mcp_error)?;
+        tool_text(status)
     }
 
     #[tool(
@@ -3742,7 +4125,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Export an offline snapshot of the project as MP4 (H.264 + AAC, default) or WebM (VP9 + Opus, format \"webm\"). Missing parent directories are created; an existing file is only replaced when overwrite is true. MP4 embeds timeline markers as chapters (Nero chpl) unless embed_chapters is false; WebM carries no chapters. The format must agree with a .mp4/.webm file name."
+        description = "Export an offline snapshot of the project as MP4 (H.264 + AAC, default) or WebM (VP9 + Opus, format \"webm\"). Missing parent directories are created; an existing file is only replaced when overwrite is true. MP4 embeds timeline markers as chapters (Nero chpl) unless embed_chapters is false; WebM carries no chapters. The format must agree with a .mp4/.webm file name. Optional from_ms/to_ms bound the exported range (milliseconds; to_ms is exclusive and must be greater than from_ms), fps overrides the output frame rate, and crf (0-51, lower is better) overrides the constant quality."
     )]
     async fn export_video(
         &self,
@@ -3756,6 +4139,19 @@ impl McpServer {
             .map_err(|error| invalid(&error.to_string()))?;
         let format = animathio_export::Format::resolve(format, std::path::Path::new(&p.path))
             .map_err(|error| invalid(&error.to_string()))?;
+        let from = p.from_ms.map(ms_to_ticks).transpose()?;
+        let to = p.to_ms.map(ms_to_ticks).transpose()?;
+        if let Some(to) = to {
+            if to.0 <= from.unwrap_or(Time(0)).0 {
+                return Err(invalid("to_ms must be greater than from_ms"));
+            }
+        }
+        let frame_rate = p.fps.map(parse_frame_rate_input).transpose()?;
+        if let Some(crf) = p.crf {
+            if !crf.is_finite() || !(0.0..=51.0).contains(&crf) {
+                return Err(invalid("crf must be a finite number between 0 and 51"));
+            }
+        }
         let mut backend = self.backend.lock().await;
         let mut settings = self
             .export_preset
@@ -3767,11 +4163,17 @@ impl McpServer {
         if let Some(embed) = p.embed_chapters {
             settings.embed_chapters = embed;
         }
+        if let Some(frame_rate) = frame_rate {
+            settings.frame_rate = Some(frame_rate);
+        }
+        if let Some(crf) = p.crf {
+            settings.crf = crf;
+        }
         let path = backend
             .export_video(animathio_control::ExportParams {
                 output: PathBuf::from(p.path),
-                from: Time(0),
-                to: None,
+                from: from.unwrap_or(Time(0)),
+                to,
                 settings,
                 overwrite: p.overwrite,
             })
@@ -4216,6 +4618,48 @@ mod text_tests {
 mod doc_sync_tests {
     use super::*;
 
+    /// Every backticked span in `text`, in order.
+    fn backticked_spans(text: &str) -> Vec<String> {
+        let mut spans = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find('`') {
+            rest = &rest[start + 1..];
+            let Some(end) = rest.find('`') else {
+                break;
+            };
+            spans.push(rest[..end].to_owned());
+            rest = &rest[end + 1..];
+        }
+        spans
+    }
+
+    /// The `### Tools` (or `### Methods`) table rows as `(first column, params column)`
+    /// pairs; the first column may name several slash-separated tools.
+    fn parse_mcp_table_rows(markdown: &str, heading: &str) -> Vec<(String, String)> {
+        let mut in_section = false;
+        let mut rows = Vec::new();
+        for line in markdown.lines() {
+            if line.trim() == heading {
+                in_section = true;
+                continue;
+            }
+            if in_section && line.starts_with('#') {
+                break;
+            }
+            if in_section && line.starts_with("| `") {
+                let columns: Vec<&str> = line.split('|').collect();
+                let (Some(name_column), Some(params_column)) = (columns.get(1), columns.get(3))
+                else {
+                    continue;
+                };
+                for name in backticked_spans(name_column) {
+                    rows.push((name, (*params_column).to_owned()));
+                }
+            }
+        }
+        rows
+    }
+
     fn parse_mcp_table(markdown: &str, heading: &str) -> Vec<String> {
         let mut in_section = false;
         let mut names = Vec::new();
@@ -4232,16 +4676,7 @@ mod doc_sync_tests {
                     continue;
                 };
                 // Extract every backticked identifier in column 1 (handles single or slash-separated rows).
-                let mut rest = first_col;
-                while let Some(start) = rest.find('`') {
-                    rest = &rest[start + 1..];
-                    if let Some(end) = rest.find('`') {
-                        names.push(rest[..end].to_owned());
-                        rest = &rest[end + 1..];
-                    } else {
-                        break;
-                    }
-                }
+                names.extend(backticked_spans(first_col));
             }
         }
         names
@@ -4288,6 +4723,30 @@ mod doc_sync_tests {
             unique_doc_tools, code_tools,
             "docs/mcp.md ### Tools table is out of sync with McpServer tool registry"
         );
+
+        // Every JSON-schema parameter of every tool must be named in its table row's
+        // params column (extra notes such as return fields are allowed).
+        for (name, params_column) in parse_mcp_table_rows(docs, "### Tools") {
+            let Some(tool) = router_tools.iter().find(|tool| tool.name == name.as_str()) else {
+                panic!("docs/mcp.md ### Tools row `{name}` is not in the tool registry");
+            };
+            let schema = serde_json::Value::Object((*tool.input_schema).clone());
+            let Some(properties) = schema
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+            else {
+                continue;
+            };
+            let documented: std::collections::BTreeSet<_> =
+                backticked_spans(params_column).into_iter().collect();
+            for parameter in properties.keys() {
+                assert!(
+                    documented.contains(parameter),
+                    "tool `{name}` parameter `{parameter}` is missing from its docs/mcp.md \
+                     params column: {params_column}"
+                );
+            }
+        }
 
         for tool in &router_tools {
             let desc = tool.description.as_deref().unwrap_or("");
@@ -4596,6 +5055,427 @@ mod new_tools_tests {
         }
         let project = server.backend.lock().await.project_get().unwrap().project;
         assert_eq!(find_clip(&project, ClipId(1)).unwrap().animations.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn remove_keyframe_deletes_and_rejects_missing_or_unknown_clip() {
+        let server = text_clip_with_effect_server();
+        server
+            .add_keyframe(Parameters(
+                serde_json::from_value(
+                    json!({"id": 1, "target": "opacity", "time_ms": 500.0, "value": 0.5}),
+                )
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+
+        let error = server
+            .remove_keyframe(Parameters(
+                serde_json::from_value(json!({"id": 1, "target": "opacity", "time_ms": 750.0}))
+                    .unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("no keyframe"), "{}", error.message);
+        let error = server
+            .remove_keyframe(Parameters(
+                serde_json::from_value(json!({"id": 9, "target": "opacity", "time_ms": 500.0}))
+                    .unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            error.message.contains("clip not found"),
+            "{}",
+            error.message
+        );
+        // The failing calls must not have touched the project.
+        assert_eq!(
+            find_clip(
+                &server.backend.lock().await.project_get().unwrap().project,
+                ClipId(1)
+            )
+            .unwrap()
+            .animations
+            .len(),
+            1
+        );
+
+        server
+            .remove_keyframe(Parameters(
+                serde_json::from_value(json!({"id": 1, "target": "opacity", "time_ms": 500.0}))
+                    .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            find_clip(
+                &server.backend.lock().await.project_get().unwrap().project,
+                ClipId(1)
+            )
+            .unwrap()
+            .animations
+            .len(),
+            0
+        );
+        assert!(server.backend.lock().await.history_undo().unwrap());
+        assert_eq!(
+            find_clip(
+                &server.backend.lock().await.project_get().unwrap().project,
+                ClipId(1)
+            )
+            .unwrap()
+            .animations
+            .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn move_keyframe_moves_and_rejects_missing_occupied_and_equal_times() {
+        async fn x_key_times(server: &McpServer) -> Vec<Time> {
+            let project = server.backend.lock().await.project_get().unwrap().project;
+            let clip = find_clip(&project, ClipId(1)).unwrap();
+            let animation = clip
+                .animations
+                .iter()
+                .find(|a| a.target == Target::Transform(TransformProperty::X))
+                .unwrap();
+            animation.keys.0.keys().map(|time| *time).collect()
+        }
+
+        let server = text_clip_with_effect_server();
+        for time_ms in [0.0, 1000.0] {
+            server
+                .add_keyframe(Parameters(
+                    serde_json::from_value(
+                        json!({"id": 1, "target": "x", "time_ms": time_ms, "value": 10.0}),
+                    )
+                    .unwrap(),
+                ))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            x_key_times(&server).await,
+            vec![Time(0), Time(TICKS_PER_SECOND)]
+        );
+
+        for (arguments, expected) in [
+            (
+                json!({"id": 1, "target": "x", "from_ms": 0.0, "to_ms": 1000.0}),
+                "already has a keyframe",
+            ),
+            (
+                json!({"id": 1, "target": "x", "from_ms": 500.0, "to_ms": 2000.0}),
+                "no keyframe",
+            ),
+            (
+                json!({"id": 1, "target": "x", "from_ms": 0.0, "to_ms": 0.0}),
+                "must differ",
+            ),
+        ] {
+            let error = server
+                .move_keyframe(Parameters(serde_json::from_value(arguments).unwrap()))
+                .await
+                .unwrap_err();
+            assert!(error.message.contains(expected), "{}", error.message);
+            assert_eq!(
+                x_key_times(&server).await,
+                vec![Time(0), Time(TICKS_PER_SECOND)],
+                "a rejected move must not change the keyframes"
+            );
+        }
+
+        server
+            .move_keyframe(Parameters(
+                serde_json::from_value(
+                    json!({"id": 1, "target": "x", "from_ms": 1000.0, "to_ms": 500.0}),
+                )
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            x_key_times(&server).await,
+            vec![Time(0), Time(TICKS_PER_SECOND / 2)],
+            "the keyframe landed at 500 ms"
+        );
+    }
+
+    #[tokio::test]
+    async fn move_clip_moves_time_and_track_and_rejects_bad_input() {
+        let server = text_clip_with_effect_server();
+        server
+            .backend
+            .lock()
+            .await
+            .command_apply(Command::AddTrack {
+                track: Track::new(TrackId(2), "Extras"),
+                index: 1,
+            })
+            .unwrap();
+
+        for (arguments, expected) in [
+            (json!({"clip_id": 1}), "time_ms"),
+            (json!({"clip_id": 42, "time_ms": 1000.0}), "clip not found"),
+            (
+                json!({"clip_id": 1, "track": 7, "time_ms": 1000.0}),
+                "track 7 not found",
+            ),
+            (
+                json!({"clip_id": 1, "track": "text", "time_ms": 1000.0}),
+                "numeric track id",
+            ),
+        ] {
+            let error = server
+                .move_clip(Parameters(serde_json::from_value(arguments).unwrap()))
+                .await
+                .unwrap_err();
+            assert!(error.message.contains(expected), "{}", error.message);
+        }
+
+        server
+            .move_clip(Parameters(
+                serde_json::from_value(json!({"clip_id": 1, "track": 2, "time_ms": 1000.0}))
+                    .unwrap(),
+            ))
+            .await
+            .unwrap();
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        let clip = find_clip(&project, ClipId(1)).unwrap();
+        assert_eq!(clip.range.start, Time(TICKS_PER_SECOND));
+        assert_eq!(clip.range.end, Time(3 * TICKS_PER_SECOND));
+        let track_clips = |project: &Project, id: u64| {
+            project
+                .tracks()
+                .iter()
+                .find(|t| t.id() == TrackId(id))
+                .unwrap()
+                .clips()
+                .contains_key(&ClipId(1))
+        };
+        assert!(track_clips(&project, 2));
+        assert!(!track_clips(&project, 1));
+    }
+
+    #[tokio::test]
+    async fn merge_clips_joins_a_split_pair_and_rejects_non_adjacent() {
+        let server = text_clip_with_effect_server();
+        server
+            .backend
+            .lock()
+            .await
+            .command_apply(Command::SplitAt {
+                times: vec![Time(TICKS_PER_SECOND)],
+            })
+            .unwrap();
+        assert_eq!(
+            clip_count(&server.backend.lock().await.project_get().unwrap().project),
+            2
+        );
+
+        // The reversed order is not adjacent: clip 2 ends after clip 1 starts.
+        let error = server
+            .merge_clips(Parameters(
+                serde_json::from_value(json!({"left_clip_id": 2, "right_clip_id": 1})).unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("exactly where"), "{}", error.message);
+        let error = server
+            .merge_clips(Parameters(
+                serde_json::from_value(json!({"left_clip_id": 1, "right_clip_id": 99})).unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            error.message.contains("right clip 99 not found"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            clip_count(&server.backend.lock().await.project_get().unwrap().project),
+            2
+        );
+
+        server
+            .merge_clips(Parameters(
+                serde_json::from_value(json!({"left_clip_id": 1, "right_clip_id": 2})).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        assert_eq!(clip_count(&project), 1);
+        let clip = find_clip(&project, ClipId(1)).unwrap();
+        assert_eq!(clip.range.start, Time(0));
+        assert_eq!(clip.range.end, Time(2 * TICKS_PER_SECOND));
+        assert!(find_clip(&project, ClipId(2)).is_none());
+    }
+
+    #[tokio::test]
+    async fn set_clip_link_sets_unlinks_and_rejects_unknown_clip() {
+        let server = text_clip_with_effect_server();
+        let error = server
+            .set_clip_link(Parameters(
+                serde_json::from_value(json!({"id": 7, "group": 2})).unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            error.message.contains("clip not found"),
+            "{}",
+            error.message
+        );
+
+        server
+            .set_clip_link(Parameters(
+                serde_json::from_value(json!({"id": 1, "group": 2})).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        assert_eq!(
+            find_clip(&project, ClipId(1)).unwrap().link_group,
+            Some(ClipId(2))
+        );
+
+        server
+            .set_clip_link(Parameters(
+                serde_json::from_value(json!({"id": 1, "group": null})).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let project = server.backend.lock().await.project_get().unwrap().project;
+        assert_eq!(find_clip(&project, ClipId(1)).unwrap().link_group, None);
+    }
+
+    #[tokio::test]
+    async fn open_project_loads_an_existing_file_and_rejects_missing_paths() {
+        let server = McpServer::new(Box::new(HeadlessHandler::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.json");
+        animathio_format::write_json(
+            std::fs::File::create(&path).unwrap(),
+            &animathio_core::Project::default(),
+        )
+        .unwrap();
+
+        let error = server
+            .open_project(Parameters(
+                serde_json::from_value(json!({"path": dir.path().join("missing.amio")})).unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("missing.amio"), "{}", error.message);
+
+        let opened = server
+            .open_project(Parameters(
+                serde_json::from_value(json!({"path": path})).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&opened.content[0].as_text().unwrap().text).unwrap();
+        assert!(
+            parsed["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("project.json")),
+            "{parsed}"
+        );
+        assert_eq!(parsed["tracks"], 0);
+    }
+
+    #[tokio::test]
+    async fn set_selection_validates_clips_and_primary() {
+        async fn select_clip_1(server: &McpServer) -> serde_json::Value {
+            let res = server
+                .set_selection(Parameters(
+                    serde_json::from_value(json!({"clips": [1], "primary": 1})).unwrap(),
+                ))
+                .await
+                .unwrap();
+            serde_json::from_str(&res.content[0].as_text().unwrap().text).unwrap()
+        }
+
+        let server = text_clip_with_effect_server();
+        let error = server
+            .set_selection(Parameters(
+                serde_json::from_value(json!({"clips": [1, 9]})).unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            error.message.contains("clip 9 not found"),
+            "{}",
+            error.message
+        );
+        let error = server
+            .set_selection(Parameters(
+                serde_json::from_value(json!({"clips": [1], "primary": 2})).unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("primary"), "{}", error.message);
+
+        let selected = select_clip_1(&server).await;
+        assert_eq!(selected["selected"], 1);
+        assert_eq!(selected["primary"], 1);
+    }
+
+    #[tokio::test]
+    async fn render_status_needs_an_editor_and_wait_validates_the_timeout() {
+        let server = McpServer::new(Box::new(HeadlessHandler::new()));
+        let error = server.render_status().await.unwrap_err();
+        assert!(error.message.contains("GUI editor"), "{}", error.message);
+        let error = server
+            .render_wait_presented(Parameters(
+                serde_json::from_value(json!({"timeout_ms": 0})).unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("timeout_ms"), "{}", error.message);
+        let error = server
+            .render_wait_presented(Parameters(
+                serde_json::from_value(json!({"timeout_ms": 121_000})).unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("timeout_ms"), "{}", error.message);
+        // Valid arguments still reach the backend, which reports the same limitation.
+        let error = server
+            .render_wait_presented(Parameters(serde_json::from_value(json!({})).unwrap()))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("GUI editor"), "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn export_video_validates_range_fps_and_crf_without_writing() {
+        let server = McpServer::new(Box::new(HeadlessHandler::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.mp4");
+        for (arguments, expected) in [
+            (
+                json!({"path": &output, "from_ms": 500.0, "to_ms": 500.0}),
+                "to_ms must be greater than from_ms",
+            ),
+            (json!({"path": &output, "from_ms": -5.0}), "nonnegative"),
+            (json!({"path": &output, "to_ms": -1.0}), "nonnegative"),
+            (json!({"path": &output, "crf": 99.0}), "crf"),
+            (json!({"path": &output, "fps": 0}), "frame rate"),
+        ] {
+            let error = server
+                .export_video(Parameters(serde_json::from_value(arguments).unwrap()))
+                .await
+                .unwrap_err();
+            assert!(error.message.contains(expected), "{}", error.message);
+        }
+        assert!(
+            !output.exists(),
+            "invalid export arguments must not create the output"
+        );
     }
 
     #[tokio::test]
