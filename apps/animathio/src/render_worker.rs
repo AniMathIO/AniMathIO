@@ -974,7 +974,7 @@ mod tests {
             StubPool::new(4),
             Mailbox::default(),
         );
-        let mut playback = request(1, &[1]);
+        let playback = request(1, &[1]);
         assert!(pooled_request(&playback, true, &resolver));
         assert!(!pooled_request(&playback, false, &resolver));
         let mut seek = request(2, &[]);
