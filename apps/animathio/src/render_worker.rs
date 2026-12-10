@@ -465,9 +465,11 @@ fn resolve_loop(
             if let (true, Some(host), Some(pool)) = (pooled, &mut host, &pool) {
                 // A pooled seek supersedes older waiting frames exactly like an inline
                 // seek does; their late pool results are dropped for lack of a waiter.
-                // `pooled_request` guarantees nothing else is queued here.
-                resolver.waiting.clear();
-                resolver.ready.clear();
+                // `pooled_request` guarantees nothing else is queued here. A playback
+                // frame must not supersede: older frames may still complete and post.
+                if !request.playback {
+                    resolver.supersede_waiting();
+                }
                 resolver.queued = Some(request);
                 resolver.start_queued(host, pool, stage);
                 resolver.prune();
@@ -569,6 +571,14 @@ impl ResolveState {
                 self.in_flight.remove(&key);
             }
         }
+    }
+
+    /// Drop waiting frames and their ready outputs; a pooled seek supersedes them the
+    /// way [`Self::resolve_now`] does. Playback frames must never call this: their
+    /// older frames may still complete and post while the pool works on newer ones.
+    fn supersede_waiting(&mut self) {
+        self.waiting.clear();
+        self.ready.clear();
     }
 
     /// Seeks and edits resolve right away when the pool is busy, ahead of any queued
@@ -1034,6 +1044,23 @@ mod tests {
     }
 
     #[test]
+    fn a_pooled_playback_frame_keeps_older_waiting_frames() {
+        let (mut resolver, mut host, pool, stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(4),
+            Mailbox::default(),
+        );
+        start(&mut resolver, &mut host, &pool, request(1, &[1]));
+        // The pooled path for a playback frame queues it without superseding; frame 1
+        // still posts once its plugin job finishes.
+        resolver.queued = Some(request(2, &[2]));
+        resolver.start_queued(&mut host, &pool, &stage);
+        resolver.collect(vec![pool.finish(1)], &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), Some((1, vec![output(1)])));
+    }
+
+    #[test]
     fn a_pooled_seek_supersedes_older_waiting_frames() {
         let (mut resolver, mut host, pool, stage) = (
             ResolveState::default(),
@@ -1044,11 +1071,9 @@ mod tests {
         start(&mut resolver, &mut host, &pool, request(1, &[1]));
         let mut seek = request(2, &[2]);
         seek.playback = false;
-        // The pooled-seek branch in `resolve_loop`, applied regardless of what was
-        // waiting: the seek supersedes the older frame like an inline seek would.
-        resolver.waiting.clear();
-        resolver.queued = None;
-        resolver.ready.clear();
+        // The pooled-seek branch in `resolve_loop`: the seek supersedes the older
+        // frame like an inline seek would.
+        resolver.supersede_waiting();
         resolver.queued = Some(seek);
         resolver.start_queued(&mut host, &pool, &stage);
         resolver.prune();
