@@ -161,6 +161,13 @@ The remaining friction that makes the editor feel "a bit complicated" is **workf
 - **PR D — First-run & Library consistency:** Add quick-action buttons (`Add LaTeX…`, `Add text…`, `Import media…`) to the Viewer empty state, fix 0-track media click/drop + auto-select placed media clips, unify Library `+` / card actions, and match Viewer HUD units (`%`) to the Inspector.
 
 ### Items needing the owner's decision
+
+Decided 2026-12-09 (see the comments on #476): 1 keeps **Media**; 2 standardizes on
+"click selects the card, `+` inserts at the playhead, double-click also inserts" (landed
+with the Library card selection work); 3 keeps today's per-property model, documented
+instead; 4 prefers expandable per-property keyframe rows; 5 drops the steppers and makes
+Write on switchable on existing clips (shipped in the math dialog rework).
+
 1. **Default Library tab on a fresh project:** Should `New project` open on `Elements` (so math authors see `LaTeX`, `Text`, `Shapes`, `Graphs` immediately) or keep `Media`?
 2. **Library card interaction convention:** Should `Titles` use single-click to insert (matching `Media`) plus a `+` or preview action, or should `Media` / `Elements` / `Titles` standardize on "click card = select/configure, `+` = insert at playhead, double-click = insert"?
 3. **Auto-key default behavior:** Currently, a property auto-keys only *after* its first keyframe exists. Should an explicit **Auto-key (Record)** toggle button in the Inspector/Timeline toolbar allow auto-creating the *initial* keyframe when scrubbing and editing Transform properties, or should Auto-key stay strictly opt-in per property via the diamond (with a clearer "Record / Auto-key" toggle)?
