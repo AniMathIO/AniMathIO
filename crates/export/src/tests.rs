@@ -766,7 +766,7 @@ fn decode_all(mp4: &[u8], frame_count: usize) -> (Vec<Vec<u8>>, Vec<f32>) {
     let video = backend
         .open_video_bytes("export.mp4", bytes.clone())
         .unwrap();
-    let frames = (0..frame_count)
+    let frames = (0..i64::try_from(frame_count).unwrap())
         .map(|i| {
             let time = Time(i * TICKS_PER_SECOND / 30);
             video.frame_at(time).unwrap().pixels.to_vec()
