@@ -542,6 +542,6 @@ mod user_library_tests {
         assert_eq!(loaded.manifest.name, "My lesson");
         assert_eq!(loaded.manifest.category, "Lessons");
         assert_eq!(loaded.project, project);
-        assert!(!loaded.manifest.placeholders.is_empty());
+        assert_ne!(loaded.manifest.placeholders, [] as [super::Placeholder; 0]);
     }
 }
