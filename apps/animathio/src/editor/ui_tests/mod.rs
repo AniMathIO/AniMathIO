@@ -49,6 +49,7 @@ mod effects;
 mod export;
 mod fixtures;
 mod helpers;
+mod keyframe_rows;
 mod keymap;
 mod launcher;
 mod library;

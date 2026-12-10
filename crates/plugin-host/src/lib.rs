@@ -1,7 +1,8 @@
 //! WebAssembly Component Model plugin host runtime and registry for AniMathIO 2.0.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::hash::BuildHasher;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -1114,6 +1115,15 @@ impl PluginHost {
         self.cache_misses.load(Ordering::Relaxed)
     }
 
+    /// Bound the raster cache to `bytes` with no oversized slot, so tests can show which
+    /// outputs survive eviction.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn set_raster_cache_budget(&mut self, bytes: usize) {
+        self.raster_cache =
+            raster::RasterCache::with_oversize_ceiling(raster::RASTER_CACHE_ENTRIES, bytes, bytes);
+    }
+
     /// Clear the output caches (vector scenes and raster frames).
     pub fn clear_output_cache(&mut self) {
         self.output_cache.clear();
@@ -1561,16 +1571,14 @@ impl PluginHost {
             .ok_or_else(|| HostError::NotFound(format!("{plugin_id} (raster source)")))?;
         let wit_params = build_wit_params(&plugin.wit_manifest, params, opaque_params);
         let grant = raster.asset_grant(&wit_params, &self.assets, &self.limits);
-        let mut cache_key = compute_cache_key(
+        let cache_key = raster_cache_key(
             &plugin.wasm_hash,
+            grant.as_ref(),
             time_ticks,
             canvas_size,
             params,
             opaque_params,
         );
-        if let Some(grant) = &grant {
-            cache_key = grant.cache_key(cache_key);
-        }
         if let Some(cached) = self.raster_cache.get(&cache_key) {
             self.cache_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(cached);
@@ -1610,18 +1618,7 @@ impl PluginHost {
         }
 
         // 1. Check output cache (normalize time to 0 when the plugin output does not depend on time).
-        let cache_time = if plugin.time_independence.applies(params, opaque_params) {
-            0
-        } else {
-            time_ticks
-        };
-        let cache_key = compute_cache_key(
-            &plugin.wasm_hash,
-            cache_time,
-            canvas_size,
-            params,
-            opaque_params,
-        );
+        let cache_key = vector_cache_key(plugin, time_ticks, canvas_size, params, opaque_params);
 
         if let Some(cached) = self.output_cache.get(&cache_key) {
             self.cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -1731,11 +1728,113 @@ impl PluginHost {
         })
     }
 
+    /// Jobs for the plugin clips of `scene` whose output is not cached yet, each runnable
+    /// on any thread (see [`Self::prepare_source_render`]). Store each result with
+    /// [`Self::store_source_output`]; a later [`Self::resolve`] of the same scene then hits
+    /// the cache, so several frames' plugins can render in parallel while the output stays
+    /// exactly what `resolve` would have produced itself.
+    pub fn uncached_source_jobs(
+        &mut self,
+        scene: &CoreScene,
+        canvas_size: (u32, u32),
+    ) -> Vec<SourceJob> {
+        let mut jobs: Vec<SourceJob> = Vec::new();
+        for clip in &scene.clips {
+            let ClipKind::Plugin { plugin_id, params } = &clip.kind else {
+                continue;
+            };
+            let Some(key) = self.source_key(plugin_id, params, clip, canvas_size) else {
+                continue;
+            };
+            let cached = if key.raster {
+                self.raster_cache.get(&key.key).is_some()
+            } else {
+                self.output_cache.contains(&key.key)
+            };
+            if cached || jobs.iter().any(|job| job.key == key) {
+                continue;
+            }
+            let Ok(run) = self.prepare_source_render(
+                plugin_id,
+                clip.params.clone(),
+                params.clone(),
+                clip.source_time.0,
+                canvas_size,
+            ) else {
+                continue;
+            };
+            jobs.push(SourceJob {
+                key,
+                run: Box::new(run),
+            });
+        }
+        jobs
+    }
+
+    /// The cache key a render of this plugin clip fills; `None` for an unknown plugin.
+    fn source_key(
+        &self,
+        plugin_id: &str,
+        params: &serde_json::Value,
+        clip: &SceneClip,
+        canvas_size: (u32, u32),
+    ) -> Option<SourceKey> {
+        let plugin = self.plugins.get(plugin_id)?;
+        let clip_params = &clip.params;
+        let time = clip.source_time.0;
+        Some(if let Some(raster) = self.rasters.get(plugin_id) {
+            let wit_params = build_wit_params(&plugin.wit_manifest, clip_params, params);
+            let grant = raster.asset_grant(&wit_params, &self.assets, &self.limits);
+            SourceKey {
+                raster: true,
+                key: raster_cache_key(
+                    &plugin.wasm_hash,
+                    grant.as_ref(),
+                    time,
+                    canvas_size,
+                    clip_params,
+                    params,
+                ),
+            }
+        } else {
+            SourceKey {
+                raster: false,
+                key: vector_cache_key(plugin, time, canvas_size, clip_params, params),
+            }
+        })
+    }
+
+    /// Cache the output of a [`SourceJob`] under its key. A result of the wrong kind
+    /// for the key is ignored.
+    pub fn store_source_output(&mut self, key: SourceKey, output: ClipKind) {
+        match (key.raster, output) {
+            (true, ClipKind::Raster(frame)) => self.raster_cache.put(key.key, frame),
+            (false, ClipKind::Vector(scene)) => {
+                self.output_cache.put(key.key, scene);
+            }
+            _ => {}
+        }
+    }
+
     /// Resolve an evaluated scene by running all plugin clips and replacing them with vector
     /// scenes, or with transient raster frames for raster-source plugins.
     /// Render can then draw it without knowing about plugins.
     /// Trapped or missing plugins are converted to `ClipKind::Error` without crashing the host.
     pub fn resolve(&mut self, scene: &CoreScene, canvas_size: (u32, u32)) -> CoreScene {
+        self.resolve_with(scene, canvas_size, &HashMap::new())
+    }
+
+    /// [`Self::resolve`], taking the output of every plugin clip found in `ready` (finished
+    /// [`SourceJob`]s by key, a failure as its message) instead of rendering it again, so a
+    /// result never depends on it surviving the bounded output caches. Ready outputs are
+    /// also cached for later frames; a ready failure becomes `ClipKind::Error` without
+    /// running the plugin a second time.
+    pub fn resolve_with<S: BuildHasher>(
+        &mut self,
+        scene: &CoreScene,
+        canvas_size: (u32, u32),
+        ready: &HashMap<SourceKey, Result<ClipKind, String>, S>,
+    ) -> CoreScene {
         let mut resolved_scene = CoreScene {
             canvas: scene.canvas,
             background: scene.background,
@@ -1750,7 +1849,18 @@ impl PluginHost {
                 ref params,
             } = clip.kind
             {
-                let rendered = if self.rasters.contains_key(plugin_id) {
+                let done = if ready.is_empty() {
+                    None
+                } else {
+                    self.source_key(plugin_id, params, clip, canvas_size)
+                        .and_then(|key| ready.get(&key).map(|done| (key, done)))
+                };
+                let rendered = if let Some((key, done)) = done {
+                    if let Ok(kind) = done {
+                        self.store_source_output(key, kind.clone());
+                    }
+                    done.clone()
+                } else if self.rasters.contains_key(plugin_id) {
                     self.render_raster_clip(
                         plugin_id,
                         &clip.params,
@@ -1759,6 +1869,7 @@ impl PluginHost {
                         canvas_size,
                     )
                     .map(ClipKind::Raster)
+                    .map_err(|err| err.to_string())
                 } else {
                     self.render_clip(
                         plugin_id,
@@ -1768,6 +1879,7 @@ impl PluginHost {
                         canvas_size,
                     )
                     .map(ClipKind::Vector)
+                    .map_err(|err| err.to_string())
                 };
                 match rendered {
                     Ok(kind) => {
@@ -1812,6 +1924,62 @@ fn render_vector_source(
         .validate()
         .map_err(|e| HostError::InvalidOutput(e.to_string()))?;
     Ok(scene)
+}
+
+/// Which cached plugin output a [`SourceJob`] fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SourceKey {
+    raster: bool,
+    key: [u8; 32],
+}
+
+impl SourceKey {
+    /// A key from its parts, for test doubles of the host that hand out their own jobs.
+    #[must_use]
+    pub const fn new(raster: bool, key: [u8; 32]) -> Self {
+        Self { raster, key }
+    }
+}
+
+/// One uncached plugin clip render, runnable on any thread.
+pub struct SourceJob {
+    /// Where [`PluginHost::store_source_output`] caches the result.
+    pub key: SourceKey,
+    /// Renders the clip with a fresh store under the normal sandbox limits.
+    pub run: Box<dyn FnOnce() -> Result<ClipKind, HostError> + Send>,
+}
+
+/// Output-cache key of a raster-source render, including the assets it may read.
+fn raster_cache_key(
+    plugin_hash: &[u8; 32],
+    grant: Option<&asset_read::AssetGrant>,
+    time_ticks: i64,
+    size: (u32, u32),
+    params: &BTreeMap<String, animathio_core::ParamValue>,
+    opaque_params: &serde_json::Value,
+) -> [u8; 32] {
+    let key = compute_cache_key(plugin_hash, time_ticks, size, params, opaque_params);
+    match grant {
+        Some(grant) => grant.cache_key(key),
+        None => key,
+    }
+}
+
+/// Output-cache key of a vector-source render; time is normalized to 0 when the plugin
+/// output does not depend on it.
+fn vector_cache_key(
+    plugin: &LoadedPlugin,
+    time_ticks: i64,
+    size: (u32, u32),
+    params: &BTreeMap<String, animathio_core::ParamValue>,
+    opaque_params: &serde_json::Value,
+) -> [u8; 32] {
+    let cache_time = if plugin.time_independence.applies(params, opaque_params) {
+        0
+    } else {
+        time_ticks
+    };
+    compute_cache_key(&plugin.wasm_hash, cache_time, size, params, opaque_params)
 }
 
 fn compute_cache_key(

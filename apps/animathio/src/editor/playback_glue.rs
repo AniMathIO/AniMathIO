@@ -228,6 +228,7 @@ impl Editor {
         }
         self.pending_cached_frame = None;
         self.worker.request(RenderRequest {
+            playback: !invalidate_older,
             generation: self.request_generation,
             cache_key,
             cache_epoch: epoch,
