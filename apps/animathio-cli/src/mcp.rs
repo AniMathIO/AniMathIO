@@ -1681,13 +1681,15 @@ fn find_transition(project: &Project, id: TransitionId) -> Result<(TrackId, Tran
 }
 
 /// The kind an `update_transition` call asks for: a new kind (with its direction), a new
-/// wipe direction alone, or the current kind.
+/// wipe direction alone, or the current kind. `kind: "wipe"` without a direction keeps an
+/// existing wipe's direction.
 fn updated_transition_kind(
     current: TransitionKind,
     kind: Option<&str>,
     direction: Option<&str>,
 ) -> Result<TransitionKind, McpError> {
     match (kind, direction) {
+        (Some("wipe"), None) if matches!(current, TransitionKind::Wipe { .. }) => Ok(current),
         (Some(kind), _) => {
             if direction.is_some() && kind != "wipe" {
                 return Err(invalid("direction only applies to the wipe kind"));
@@ -3498,7 +3500,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Set an audio effect's parameters and/or bypass it, on a clip (id) or track (track) chain, as one undo step. `params` maps parameter ids (from list_audio_effects, in dB, Hz and ms) to values; values outside the plugin's range are rejected, and null removes the stored value so the plugin default applies."
+        description = "Set an audio effect's parameters and/or bypass it, on a clip (id) or track (track) chain, as one undo step. `params` maps parameter ids (from list_audio_effects, in dB, Hz and ms) to values; unknown parameter ids and values outside the plugin's range are rejected, and null removes the stored value so the plugin default applies."
     )]
     async fn update_audio_effect(
         &self,
@@ -6670,6 +6672,28 @@ mod effect_track_transition_tests {
         );
         assert_eq!(after.duration, Time(TICKS_PER_SECOND / 10));
 
+        // `kind: "wipe"` without a direction keeps the current wipe direction.
+        server
+            .update_transition(args(
+                json!({"transition_id": 0, "kind": "wipe", "duration_ms": 200}),
+            ))
+            .await
+            .unwrap();
+        let after = transition(&project(&server).await).unwrap();
+        assert_eq!(
+            after.kind,
+            TransitionKind::Wipe {
+                direction: WipeDirection::TopToBottom
+            }
+        );
+        assert_eq!(after.duration, Time(TICKS_PER_SECOND / 5));
+        assert!(
+            server
+                .update_transition(args(json!({"transition_id": 0, "kind": "wipe"})))
+                .await
+                .is_err()
+        );
+
         // A direction alone changes a wipe's direction.
         server
             .update_transition(args(
@@ -6683,7 +6707,8 @@ mod effect_track_transition_tests {
                 direction: WipeDirection::LeftToRight
             }
         );
-        // Kind changes undo in one step each.
+        // Each update undoes in one step.
+        undo(&server).await;
         undo(&server).await;
         undo(&server).await;
         assert_eq!(project(&server).await, before);
