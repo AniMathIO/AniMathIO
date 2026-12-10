@@ -30,14 +30,14 @@ enum SubtitlesAction {
         /// `.srt` or `.vtt` file to read.
         input: PathBuf,
         /// Shift every cue by this many seconds; may be negative (e.g. `-0.5`).
-        #[arg(long, value_parser = parse_offset)]
+        #[arg(long, value_parser = parse_offset, allow_negative_numbers = true)]
         offset: Option<Time>,
         #[command(flatten)]
         look: CaptionLook,
         #[command(flatten)]
         save: SaveArgs,
     },
-    /// Write a subtitle track as SRT or WebVTT, to stdout or --output.
+    /// Write a subtitle track as SRT or `WebVTT`, to stdout or --output.
     Export {
         /// `srt` (default) or `vtt`; a `.vtt`/`.srt` --output extension also selects it.
         #[arg(long, default_value = "srt")]

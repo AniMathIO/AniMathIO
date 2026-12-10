@@ -57,7 +57,7 @@ enum Action {
     #[command(name = "add-math-3d")]
     AddMath3d {
         #[command(flatten)]
-        args: math3d::Math3dArgs,
+        args: Box<math3d::Math3dArgs>,
     },
     /// List the bundled project templates.
     Templates {
@@ -430,7 +430,7 @@ fn run(cli: Cli) -> Result<()> {
         } => run_import_manim(&input, scene.as_deref(), &output)?,
         Action::Animations { action } => run_animations(action)?,
         Action::MathObjects { action } => math_objects::run(action)?,
-        Action::AddMath3d { args } => math3d::run(args)?,
+        Action::AddMath3d { args } => math3d::run(&args)?,
         Action::Render {
             project,
             frame,
@@ -576,7 +576,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Duck { args } => duck::run(args)?,
         Action::Markers { args } => markers::run_markers(args)?,
         Action::Beats { args } => markers::run_beats(args)?,
-        Action::SyncCutsToBeats { args } => sync_cuts::run(args)?,
+        Action::SyncCutsToBeats { args } => sync_cuts::run(&args)?,
         Action::Scenes { args } => scenes::run(args)?,
         Action::Reframe { args } => reframe::run(args)?,
         Action::Models { args } => transcribe::run_models(&args)?,

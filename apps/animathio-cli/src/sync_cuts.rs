@@ -76,7 +76,7 @@ pub(crate) struct SyncCutsArgs {
     save: SaveArgs,
 }
 
-pub(crate) fn run(args: SyncCutsArgs) -> Result<()> {
+pub(crate) fn run(args: &SyncCutsArgs) -> Result<()> {
     let mut bundle = load(&args.project)?;
     let detect = BeatDetectParams {
         clip: args.analyze_clip.map(ClipId),

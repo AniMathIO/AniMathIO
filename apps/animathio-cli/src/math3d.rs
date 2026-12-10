@@ -179,7 +179,7 @@ const OBJECT_KINDS: [&str; 7] = [
 const QUALITIES: [&str; 3] = ["draft", "standard", "high"];
 
 #[allow(clippy::too_many_lines)]
-pub(crate) fn run(args: Math3dArgs) -> Result<()> {
+pub(crate) fn run(args: &Math3dArgs) -> Result<()> {
     if args.output.exists() && !args.overwrite {
         return Err("output exists; pass --overwrite".into());
     }
