@@ -110,9 +110,11 @@ impl EncoderConfig {
 
 /// A streaming MP4 (H.264 + optional AAC) encoder writing to an in-memory buffer.
 ///
-/// Frames are fed in presentation order with [`encode_video_frame`](Self::encode_video_frame);
-/// audio is fed as interleaved f32 PCM with [`encode_audio`](Self::encode_audio). The video
-/// stream signals BT.709 colour explicitly in its VUI.
+/// Frames are fed in presentation order — with the pipelined
+/// [`encode_video_frame_owned`](Self::encode_video_frame_owned) or the inline
+/// [`encode_video_frame`](Self::encode_video_frame); audio is fed as interleaved f32 PCM
+/// with [`encode_audio`](Self::encode_audio). The video stream signals BT.709 colour
+/// explicitly in its VUI.
 pub struct Mp4Encoder {
     width: u32,
     height: u32,
@@ -251,13 +253,33 @@ impl Mp4Encoder {
         })
     }
 
-    /// Encode one RGBA8 frame in presentation order.
+    /// Encode one RGBA8 frame in presentation order, converting inline on the calling
+    /// thread.
+    ///
+    /// This is the ≤2.12.0 interleaving — frame k's video sample reaches the muxer before
+    /// audio k, with no conversion overlap — so it is the reference order for the export
+    /// byte-identity tests. Export paths use
+    /// [`encode_video_frame_owned`](Self::encode_video_frame_owned) instead, whose one-frame
+    /// conversion shift changes only the MP4 mdat interleaving (see [`ConvertAhead`]).
     pub fn encode_video_frame(&mut self, rgba: &[u8]) -> Result<()> {
-        self.encode_video_frame_owned(rgba.to_vec())
+        let _timer = animathio_core::timing::Timer::new("encode-video");
+        let expected = crate::limits::frame_bytes(self.width, self.height)?;
+        if self.frame_index >= crate::limits::MAX_FRAMES {
+            return Err(crate::limits::invalid());
+        }
+        if rgba.len() != expected {
+            return Err(MediaError::Invalid(format!(
+                "frame buffer is {len} bytes, expected {expected}",
+                len = rgba.len()
+            )));
+        }
+        let (y, u, v) = rgba_to_yuv420(rgba, self.width, self.height);
+        self.encode_yuv_planes(&YuvPlanes { y, u, v })
     }
 
     /// Encode one RGBA8 frame given as owned bytes, so the conversion thread can take
-    /// the buffer instead of copying it.
+    /// the buffer instead of copying it. This is the pipelined export path; see
+    /// [`ConvertAhead`] for its muxing-order effect on MP4.
     pub fn encode_video_frame_owned(&mut self, rgba: Vec<u8>) -> Result<()> {
         let _timer = animathio_core::timing::Timer::new("encode-video");
 
@@ -450,6 +472,14 @@ pub(crate) struct YuvPlanes {
 /// conversion overlaps the codec's threaded work instead of serializing with it on the
 /// encoder thread. One pending conversion at a time keeps frames converting and encoding
 /// in submission order, so the codec's input is exactly what an inline conversion fed it.
+///
+/// The one-frame shift also changes the order the MP4 muxer receives its samples in: with
+/// [`Mp4Encoder::encode_video_frame_owned`], frame k's video packet is emitted on the call
+/// for frame k+1 (the last one in `finish`), so `mdat` now interleaves `A1 V1 A2 V2 …`
+/// where ≤2.12.0 wrote `V1 A1 V2 A2 …`. Per-track sample order, pts and codec inputs are
+/// unchanged, so MP4 output stays decode-identical and deterministic even though its
+/// container bytes (mdat layout, stco chunk table) differ. The WebM muxer merges its
+/// queued packets by pts before writing, so WebM output stays byte-identical.
 pub(crate) struct ConvertAhead {
     pending: Option<std::thread::JoinHandle<Result<YuvPlanes>>>,
 }
@@ -726,8 +756,12 @@ mod tests {
             let mut encoder =
                 Mp4Encoder::new(EncoderConfig::video_only(VideoConfig::new(32, 32, rate)))
                     .expect("encoder");
-            encoder.encode_video_frame(first).expect("first frame");
-            encoder.encode_video_frame(second).expect("second frame");
+            encoder
+                .encode_video_frame_owned(first.to_vec())
+                .expect("first frame");
+            encoder
+                .encode_video_frame_owned(second.to_vec())
+                .expect("second frame");
             encoder.finish().expect("finish")
         };
         let dark = [10u8, 12, 16, 255].repeat(32 * 32);

@@ -463,10 +463,11 @@ fn resolve_loop(
             let pool_ready = pool.as_ref().is_some_and(|pool| pool.threads > 0);
             let pooled = pooled_request(&request, pool_ready, &resolver);
             if let (true, Some(host), Some(pool)) = (pooled, &mut host, &pool) {
-                // A pooled seek supersedes older waiting frames exactly like an inline
-                // seek does; their late pool results are dropped for lack of a waiter.
-                // `pooled_request` guarantees nothing else is queued here. A playback
-                // frame must not supersede: older frames may still complete and post.
+                // `pooled_request` pools a seek only when waiting, in-flight and queued
+                // are all empty, so this call clears nothing under the current invariant —
+                // it is a defensive no-op kept in case the pooling rule ever loosens. A
+                // playback frame must not supersede: older frames may still complete and
+                // post while the pool works on newer ones.
                 if !request.playback {
                     resolver.supersede_waiting();
                 }
@@ -573,9 +574,11 @@ impl ResolveState {
         }
     }
 
-    /// Drop waiting frames and their ready outputs; a pooled seek supersedes them the
-    /// way [`Self::resolve_now`] does. Playback frames must never call this: their
-    /// older frames may still complete and post while the pool works on newer ones.
+    /// Drop waiting frames and their ready outputs, the way [`Self::resolve_now`] does.
+    /// The pooled path calls this defensively only: `pooled_request` lets a seek pool just
+    /// when nothing is waiting, so there it clears nothing today. Playback frames must
+    /// never call this: their older frames may still complete and post while the pool
+    /// works on newer ones.
     fn supersede_waiting(&mut self) {
         self.waiting.clear();
         self.ready.clear();
@@ -1071,8 +1074,9 @@ mod tests {
         start(&mut resolver, &mut host, &pool, request(1, &[1]));
         let mut seek = request(2, &[2]);
         seek.playback = false;
-        // The pooled-seek branch in `resolve_loop`: the seek supersedes the older
-        // frame like an inline seek would.
+        // The pooled-seek branch in `resolve_loop` calls `supersede_waiting` defensively;
+        // the real branch can never reach this state (`pooled_request` demands an empty
+        // waiting set), so the test drives the call directly to pin the drop semantics.
         resolver.supersede_waiting();
         resolver.queued = Some(seek);
         resolver.start_queued(&mut host, &pool, &stage);

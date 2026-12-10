@@ -368,6 +368,12 @@ impl Exporter {
             let (done_tx, done_rx) = std::sync::mpsc::channel();
             let worker = scope.spawn(move || -> Result<Vec<u8>, Error> {
                 for (frame, pcm) in rx {
+                    // The owned entry converts frame k one call ahead of the codec, so the
+                    // muxer receives `A1 V1 A2 V2 …` where ≤2.12.0 wrote `V1 A1 V2 A2 …`:
+                    // MP4 mdat interleaving (and the stco chunk table) differs from 2.12.0,
+                    // while the output stays decode-identical and deterministic; WebM's
+                    // by-pts drain keeps those files byte-identical. See media's
+                    // `ConvertAhead` and the export per-track identity test.
                     encoder.encode_video_frame(frame.pixels)?;
                     encoder.encode_audio(&pcm)?;
                     if done_tx.send(()).is_err() {
