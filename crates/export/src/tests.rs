@@ -627,17 +627,20 @@ fn project_error_clips_still_export() {
 }
 
 #[test]
-fn pipelined_export_is_byte_identical_to_serial_encoding() {
+fn pipelined_export_matches_serial_encoding_per_track() {
     let (project, assets) = project();
     let range = TimeRange::new(Time(0), Time(TICKS_PER_SECOND / 5)).unwrap();
     let rate = project.frame_rate();
-    let mut serial = Exporter::new(&project, &assets).unwrap();
-    let mut encoder = Mp4Encoder::new(EncoderConfig::with_audio(
-        VideoConfig::new(160, 90, rate),
-        AudioConfig::new(48_000, 2, 128_000),
-    ))
-    .unwrap();
-    serial
+    let config = || {
+        EncoderConfig::with_audio(
+            VideoConfig::new(160, 90, rate),
+            AudioConfig::new(48_000, 2, 128_000),
+        )
+    };
+    // Render once, so the serial references below get exactly the exporter's inputs.
+    let mut rendered = Vec::new();
+    Exporter::new(&project, &assets)
+        .unwrap()
         .encode_frames(
             &project,
             range,
@@ -645,16 +648,64 @@ fn pipelined_export_is_byte_identical_to_serial_encoding() {
             &mut |_| true,
             &mut |scene| animathio_plugin_host::test_support::resolve(&scene, (160, 90)),
             |frame, pcm| {
-                encoder.encode_video_frame(&frame.pixels)?;
-                encoder.encode_audio(&pcm)?;
+                rendered.push((frame.pixels, pcm));
                 Ok(())
             },
         )
         .unwrap();
-    let expected = encoder.finish().unwrap();
-    let actual =
-        export_with_plugins(&project, &assets, range, Settings::default(), |_| true).unwrap();
-    assert_eq!(actual, expected);
+
+    // Reference: the ≤2.12.0 order — inline conversion, video frame k then audio k, with
+    // no `ConvertAhead` shift — driven through the plain encode calls.
+    let mut serial_mp4 = Mp4Encoder::new(config()).unwrap();
+    let mut serial_webm = WebmEncoder::new(config()).unwrap();
+    for (pixels, pcm) in &rendered {
+        serial_mp4.encode_video_frame(pixels).unwrap();
+        serial_mp4.encode_audio(pcm).unwrap();
+        serial_webm.encode_video_frame(pixels).unwrap();
+        serial_webm.encode_audio(pcm).unwrap();
+    }
+    let serial_mp4 = serial_mp4.finish().unwrap();
+    let serial_webm = serial_webm.finish().unwrap();
+
+    // The real exporter runs the pipelined worker (`ConvertAhead`).
+    let pipelined_mp4 = export_with_plugins(
+        &project,
+        &assets,
+        range,
+        Settings {
+            format: Format::Mp4,
+            ..Settings::default()
+        },
+        |_| true,
+    )
+    .unwrap();
+    let pipelined_webm = export_with_plugins(
+        &project,
+        &assets,
+        range,
+        Settings {
+            format: Format::Webm,
+            ..Settings::default()
+        },
+        |_| true,
+    )
+    .unwrap();
+
+    // WebM's muxer merges queued packets by pts before writing, so the one-frame
+    // conversion shift does not move a byte.
+    assert_eq!(pipelined_webm, serial_webm, "WebM must stay byte-identical");
+    // MP4's writer appends samples to mdat in arrival order, so the shifted video packet
+    // arrival changes the container bytes ...
+    assert_ne!(
+        pipelined_mp4, serial_mp4,
+        "MP4 mdat interleaving must differ from ≤2.12.0"
+    );
+    // ... while every per-track sample (bytes and pts) is unchanged, so the decoded
+    // video frames and audio samples are identical.
+    let (serial_frames, serial_audio) = decode_all(&serial_mp4, rendered.len());
+    let (pipelined_frames, pipelined_audio) = decode_all(&pipelined_mp4, rendered.len());
+    assert_eq!(pipelined_frames, serial_frames, "decoded video must match");
+    assert_eq!(pipelined_audio, serial_audio, "decoded audio must match");
 }
 
 #[test]
@@ -709,13 +760,13 @@ fn chapter_settings(embed_chapters: bool) -> Settings {
     }
 }
 
-fn decode_all(mp4: &[u8]) -> (Vec<Vec<u8>>, Vec<f32>) {
+fn decode_all(mp4: &[u8], frame_count: usize) -> (Vec<Vec<u8>>, Vec<f32>) {
     let backend = FilmCraftBackend::new();
     let bytes: Arc<[u8]> = Arc::from(mp4);
     let video = backend
         .open_video_bytes("export.mp4", bytes.clone())
         .unwrap();
-    let frames = (0..60)
+    let frames = (0..i64::try_from(frame_count).unwrap())
         .map(|i| {
             let time = Time(i * TICKS_PER_SECOND / 30);
             video.frame_at(time).unwrap().pixels.to_vec()
@@ -761,8 +812,8 @@ fn chapters_embed_into_a_faststart_export_without_changing_decoded_media() {
 
     // Decoding both files yields identical frames and samples: every chunk offset still
     // lands on its sample.
-    let (frames_with, audio_with) = decode_all(&with);
-    let (frames_without, audio_without) = decode_all(&without);
+    let (frames_with, audio_with) = decode_all(&with, 60);
+    let (frames_without, audio_without) = decode_all(&without, 60);
     assert_eq!(frames_with.len(), 60);
     assert!(frames_with.iter().any(|f| f.iter().any(|&b| b != 0)));
     assert!(frames_with == frames_without, "decoded video frames differ");
@@ -1005,7 +1056,7 @@ fn webm_export_is_deterministic_and_pipelined_equals_serial() {
             &mut |_| true,
             &mut |scene| animathio_plugin_host::test_support::resolve(&scene, (160, 90)),
             |frame, pcm| {
-                encoder.encode_video_frame(&frame.pixels)?;
+                encoder.encode_video_frame_owned(frame.pixels)?;
                 encoder.encode_audio(&pcm)?;
                 Ok(())
             },
