@@ -455,6 +455,20 @@ impl Editor {
                 self.after_edit(cx);
                 serde_json::to_value(added)?
             }
+            Call::TemplatesSave { params } => {
+                let id =
+                    animathio_control::save_project_template(&self.project, &self.assets, params)?;
+                // Refresh the launcher/library cards like the Save as template dialog.
+                self.title_library.templates_started = false;
+                cx.notify();
+                serde_json::json!({ "id": id })
+            }
+            Call::TemplatesDelete { id } => {
+                animathio_control::delete_user_template(&id)?;
+                self.title_library.templates_started = false;
+                cx.notify();
+                serde_json::to_value(())?
+            }
             Call::EffectsList => {
                 serde_json::to_value(animathio_control::effect_infos(self.available_effects()))?
             }

@@ -123,6 +123,11 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 | `move_clip` | Move a clip to a new start time and/or another track, keeping duration, source offset, and link group (one undo step) | `clip_id`; optional `track` and `time_ms` (at least one). Overlaps at the destination and locked destination tracks fail the move |
 | `merge_clips` | Merge two adjacent clips that a split produced back into one (one undo step) | `left_clip_id`, `right_clip_id`: same track, the left ends exactly where the right starts, continuous source time, identical settings; the left keeps its id |
 | `set_clip_link` | Set or clear a clip's companion link group — clips sharing a group move and edit together (one undo step) | `id`; optional `group` (arbitrary companion-group id, conventionally the other clip's id; omit or `null` to unlink) |
+| `add_track` | Add an empty track (one undo step) | Optional `name` (default `Track <id>`), `index` (back-to-front position, 0 = bottom; default on top); returns `track_id` |
+| `remove_track` | Remove a track with its clips, transitions, and track audio effects (one undo step; undo restores them) | `track`; locked tracks are refused; linked companions on other tracks stay; returns `removed_clips` |
+| `rename_track` | Rename a track (one undo step) | `track`, `name` (trimmed, non-blank) |
+| `move_track` | Move a track within the back-to-front layer stack (one undo step) | `track`, `index` (position after the move, below the track count) |
+| `set_track_state` | Set a track's mute, solo, lock, and gain (one undo step) | `track`, at least one of `muted`, `solo`, `locked` (`bool`), `gain` (linear, finite, `>= 0`); returns the resulting state |
 | `update_element` | Update clip spatial placement, visible time frame, or media fit (one undo step) | `id`; optional `placement` (`x`, `y`, `width`, `height`, `rotation`, `scale_x`, `scale_y`), `time_frame` (`start`, `end` ms), `fit` (`fit`/`contain`, `fill`/`cover`, `stretch`, `none`/`original`) |
 | `remove_element` | Remove a clip by id (one undo step) | `id`; linked companions follow; fails if referenced by a transition |
 | `set_canvas` | Set canvas resolution, background color, and duration | Optional `width`, `height`, `background_color` (`#RRGGBB[AA]`), `max_time_ms` |
@@ -132,12 +137,20 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 | `add_effect` | Add a pixel effect to a clip's chain (one undo step) | `id` (clip), `plugin`, `effect`, optional `params` overrides; returns `effect_id` |
 | `list_audio_effects` | List audio effects provided by loaded audio-effect plugins | Returns plugin id, effect id, name, description, and numeric parameter schemas (dB/Hz/ms) |
 | `add_audio_effect` | Add an audio effect to a clip (`id`) or track (`track`) chain (one undo step) | Exactly one of `id` or `track`, `plugin`, `effect`, optional `params`, `index`; returns `{chain, effect_id}` |
+| `remove_effect` | Remove a pixel effect from a clip's chain (one undo step) | `id` (clip), `effect_id`; fails while keyframes animate one of the effect's parameters |
+| `move_effect` | Reorder a pixel effect within its clip's chain (one undo step) | `id` (clip), `effect_id`, `index` (zero-based position after the move, below the chain length) |
+| `update_effect` | Set a pixel effect's parameters and/or bypass it (one undo step) | `id` (clip), `effect_id`, at least one of `params` (parameter id to value; `null` removes the stored value) and `bypass` (`bool`); out-of-range values are rejected |
+| `remove_audio_effect` | Remove an audio effect from a clip or track chain (one undo step) | Exactly one of `id` (clip) or `track`, `effect_id`; fails while keyframes animate one of its parameters |
+| `move_audio_effect` | Reorder an audio effect within its clip or track chain (one undo step) | Exactly one of `id` or `track`, `effect_id`, `index` (zero-based position after the move) |
+| `update_audio_effect` | Set an audio effect's parameters and/or bypass it (one undo step) | Exactly one of `id` or `track`, `effect_id`, at least one of `params` (`null` removes a value) and `bypass` |
 | `list_plugins` | List loaded bundled plugins, installed community plugins, and the community switch | Read-only; install/enable plugins via the editor UI or `animathio-cli plugins` |
 | `add_keyframe` | Add or replace a keyframe on a transform, clip/plugin param, or effect param (one undo step) | `id`, `target`, `time_ms` (clip-local), `value` (number, bool, `[x,y]`, `[r,g,b,a]`/`#RRGGBB[AA]`, or string), optional `interpolation` (`linear`/`hold`/`ease_in_out`), `effect_id` |
 | `remove_keyframe` | Remove one keyframe at a clip-local time — the animation goes away with its last keyframe (one undo step) | `id`, `target`, `time_ms` (clip-local), optional `effect_id`; fails when no keyframe exists at that time |
 | `move_keyframe` | Move one keyframe to a free clip-local time (one undo step) | `id`, `target`, `from_ms`, `to_ms` (clip-local), optional `effect_id`; fails when the source keyframe is missing, `to_ms` is occupied, or `from_ms` equals `to_ms` |
 | `add_transition` | Add a transition on the cut between two adjacent clips | `duration_ms`; either `between_clip_a` + `clip_b` or `at_time_ms` (+ optional `track`); `kind` (`cross_dissolve`, `dip_to_black`, `dip_to_white`, `wipe` + `direction`) |
 | `list_transitions` | List every transition with its track, clips, kind, cut, and duration | No parameters |
+| `remove_transition` | Remove a transition (one undo step) | `transition_id` |
+| `update_transition` | Change a transition's kind, wipe direction, and/or duration, keeping its id and clips (one undo step) | `transition_id`, at least one of `kind`, `direction` (wipes only; alone it changes a wipe's direction), `duration_ms` (centred on the cut) |
 | `undo` | Undo the last edit in history | No parameters; returns `{undone}` |
 | `redo` | Redo the last undone edit in history | No parameters; returns `{redone}` |
 | `seek` | Move the playhead to a timeline time | `time_ms` |
@@ -174,6 +187,8 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 | `import_subtitles` | Import an SRT or WebVTT file as caption clips on a `Subtitles` track | `path`, optional `offset_ms`, `style`, and look options (`font_size`, `color`, `accent`, `outline`, `position`, `max_words`) |
 | `list_templates` | List bundled and user project templates with placeholder clip ids | No parameters |
 | `create_from_template` | Create, save, and open a `.amio` project from a template | `template`, `output` (`.amio`), optional `text` map, `media` map, `cover` |
+| `save_template` | Save the current project and its media as a user template (like File > Save as template) | `name`, optional `category` (default `My templates`), `description`, `placeholders` (`[{clip, label?}]`); returns the generated `id` |
+| `delete_template` | Delete a user template from the library | `template` (a `user-…` id); bundled templates are refused |
 | `list_title_presets` | List bundled title preset ids, editable fields, layers, and motion | No parameters |
 | `add_title` | Add an animated linked title composition or legacy single text clip | `start_ms`, `duration_ms`; `preset` + `fields` (or `text` + legacy `style`: `title`/`lower_third`/`caption`) |
 | `batch` | Apply core `Command` ops atomically as one undo step | `ops` array of externally-tagged `Command` JSON with integer ticks (`705600000`/s) |
@@ -199,6 +214,8 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 
 `add_transition` applies `Command::AddTransition` through the shared history, so it is undoable; the clips must be adjacent on one track and long enough to cover half the duration on each side. On the control protocol, use `command.apply` with `AddTransition`, `RemoveTransition`, or `SetTransitionDuration`.
 
+Effect, track, and transition editing tools reuse the editor's core commands, so each call is one undo step and validates ids before changing anything (unknown clip, effect, track, or transition ids are tool errors). `update_effect`/`update_audio_effect` batch `SetEffectParam`/`SetAudioEffectParam` with `SetEffectBypass`/`SetAudioEffectBypass`; parameter ranges are checked against the loaded effect plugins. Clip effect edits on a locked track fail; track-level audio effects, mute, solo, lock, and gain stay editable on a locked track, so `set_track_state` can always unlock one. `remove_track` refuses a locked track and otherwise removes its clips, transitions, and audio effects in one `RemoveTrack` that undo restores exactly. `update_transition` uses `SetTransitionDuration` when only the duration changes and otherwise replaces the transition in one batch, keeping its id, clips, and track.
+
 `add_media` probes video files and creates aligned video and companion audio clips when the source has audio. Asset, tracks, and clips are one undoable batch. Video without an audio stream stays video-only. Companion audio starts with gain 1 and muted 0.
 
 Example MCP `tools/call` arguments:
@@ -210,6 +227,9 @@ Example MCP `tools/call` arguments:
 {"name":"set_plugin_param","arguments":{"id":2,"name":"phi","value":55.0}}
 {"name":"import_manim_scene","arguments":{"path":"/path/to/scene.py","scene":"Demo","replace":false}}
 {"name":"add_transition","arguments":{"at_time_ms":2000,"kind":"cross_dissolve","duration_ms":500}}
+{"name":"update_transition","arguments":{"transition_id":0,"kind":"wipe","direction":"top_to_bottom"}}
+{"name":"update_effect","arguments":{"id":3,"effect_id":0,"params":{"amount":0.5},"bypass":false}}
+{"name":"set_track_state","arguments":{"track":2,"muted":true,"locked":true}}
 {"name":"remove_range","arguments":{"from_ms":500,"to_ms":1500,"ripple":true}}
 {"name":"batch","arguments":{"ops":[{"SplitAt":{"times":[705600000]}},{"RippleDelete":{"clip":4}}]}}
 ```
@@ -271,7 +291,7 @@ In the editor, Clip > Automatic cuts opens `apps/animathio/src/editor/autocut.rs
 
 ### Templates
 
-`list_templates` returns bundled and user template manifests (`id`, `name`, `description`, `aspect`, `category`, `placeholders`); each placeholder has its `clip` id, `label`, and `accepts_text` (true for text and LaTeX clips). `create_from_template` takes `template` (catalog id), `output` (new `.amio` path), optional `text` and `media` maps (decimal placeholder clip id to replacement text or local image/video path), and `cover` (default `false`: contain). It refuses existing destinations, unknown placeholders, audio files, and a placeholder present in both maps, writes the project, and opens it through the current control backend. Replacement swaps the clip's source in place, retaining its timing, transform, effects, animation, and linked companions. The media is fitted to the placeholder's box through the clip's `fit` field (`cover` crops, `contain` letterboxes), honoured by both render backends. User templates live in the platform user data directory under `templates`, separate from the project schema; the editor's File > Save as template… writes them and the launcher lists them with a delete action.
+`list_templates` returns bundled and user template manifests (`id`, `name`, `description`, `aspect`, `category`, `placeholders`); each placeholder has its `clip` id, `label`, and `accepts_text` (true for text and LaTeX clips). `create_from_template` takes `template` (catalog id), `output` (new `.amio` path), optional `text` and `media` maps (decimal placeholder clip id to replacement text or local image/video path), and `cover` (default `false`: contain). It refuses existing destinations, unknown placeholders, audio files, and a placeholder present in both maps, writes the project, and opens it through the current control backend. Replacement swaps the clip's source in place, retaining its timing, transform, effects, animation, and linked companions. The media is fitted to the placeholder's box through the clip's `fit` field (`cover` crops, `contain` letterboxes), honoured by both render backends. User templates live in the platform user data directory under `templates`, separate from the project schema; the editor's File > Save as template… and the `save_template` tool write them, and the launcher (with its delete action) and `delete_template` remove them. Templates are saved under a generated `user-…` id, never under a path built from the name.
 
 ### Auto-reframe
 
@@ -396,6 +416,8 @@ A closed editor bridge or dropped reply channel returns **-32004** immediately w
 | `graph.add` | `{ params: { x_min?, x_max?, y_min?, y_max?, items?, show_grid?, show_axes?, show_labels?, color?, x?, y?, start?, duration?, draw_duration? } }` | `{ track_id, clip_id }` |
 | `titles.list` | — | Bundled title presets and editable fields |
 | `titles.add` | `{params: {preset, fields?, range: {start, end}}}` | `{track_id, clip_id}`; linked plugin composition, one undo step |
+| `templates.save` | `{ params: { name, category?, description?, placeholders?: [{ clip, label? }] } }` | `{ id }`; snapshots the project and its asset bytes into the user template library (the editor also refreshes its template cards) |
+| `templates.delete` | `{ id }` | — (removes a generated `user-…` template; bundled templates and other ids are refused) |
 | `plugins.list` | — | `{ community_enabled, plugins: [PluginInfo] }`: the loaded bundled plugins and the installed community plugins (id, name, version, description, kinds, source `bundled`/`community`, enabled, loaded). Read-only; installing, enabling, and removing plugins is only possible in the editor and with `animathio-cli plugins` |
 | `elements.list` | — | `{ math_objects: [MathObjectKindInfo], plugins: [ElementPluginInfo] }`: typed Math panel object kinds and loaded `clip-source`/`raster-source` plugins with their `InspectorParam` schemas |
 | `animations.list` | — | `[AnimationPresetInfo]` (plugin, preset, name, description, role `in`/`out`/`emphasis`, applies_to, default_duration in ticks, options with id/label/kind/default/min/max/options) from loaded animation-preset plugins |
