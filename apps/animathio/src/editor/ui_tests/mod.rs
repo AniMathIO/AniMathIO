@@ -208,6 +208,25 @@ impl Ui {
         self.cx.run_until_parked();
     }
 
+    /// A double click at a window position: one press-and-release pair with a
+    /// click count of two, as the second click of a real double click arrives.
+    pub(super) fn double_click(&mut self, position: gpui::Point<gpui::Pixels>) {
+        self.cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            modifiers: gpui::Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        self.cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers: gpui::Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+        });
+        self.cx.run_until_parked();
+    }
+
     /// Advance the test clock, firing timers (debounced previews, animations).
     pub(super) fn advance_clock(&mut self, duration: std::time::Duration) {
         self.cx.executor().advance_clock(duration);

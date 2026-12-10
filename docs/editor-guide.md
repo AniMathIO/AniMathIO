@@ -10,16 +10,18 @@ Desktop workflows, controls and examples for AniMathIO 2. See also the
    around them.
 2. **Add something.** On an empty project the viewer offers the three first steps as buttons:
    **Add LaTeX…**, **Add text** and **Import media…**. In **Library → Media** click
-   **Import media** (Ctrl/Cmd+I) and click or drag a card onto the timeline; on a project
-   without tracks, clicking or dropping media creates one and selects the placed clip. In
-   **Elements** pick Text, LaTeX, a shape or a graph and press **Add**; new elements land on a
-   free layer above the media at the playhead. An empty timeline row says what can be dropped
-   there.
+   **Import media** (Ctrl/Cmd+I), then insert a card at the playhead with its + button, a
+   double-click or Enter, or drag it onto the timeline; on a project without tracks, inserting
+   or dropping media creates one and selects the placed clip. A single click only selects a
+   library card (accent highlight), never the timeline. In **Elements** pick Text, LaTeX, a
+   shape or a graph and press **Add**; new elements land on a free layer above the media at
+   the playhead. An empty timeline row says what can be dropped there.
 3. **Edit on the timeline.** Drag a clip to move it, drag an edge to trim, move the playhead and
    press Ctrl/Cmd+K to split. Splitting with the playhead outside every clip shows a hint instead
    of doing nothing. Ctrl/Cmd+Z undoes any of it.
 4. **Animate and polish.** Select a clip, then use **Effects** for effects, animation presets and
-   fades (the tab reminds you to select a clip first), or the inspector's keyframe diamonds.
+   fades (the tab reminds you to select a clip first), or the inspector's keyframe diamonds
+   (see [Keyframes](#keyframes)).
 5. **Export.** **Export** in the title bar (Ctrl/Cmd+M) opens the export form. An empty project
    says there is nothing to export yet; an in/out or custom range that is empty or outside the
    project is explained in the dialog.
@@ -39,8 +41,11 @@ shows the running version.
 Click a clip in the viewer or on the timeline to select it. The inspector opens with a
 **Quick edit** section at the top: the few properties most people change for that kind of clip
 (text: content, font size, colour; LaTeX: expression, colour, size; shapes: fill, stroke and
-size; image and video: fit; math 3D: object, size, colour, camera phi/theta and the axes
-switch), followed by position, scale, rotation and opacity for every visual clip. The section
+size; image and video: fit; math 3D: object, size, colour, the object's Rotate X / Rotate Y /
+Rotate Z, camera phi/theta and the axes switch), followed by position, scale, rotation and
+opacity for every visual clip. For a math 3D clip the rotation row reads **Clip rotation**:
+it turns the whole rendered clip, while **Rotate X / Y / Z** spin the object itself (degrees,
+also keyframeable) and **Camera phi/theta** orbit the scene camera. The section
 flashes briefly with an accent outline so the eye lands on it (skipped under
 **Preferences → Reduce motion**), and the inspector scrolls to the top. Selecting the same
 clip again does not flash again. The full parameter list stays below in its usual groups, so
@@ -50,6 +55,112 @@ and the box itself is drawn with a dark understroke under the accent outline so 
 light and dark content. Moving the pointer over a different clip draws a faint outline around
 it first, so a click lands where you expect; the outline follows the clip's real shape, not
 its bounding rectangle.
+
+## Keyframes
+
+A keyframe stores one property's value at one moment inside a clip. Between two keyframes the
+value interpolates; before the first and after the last key the value stays at that end key.
+A property that has keyframes is animated: the viewer then shows it changing over time, and
+its listed value follows the playhead.
+
+### Where keyframes show
+
+- **Inspector.** Every animatable row carries a keyframe column to the left of the label: a
+  filled diamond means a keyframe sits at the playhead, a hollow one means the property is
+  animated but has no key here. The chevrons next to the diamond jump to the property's
+  previous or next keyframe; they are enabled once the property has keys. Rows that pair two
+  properties (Position, Scale) share one diamond that keys or clears both, and their chevrons
+  jump to the nearest key of either. The **Quick edit** rows carry the same diamonds.
+- **Timeline.** The selected clip draws its keyframes as small diamonds along a faint lane
+  line near the bottom of the clip block. Diamonds of every animated property are painted at
+  their times.
+
+### Adding, moving and removing
+
+- **Add.** Click a hollow diamond: it writes a keyframe at the playhead holding the property's
+  current value, so nothing jumps. Press the diamond again later (or edit the value, see
+  auto-key below) to add more keys.
+- **Move.** Drag a diamond along the timeline lane. A key stays inside its own clip, and a
+  drag is one undo step.
+- **Remove.** Click a filled diamond at the playhead to remove that key, or right-click a
+  diamond in the timeline and choose **Remove keyframe**. Removing a property's last key
+  removes its animation entirely; later edits then change the static value again.
+- **Jump.** Press `[` or `]` to step the playhead to the previous or next keyframe (of the
+  selected clip, or of any clip when none is selected); see
+  [keyboard shortcuts](keyboard-shortcuts.md#playback-and-navigation).
+
+Keyframe times are clip-local: they move with the clip and keep their offsets when the clip is
+dragged. Keys outside a trimmed clip stay in the project but are not shown as jump targets.
+
+### Interpolation
+
+Each keyframe stores how the value travels **from** it to the next key. Three choices exist:
+
+| Interpolation | Behaviour |
+| --- | --- |
+| **linear** | Constant speed between the two keys (the default). |
+| **hold** | Keep this key's value until the next key, then switch. |
+| **ease** | Smooth acceleration in and deceleration out (cubic smoothstep). |
+
+Set the choice on a selected keyframe: right-click its diamond in the timeline, or use the
+**Keyframe** section that appears in the inspector while a timeline keyframe is selected.
+Text, choices, switches and asset references never interpolate; they hold until the next key.
+Numbers interpolate per value, colours per channel, points per coordinate.
+
+### Auto-key
+
+Editing an animated property writes keyframes for you. The rule the editor applies to every
+value edit (number fields, sliders, scrub labels, colour pickers, plugin parameters):
+
+- If the property already has keyframes, the edit **adds or updates a keyframe at the
+  playhead** with the edited value. A key that already sits at the playhead is updated in
+  place, keeping its interpolation; otherwise a new key is inserted there.
+- If the property has no keyframes, the edit changes the **static base value** and nothing is
+  keyed.
+
+So animation starts either by clicking a hollow diamond (which writes the first key) or by
+adding a keyframe another way; from then on, every edit at a new playhead position creates a
+key there. This is intentional auto-key: to change a property's whole animation shape you move
+the playhead to the key you want and edit there. To avoid accidental keys, remove the
+property's keys (the last click on a filled diamond clears the animation) and edit the static
+value instead. Undo (Ctrl/Cmd+Z) also reverts any unwanted key.
+
+### What can be animated
+
+- **Transform:** position X and Y, scale X and Y, rotation and opacity, each keyed separately.
+- **Clip and plugin parameters** whose values interpolate: numbers, colours and points (for
+  example a graph coefficient, a fill colour, a math 3D camera angle). Text, choices and
+  switches get no keyframe controls.
+- **Effect parameters** of a clip's video effects and clip audio effects, addressed per effect
+  instance. Track-level audio effects cannot carry keyframes.
+- **Animation presets** (inspector **Animations** or **Effects → Animations**) write ordinary
+  keyframes for you — entrances at the clip start, exits at its end, emphasis in the middle —
+  as one undo step, so they need no plugin afterwards. See [Library](#library).
+
+### A worked example: fade in and slide a formula over 2 s
+
+1. Add a LaTeX clip and select it. Park the playhead at the clip's start.
+2. In the inspector's **Compositing** section click the **Opacity** diamond once: a keyframe
+   is written at the playhead. Type `0` — because Opacity is now animated, this updates that
+   key to 0.
+3. Click the **Position** diamond once (it keys X and Y together) and type the starting X.
+4. Move the playhead 2 seconds forward (still inside the clip) and set Opacity to `1` and X to
+   the end position. Both edits auto-key at the playhead.
+5. Play: the formula fades in while it moves across the first 2 seconds. Select a keyframe
+   diamond in the timeline and pick **ease** from the right-click menu to soften either
+   motion.
+
+### Keyframes over MCP and the CLI
+
+The MCP `add_keyframe` tool writes the same keyframes: pass the clip `id`, a `target`
+(`x`, `y`, `scale_x`, `scale_y`, `rotation`, `opacity`, or a parameter name; add `effect_id`
+for an effect parameter), clip-local `time_ms`, the `value`, and optionally `interpolation`
+(`linear`, `hold`, `ease_in_out`). See the
+[MCP tool table](mcp.md#tools); `apply_animation_preset` applies a whole preset as keyframes.
+Headlessly, `animathio-cli mcp --project file.amio` exposes the same tools, and
+`animathio-cli animations apply` writes a preset's keys into a project archive
+([CLI reference](cli.md#animations)). Removing keys works through the raw `command` method
+(`RemoveKeyframe`) or the editor UI.
 
 ## Library
 
@@ -64,9 +175,9 @@ columns at the default width and three in a wide dock.
 
 | Tab | Contents and actions |
 | --- | --- |
-| **Media** | Imported assets only. Search names, filter All/Video/Images/Audio, switch grid/list, import with the header + button, click to place or drag to the timeline. |
-| **Elements** | Text & formulas (LaTeX, Text), Shapes & geometry (points, lines, vectors, polygons, circles, ellipses), Graphs & grids (plots, Cartesian and polar grids). Click a card or press Enter/Space to configure; + adds defaults; drag its preview to the timeline. More shapes retains the generic Shapes source for rectangles, stars and arrows. Third-party clip sources appear under Plugins in this tab. |
-| **Titles** | Title compositions and caption presets. Double-click, the card's + button or Enter/Space adds at the playhead; drag to place on the timeline. Linked text fields remain editable in the inspector. |
+| **Media** | Imported assets only. Search names, filter All/Video/Images/Audio, switch grid/list, import with the header + button. A click selects a card; its + button, a double-click or Enter places it at the playhead; drag to the timeline. |
+| **Elements** | Text & formulas (LaTeX, Text), Shapes & geometry (points, lines, vectors, polygons, circles, ellipses), Graphs & grids (plots, Cartesian and polar grids). A click selects a card and reveals its configure button; +, double-click or Enter/Space adds defaults at the playhead; drag its preview to the timeline. More shapes retains the generic Shapes source for rectangles, stars and arrows. Third-party clip sources appear under Plugins in this tab. |
+| **Titles** | Title compositions and caption presets. A click selects the card; double-click, the card's + button or Enter/Space adds at the playhead; drag to place on the timeline. Linked text fields remain editable in the inspector. |
 | **Effects** | While no clip is selected a hint says to select one first. Video effects (including Clipped slide), audio effects, one-second transitions/fades, animation presets grouped by In/Out/Emphasis, and Write on for a selected LaTeX clip. Effects still drag onto clips; clicking or Enter/Space applies to the selection. Transition buttons apply to selected clips. |
 | **Plugins** | Installed first-party and community plugins, the Community plugins switch, live Enable/Remove controls, Install from file (the + button), and Browse with search, verified installs and explicit updates. First-party plugins stay enabled. Load failures are listed here too. |
 
@@ -362,11 +473,11 @@ show their real keyboard shortcut (the same bindings as the menu bar and Help > 
 shortcuts), for example Cut, Copy, Duplicate, Split, Delete, Ripple delete and Unlink
 (Ctrl/Cmd+L also links unlinked selected clips).
 
-**Adding elements.** Text, shapes, LaTeX and graphs from the library (click a card, or drag
-it onto the timeline) are overlays: they land on the dropped row or the first free track above
+**Adding elements.** Text, shapes, LaTeX and graphs from the library (a card's + button or
+a double-click, or drag it onto the timeline) are overlays: they land on the dropped row or the first free track above
 everything they overlap, and a new track is created when none is free, so you never have to
 move the playhead past existing media. Track and clip are one undo step. MCP `add_math` and
-`add_graph` do the same. Media clicked or dropped from the Media tab follows the same rule: when
+`add_graph` do the same. Media inserted from the Media tab (+ button, double-click or Enter) or dropped onto the timeline follows the same rule: when
 the chosen track is busy (or locked) over that time, the clip goes to a free layer (or a new track)
 instead of failing, as one undo step. A new formula starts at 14 % of the shorter frame edge, centred, so it reads
 the same on 16:9 and 9:16.
@@ -485,7 +596,7 @@ Shift+Enter for a new line.
 without inserting clips or changing the playhead. Files that cannot be imported are named in
 the error message together with the accepted formats (PNG, JPEG, WebP, BMP; WAV, MP3, FLAC, AAC,
 M4A, OGG; MP4, MOV, MKV, WebM); the other files in the same selection still import. Drag a library card onto a timeline
-track to place it, or click it to add at the playhead. Use **Add track** in the timeline
+track to place it, or add it at the playhead with its + button, a double-click or Enter; a single click only selects the card. Use **Add track** in the timeline
 header to create an empty foreground layer at the top; adding a track is undoable.
 Foreground visual tracks appear above background tracks, with audio-only tracks below.
 Track headers, drops, selection and reorder gestures use this same display order; the
@@ -518,8 +629,8 @@ shows the registered bindings. Text fields support selection, paste and IME.
 
 The library's **Titles** tab offers eight animated compositions (plus the typography presets below): centered title,
 title + subtitle, lower third, caption bar, chapter card, end card, kinetic word
-pop and math title. Double-click a card to add five seconds at the playhead, or
-drag it to a timeline position. The inspector exposes the linked composition's
+pop and math title. Double-click a card, or use its + button, to add five seconds at the
+playhead, or drag it to a timeline position; a single click selects the card. The inspector exposes the linked composition's
 text fields. All layers move together and insertion undoes in one step.
 Thumbnails render on the CPU in the background and are cached per canvas size.
 Text/shapes plugins are required; math titles also need the LaTeX plugin.
@@ -631,7 +742,8 @@ guide](design.md).
 
 The library's **Elements** tab provides grouped preview cards for LaTeX, text, points, lines,
 vectors, polygons, plots, circles, ellipses and Cartesian/polar grids. Click a
-card for typed fields and a live preview, use its plus button for defaults, or
+card to select it (the selected card reveals a configure button for typed fields
+and a live preview), use its plus button or a double-click for defaults, or
 drag it onto the timeline. Double-click an existing object to edit it. LaTeX has
 snippets, formula templates and a Write on preset. In its dialog, Color and Write on sit
 beside the source (above the palette); the Write on switch works while adding and while
