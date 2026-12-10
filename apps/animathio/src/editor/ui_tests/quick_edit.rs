@@ -2,7 +2,8 @@
 //! Quick edit section, flashes it, scrolls to the top, and labels the selected
 //! clip in the viewer.
 
-use gpui::px;
+use animathio_core::{ParamValue, Target};
+use gpui::{Focusable as _, px};
 
 use super::fixtures::sample;
 use super::helpers::bounds_of;
@@ -10,6 +11,7 @@ use super::{
     Clip, ClipId, ClipKind, Command, TICKS_PER_SECOND, TestAppContext, Time, TimeRange, Track,
     TrackId, Ui, require_plugins,
 };
+use crate::editor::actions::{Redo, Undo};
 
 /// The quick section's rows read top to bottom: Fit (media only), Position,
 /// Scale, Rotation, Opacity — above the full parameter list.
@@ -128,11 +130,13 @@ fn a_text_clip_quick_edit_shows_content_size_and_colour(cx: &mut TestAppContext)
     }
 }
 
-/// A math 3D clip's Quick edit leads with its object, size, colour, camera
-/// angles and the axes switch.
+/// A math 3D clip's Quick edit leads with its object, size, colour and the
+/// object's Rotate X/Y/Z, keeps the camera angles after them and the axes
+/// switch last, and labels the clip's own 2D rotation "Clip rotation" so it
+/// is not mistaken for the object spin.
 #[gpui::test]
-fn a_math_3d_clip_quick_edit_shows_object_camera_and_axes(cx: &mut TestAppContext) {
-    if !require_plugins("a_math_3d_clip_quick_edit_shows_object_camera_and_axes") {
+fn a_math_3d_clip_quick_edit_shows_object_rotation_camera_and_axes(cx: &mut TestAppContext) {
+    if !require_plugins("a_math_3d_clip_quick_edit_shows_object_rotation_camera_and_axes") {
         return;
     }
     let (mut project, assets) = sample();
@@ -158,14 +162,125 @@ fn a_math_3d_clip_quick_edit_shows_object_camera_and_axes(cx: &mut TestAppContex
     let mut ui = Ui::open(cx, project, assets);
     ui.update(|e, _, cx| e.select_only(ClipId(9), cx));
     ui.update(|_, window, _| window.refresh());
+    let quick = bounds_of(&mut ui, "section-quick".into()).expect("Quick edit section");
+    let mut previous = quick.top();
     for selector in [
         "quick-param-object",
         "quick-param-size",
         "quick-param-color",
+        "quick-param-rotate_x",
+        "quick-param-rotate_y",
+        "quick-param-rotate_z",
         "quick-param-phi",
         "quick-param-theta",
         "quick-param-axes",
     ] {
-        bounds_of(&mut ui, selector.to_owned()).unwrap_or_else(|| panic!("missing {selector}"));
+        let row =
+            bounds_of(&mut ui, selector.to_owned()).unwrap_or_else(|| panic!("missing {selector}"));
+        assert!(row.top() >= previous, "{selector} out of order");
+        previous = row.top();
     }
+    // The clip transform's 2D rotation stays, under a name that says what it
+    // turns; a bare "Rotation" row would read as the object spin again.
+    bounds_of(&mut ui, "quick-param-Clip rotation".into())
+        .expect("the 2D rotation row under its own name");
+    assert!(
+        bounds_of(&mut ui, "quick-param-Rotation".into()).is_none(),
+        "a bare Rotation row would read as the object spin"
+    );
+}
+
+/// Committing text into a Quick edit number field: focus, replace, Enter —
+/// the same keys a person presses.
+fn commit_quick_field(ui: &mut Ui, input_key: &str, text: &str) {
+    let state = ui
+        .read(|editor| editor.fields.input_state(input_key))
+        .unwrap_or_else(|| panic!("missing quick edit input {input_key}"));
+    ui.update(|_, window, cx| {
+        let handle = state.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        state.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx));
+    });
+    ui.press("enter");
+    ui.update(|_, window, _| window.refresh());
+    ui.settle();
+}
+
+/// The Quick edit Rotate fields edit the object's own `rotate_x`, `rotate_y`
+/// and `rotate_z` parameters through the full inspector's plugin-param path:
+/// the numeric field refuses a non-number with the parameter left alone, a
+/// number commits in one undo step, and once the curve is started from the
+/// row's keyframe diamond an edit auto-keys it at the playhead.
+#[gpui::test]
+fn quick_edit_rotate_edits_follow_the_plugin_param_path(cx: &mut TestAppContext) {
+    if !require_plugins("quick_edit_rotate_edits_follow_the_plugin_param_path") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, cx| e.add_plugin_clip_by_id("org.animathio.math-3d", cx));
+    let id = ui
+        .read(|e| e.selected)
+        .expect("the Math 3D clip is selected after adding it");
+    ui.update(|_, window, _| window.refresh());
+    ui.settle();
+    let rotate_x = Target::Param("rotate_x".into());
+    let stored = |ui: &Ui| {
+        ui.read(|e| {
+            e.find_clip(id)
+                .and_then(|clip| clip.params.get("rotate_x").cloned())
+        })
+        .expect("the clip carries the parameter")
+    };
+    let field = format!("c{}:q:pn:rotate_x", id.0);
+    assert_eq!(stored(&ui), ParamValue::Number(0.), "the unedited default");
+
+    // The numeric field refuses text that is not a number, so nothing is
+    // committed and the parameter keeps its default.
+    commit_quick_field(&mut ui, &field, "half a turn");
+    let shown = ui
+        .cx
+        .update(|_, cx| ui.editor.read(cx).fields.input_text(&field, cx));
+    assert_eq!(shown.as_deref(), Some("0"), "the field refused the text");
+    assert_eq!(stored(&ui), ParamValue::Number(0.), "invalid edit ignored");
+
+    // A number commits to the plugin parameter, and one undo reverts it.
+    commit_quick_field(&mut ui, &field, "30");
+    assert_eq!(stored(&ui), ParamValue::Number(30.));
+    ui.dispatch(Undo);
+    assert_eq!(stored(&ui), ParamValue::Number(0.), "one undo reverts it");
+    ui.dispatch(Redo);
+    assert_eq!(
+        stored(&ui),
+        ParamValue::Number(30.),
+        "and redo reapplies it"
+    );
+
+    // Starting the curve from the Quick edit row's diamond makes the next
+    // edit write a keyframe at the playhead instead of the base value.
+    let diamond = format!(r#"kf-{}-q-Param("rotate_x")"#, id.0);
+    let bounds = bounds_of(&mut ui, diamond).expect("quick edit Rotate X diamond");
+    ui.click(bounds.center(), gpui::Modifiers::default());
+    ui.read(|e| {
+        let clip = e.find_clip(id).expect("clip exists");
+        assert!(
+            clip.animations.iter().any(|a| a.target == rotate_x),
+            "the diamond started the curve"
+        );
+    });
+    commit_quick_field(&mut ui, &field, "45");
+    ui.read(|e| {
+        let clip = e.find_clip(id).expect("clip exists");
+        let keys = clip
+            .animations
+            .iter()
+            .find(|a| a.target == rotate_x)
+            .map(|a| a.keys.keys())
+            .expect("the started rotate_x curve");
+        assert!(
+            keys.values()
+                .any(|key| key.value == ParamValue::Number(45.)),
+            "the quick edit auto-keyed the curve: {keys:?}"
+        );
+    });
 }
