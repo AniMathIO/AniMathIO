@@ -135,9 +135,9 @@ fn parse_color(name: &str, value: Option<&str>, default: [u8; 4]) -> Result<[u8;
     let hex = hex.trim().strip_prefix('#').unwrap_or(hex);
     let bad = || format!("{name} must be #RRGGBB or #RRGGBBAA");
     if !(hex.len() == 6 || hex.len() == 8) || !hex.is_ascii() {
-        return Err(bad());
+        return Err(bad().into());
     }
-    let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).map_err(|_| bad());
+    let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).map_err(|_| bad().into());
     Ok([
         byte(0)?,
         byte(2)?,
@@ -236,7 +236,7 @@ pub(crate) fn run(args: Math3dArgs) -> Result<()> {
         );
     }
 
-    let mut host = plugin_host()?;
+    let host = plugin_host()?;
     if !host
         .loaded_plugin_ids()
         .iter()
