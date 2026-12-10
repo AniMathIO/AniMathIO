@@ -131,9 +131,9 @@ dependencies = [
 
 [[package]]
 name = "ahash"
-version = "0.8.16"
+version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
+checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
@@ -225,7 +225,7 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
 name = "animathio"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-assist",
  "animathio-audio",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-assist"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-audio"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-core",
  "arc-swap",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-bridge"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-control",
  "animathio-core",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-cli"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-control",
  "animathio-core",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-control"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-core"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "blake3",
  "proptest",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-export"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-format"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-core",
  "animathio-plugin-api",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-import-manim"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-import-v1"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-media"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-plugin-api"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-core",
  "semver",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-plugin-host"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-core",
  "animathio-import-manim",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-render"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-core",
  "animathio-format",
@@ -526,14 +526,14 @@ dependencies = [
 
 [[package]]
 name = "animathio-text-layout"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "parley",
 ]
 
 [[package]]
 name = "animathio-transcribe"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "animathio-audio",
  "animathio-core",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "animathio-typeset"
-version = "2.12.0"
+version = "2.13.0"
 dependencies = [
  "blake3",
  "kurbo",
@@ -6040,7 +6040,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
- "pxfm",
+ "pxfm 0.1.30",
 ]
 
 [[package]]
@@ -7289,12 +7289,12 @@ dependencies = [
 
 [[package]]
 name = "pic-scale"
-version = "0.7.15"
+version = "0.7.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e8eae12c5cbac280532217d2ef10211d4a97fd25b15cfdbb42803a2aed64c2"
+checksum = "6be16df0714c597074c31b3af11047bda1e9ec51a561af389317e05f3f79dd16"
 dependencies = [
  "num-traits",
- "pxfm",
+ "pxfm 0.2.0",
 ]
 
 [[package]]
@@ -7684,6 +7684,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "pxfm"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1441c45389f57e0fa330cd08894754fa2223c9b6ea7dafb13a57833a87576118"
 
 [[package]]
 name = "qoi"
@@ -9063,9 +9069,9 @@ dependencies = [
 
 [[package]]
 name = "siphasher"
-version = "1.0.4"
+version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
+checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "skrifa"
@@ -13281,7 +13287,7 @@ version = "0.4.0-zed"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c0b46ed118eba34d9ba53d94ddc0b665e0e06a2cf874cfa2dd5dec278148642"
 dependencies = [
- "ahash 0.8.16",
+ "ahash 0.8.17",
  "hashbrown 0.14.5",
  "log",
  "x11rb",
