@@ -429,8 +429,7 @@ fn key_times(ui: &Ui, clip: ClipId, property: TransformProperty) -> Vec<Time> {
             .animations
             .iter()
             .find(|animation| animation.target == Target::Transform(property))
-            .map(|animation| animation.keys.keys().keys().copied().collect())
-            .unwrap_or_default()
+            .map_or_default(|animation| animation.keys.keys().keys().copied().collect())
     })
 }
 
