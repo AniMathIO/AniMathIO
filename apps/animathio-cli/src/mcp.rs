@@ -2510,34 +2510,31 @@ impl McpServer {
         let mut backend = self.backend.lock().await;
         let state = backend.project_get().map_err(mcp_error)?;
         let clip = find_clip(&state.project, clip_id).ok_or_else(|| invalid("clip not found"))?;
-        let track_id = match p.track.as_deref() {
-            Some(track) => {
-                let id = track
-                    .parse::<u64>()
-                    .map(TrackId)
-                    .map_err(|_| invalid("track must be a numeric track id"))?;
-                let destination = state
-                    .project
-                    .tracks()
-                    .iter()
-                    .find(|t| t.id() == id)
-                    .ok_or_else(|| invalid(&format!("track {} not found", id.0)))?;
-                if destination.is_locked() {
-                    return Err(invalid(&format!("track {} is locked", id.0)));
-                }
-                id
+        let track_id = if let Some(track) = p.track.as_deref() {
+            let id = track
+                .parse::<u64>()
+                .map(TrackId)
+                .map_err(|_| invalid("track must be a numeric track id"))?;
+            let destination = state
+                .project
+                .tracks()
+                .iter()
+                .find(|t| t.id() == id)
+                .ok_or_else(|| invalid(&format!("track {} not found", id.0)))?;
+            if destination.is_locked() {
+                return Err(invalid(&format!("track {} is locked", id.0)));
             }
-            None => {
-                let Some(track) = state
-                    .project
-                    .tracks()
-                    .iter()
-                    .find(|t| t.clips().contains_key(&clip_id))
-                else {
-                    return Err(invalid("clip not found"));
-                };
-                track.id()
-            }
+            id
+        } else {
+            let Some(track) = state
+                .project
+                .tracks()
+                .iter()
+                .find(|t| t.clips().contains_key(&clip_id))
+            else {
+                return Err(invalid("clip not found"));
+            };
+            track.id()
         };
         let start = p
             .time_ms
@@ -4141,16 +4138,16 @@ impl McpServer {
             .map_err(|error| invalid(&error.to_string()))?;
         let from = p.from_ms.map(ms_to_ticks).transpose()?;
         let to = p.to_ms.map(ms_to_ticks).transpose()?;
-        if let Some(to) = to {
-            if to.0 <= from.unwrap_or(Time(0)).0 {
-                return Err(invalid("to_ms must be greater than from_ms"));
-            }
+        if let Some(to) = to
+            && to.0 <= from.unwrap_or(Time(0)).0
+        {
+            return Err(invalid("to_ms must be greater than from_ms"));
         }
         let frame_rate = p.fps.map(parse_frame_rate_input).transpose()?;
-        if let Some(crf) = p.crf {
-            if !crf.is_finite() || !(0.0..=51.0).contains(&crf) {
-                return Err(invalid("crf must be a finite number between 0 and 51"));
-            }
+        if let Some(crf) = p.crf
+            && (!crf.is_finite() || !(0.0..=51.0).contains(&crf))
+        {
+            return Err(invalid("crf must be a finite number between 0 and 51"));
         }
         let mut backend = self.backend.lock().await;
         let mut settings = self
@@ -5142,7 +5139,7 @@ mod new_tools_tests {
                 .iter()
                 .find(|a| a.target == Target::Transform(TransformProperty::X))
                 .unwrap();
-            animation.keys.keys().keys().map(|time| *time).collect()
+            animation.keys.keys().keys().copied().collect()
         }
 
         let server = text_clip_with_effect_server();
