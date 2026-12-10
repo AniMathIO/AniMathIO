@@ -1488,7 +1488,7 @@ fn keyframe_at(clip: &Clip, target: &Target, time: Time) -> bool {
     clip.animations
         .iter()
         .find(|animation| &animation.target == target)
-        .is_some_and(|animation| animation.keys.0.contains_key(&time))
+        .is_some_and(|animation| animation.keys().contains_key(&time))
 }
 
 fn parse_transition_kind(
@@ -4738,7 +4738,7 @@ mod doc_sync_tests {
                 continue;
             };
             let documented: std::collections::BTreeSet<_> =
-                backticked_spans(params_column).into_iter().collect();
+                backticked_spans(&params_column).into_iter().collect();
             for parameter in properties.keys() {
                 assert!(
                     documented.contains(parameter),
@@ -5142,7 +5142,7 @@ mod new_tools_tests {
                 .iter()
                 .find(|a| a.target == Target::Transform(TransformProperty::X))
                 .unwrap();
-            animation.keys.0.keys().map(|time| *time).collect()
+            animation.keys().keys().map(|time| *time).collect()
         }
 
         let server = text_clip_with_effect_server();
