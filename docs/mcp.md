@@ -110,7 +110,7 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 | `add_text` | Add a plain-text clip on a new track (one undo step) | `text`; optional `font_size` (px, default 32), `x`/`y` (px), `color` (`#RRGGBB[AA]`), `duration_ms` (default 3000) |
 | `add_math` | Add an `org.animathio.latex` clip with optional reveal animation (one undo step) | `latex`; optional `mode` (`latex`/`typst`), `size` (px, default 48), `color`, `x`/`y`, `start_ms`, `duration_ms`, `reveal_duration_ms` |
 | `add_math_object` | Add any typed Math panel object (`latex`, `text`, `point`, `line`, `vector`, `polygon`, `plot`, `circle`, `ellipse`, `cartesian`, `polar`) | `kind`; optional `fields` (math units), `color`, `start_ms`, `duration_ms` (default 5000). Use `apply_animation_preset` (`typewriter-in`) for Write animation |
-| `add_math_3d` | Add an `org.animathio.math-3d` 3D math scene on a free visual layer (one undo step) | Single `object` (`none`, `sphere`, `cube`, `torus`, `cylinder`, `cone`, `parametric`) or `objects` array (up to 16 objects sharing a depth buffer), camera (`phi`, `theta`, `spin`, `zoom`, `focal_distance`), `axes`/`x_range`/`y_range`/`z_range`/`axis_labels`, `vectors`/`vector_scale`, `quality` (`draft`/`standard`/`high`), `start_ms`, `duration_ms` |
+| `add_math_3d` | Add an `org.animathio.math-3d` 3D math scene on a free visual layer (one undo step) | Single `object` (`none`, `sphere`, `cube`, `torus`, `cylinder`, `cone`, `parametric`) or `objects` array (up to 16 objects sharing a depth buffer), camera (`phi`, `theta`, `spin`, `zoom`, `focal_distance`), single-object fields (`size`, `height`, `tube_radius`, `center_x`/`center_y`/`center_z`, `color`, `color2`, `checkerboard`, `opacity`, `resolution`, `mesh`), parametric fields (`x_expr`, `y_expr`, `z_expr`, `u_range`, `v_range`), axes (`axes`, `x_range`, `y_range`, `z_range`, `axis_color`, `axis_labels`), vectors (`vectors`, `vector_color`, `vector_scale`), `quality` (`draft`/`standard`/`high`), `start_ms`, `duration_ms` |
 | `add_plugin_clip` | Add any loaded `clip-source` or `raster-source` plugin clip with parameter overrides | `plugin` (from `list_element_kinds`), optional `params` map, `start_ms`, `duration_ms`, `x`, `y` |
 | `add_graph` | Add an `org.animathio.graph` 2D coordinate plane with optional draw animation | `x_min`/`x_max`/`y_min`/`y_max` (-5..5), `items` (default `plot y=x^2`), `show_grid`/`show_axes`/`show_labels`, `color`, `x`/`y`, `start_ms`, `duration_ms`, `draw_duration_ms` |
 | `add_media` | Import an image, video, or audio file by absolute path (one undo step) | `path`; optional `source_script` and `source_hash` (`<= 4096` bytes) provenance metadata. Video with audio creates linked video + audio clips |
@@ -120,6 +120,9 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 | `apply_animation_preset` | Apply an animation preset as ordinary keyframes (one undo step) | `id` (clip), `preset`; optional `plugin`, `duration_ms`, `options` map; returns written keyframe count |
 | `set_clip_speed` | Set exact rational speed, reverse, `maintain_pitch`, and linear speed ramps (one undo step) | `clip_id`, `numerator`, `denominator`, optional `reverse`, `maintain_pitch`, `ramps` (`[{time, numerator, denominator}]` in local ticks), `ripple`; linked audio follows |
 | `freeze_frame` | Insert a frame hold inside a clip and ripple trailing clips (one undo step) | `clip_id`, `at` (absolute ticks), `frames` (positive project frames); linked audio is silent during the hold |
+| `move_clip` | Move a clip to a new start time and/or another track, keeping duration, source offset, and link group (one undo step) | `clip_id`; optional `track` and `time_ms` (at least one). Overlaps at the destination and locked destination tracks fail the move |
+| `merge_clips` | Merge two adjacent clips that a split produced back into one (one undo step) | `left_clip_id`, `right_clip_id`: same track, the left ends exactly where the right starts, continuous source time, identical settings; the left keeps its id |
+| `set_clip_link` | Set or clear a clip's companion link group — clips sharing a group move and edit together (one undo step) | `id`; optional `group` (arbitrary companion-group id, conventionally the other clip's id; omit or `null` to unlink) |
 | `update_element` | Update clip spatial placement, visible time frame, or media fit (one undo step) | `id`; optional `placement` (`x`, `y`, `width`, `height`, `rotation`, `scale_x`, `scale_y`), `time_frame` (`start`, `end` ms), `fit` (`fit`/`contain`, `fill`/`cover`, `stretch`, `none`/`original`) |
 | `remove_element` | Remove a clip by id (one undo step) | `id`; linked companions follow; fails if referenced by a transition |
 | `set_canvas` | Set canvas resolution, background color, and duration | Optional `width`, `height`, `background_color` (`#RRGGBB[AA]`), `max_time_ms` |
@@ -131,15 +134,21 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 | `add_audio_effect` | Add an audio effect to a clip (`id`) or track (`track`) chain (one undo step) | Exactly one of `id` or `track`, `plugin`, `effect`, optional `params`, `index`; returns `{chain, effect_id}` |
 | `list_plugins` | List loaded bundled plugins, installed community plugins, and the community switch | Read-only; install/enable plugins via the editor UI or `animathio-cli plugins` |
 | `add_keyframe` | Add or replace a keyframe on a transform, clip/plugin param, or effect param (one undo step) | `id`, `target`, `time_ms` (clip-local), `value` (number, bool, `[x,y]`, `[r,g,b,a]`/`#RRGGBB[AA]`, or string), optional `interpolation` (`linear`/`hold`/`ease_in_out`), `effect_id` |
+| `remove_keyframe` | Remove one keyframe at a clip-local time — the animation goes away with its last keyframe (one undo step) | `id`, `target`, `time_ms` (clip-local), optional `effect_id`; fails when no keyframe exists at that time |
+| `move_keyframe` | Move one keyframe to a free clip-local time (one undo step) | `id`, `target`, `from_ms`, `to_ms` (clip-local), optional `effect_id`; fails when the source keyframe is missing, `to_ms` is occupied, or `from_ms` equals `to_ms` |
 | `add_transition` | Add a transition on the cut between two adjacent clips | `duration_ms`; either `between_clip_a` + `clip_b` or `at_time_ms` (+ optional `track`); `kind` (`cross_dissolve`, `dip_to_black`, `dip_to_white`, `wipe` + `direction`) |
 | `list_transitions` | List every transition with its track, clips, kind, cut, and duration | No parameters |
 | `undo` | Undo the last edit in history | No parameters; returns `{undone}` |
 | `redo` | Redo the last undone edit in history | No parameters; returns `{redone}` |
 | `seek` | Move the playhead to a timeline time | `time_ms` |
 | `set_playing` | Start or pause timeline playback | `playing` (`bool`) |
+| `set_selection` | Replace the live editor's clip selection and inspector focus | `clips` (clip ids; empty clears), optional `primary` (must be one of `clips`); every id must exist |
 | `save_project` | Save the project to `.amio` or `project.json` | Optional `path` (omitted overwrites current file) |
+| `open_project` | Load a `.amio` archive or `project.json` file, replacing the project and clearing undo history | `path` (must be an existing regular file) |
 | `render_frame` | Render one frame to PNG (returns inline PNG image block + JSON metadata, or writes `output`) | Optional `frame`, `time_ms`, `width`, `height`, `output` path (`.png`), `overwrite` |
-| `export_video` | Export an offline MP4 (H.264 + AAC) or WebM (VP9 + Opus) snapshot | `path`, optional `format` (`mp4`/`webm`), `overwrite`, `embed_chapters` (MP4 default `true`) |
+| `render_status` | Read the live editor's preview render/presentation status and playback statistics | No parameters; requires a connected editor (headless reports an error) |
+| `render_wait_presented` | Wait until the viewer paints at least `generation`, then return the render status | Optional `generation` (default: latest requested) and `timeout_ms` (default 30000, at most 120000); requires a connected editor |
+| `export_video` | Export an offline MP4 (H.264 + AAC) or WebM (VP9 + Opus) snapshot | `path`, optional `format` (`mp4`/`webm`), `overwrite`, `embed_chapters` (MP4 default `true`), `from_ms`/`to_ms` (range bounds in ms; default the whole project; `to_ms` is exclusive and greater than `from_ms`), `fps` (number, `"30000/1001"`, or `{numerator, denominator}`), `crf` (0–51) |
 | `import_v1` | Import a v1 `.animathio` project, replacing the current project | `path` |
 | `import_manim_scene` | Import a Manim Community scene without executing Python | Exactly one of `path` or `source`; optional `script_dir`, `scene`, `replace` |
 | `cut_at` | Split every clip on every track at each given time (one undo step) | `times_ms` array; splits only clips strictly containing a time |
@@ -160,9 +169,9 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 | `split_at_scenes` | Apply a reviewed `detect_scenes` proposal as splits or markers (one undo step) | `proposal` (from `detect_scenes`), optional `markers` (`bool`) |
 | `auto_reframe` | Reframe video clips to 9:16, 1:1, or 4:5 with offline subject tracking | Optional `aspect` (`9:16`/`1:1`/`4:5`), `smoothness` (0..1), `clips` |
 | `auto_subtitles` | Transcribe audio locally with Whisper and add caption clips (one undo step) | `model` (`tiny`/`base`/`small`), `language`, `clip`/`track`, `from_ms`/`to_ms`, `download_model`, `max_chars_per_line`, `max_lines`, `style`, look options (`font_size`, `color`, `accent`, `outline`, `position`, `max_words`) |
-| `set_caption_style` | Restyle existing caption clips (one undo step) | `style` (`classic`, `word-highlight`, `karaoke`, `pop`, `one-word`, `bold-outline`), optional `track` and look options |
+| `set_caption_style` | Restyle existing caption clips (one undo step) | `style` (`classic`, `word-highlight`, `karaoke`, `pop`, `one-word`, `bold-outline`), optional `track`, look options (`font_size`, `color`, `accent`, `outline`, `position`, `max_words`) |
 | `export_subtitles` | Export a subtitle track as SRT or WebVTT text or file | Optional `format` (`srt`/`vtt`), `track`, `path`, `overwrite` |
-| `import_subtitles` | Import an SRT or WebVTT file as caption clips on a `Subtitles` track | `path`, optional `offset_ms`, `style`, and look options |
+| `import_subtitles` | Import an SRT or WebVTT file as caption clips on a `Subtitles` track | `path`, optional `offset_ms`, `style`, and look options (`font_size`, `color`, `accent`, `outline`, `position`, `max_words`) |
 | `list_templates` | List bundled and user project templates with placeholder clip ids | No parameters |
 | `create_from_template` | Create, save, and open a `.amio` project from a template | `template`, `output` (`.amio`), optional `text` map, `media` map, `cover` |
 | `list_title_presets` | List bundled title preset ids, editable fields, layers, and motion | No parameters |
@@ -299,6 +308,8 @@ The equivalent control request is:
 `freeze_frame` accepts `{clip_id, at, frames}`: `at` is an absolute timeline tick inside the clip and `frames` is a positive number of project frames. This inserts a held source frame and silent linked audio, rippling the tail and unlocked trailing clips, as one undo step. `undo` restores the complete original clips.
 
 Both tools use `command.apply`: `Command::SetClipSpeed` has fields `id`, `speed: {numerator, denominator}`, `reverse`, `ramps: [{time, speed}]`, and `ripple`; `Command::InsertFrameHold` has `id`, `at`, and `frames`. See [retiming semantics](architecture.md#clip-retiming) for bounds, ripple, transitions, and automation behavior.
+
+The dedicated clip helpers wrap the same core commands: `move_clip` (a `MoveClip` to a new start time and/or track — linked companions follow, overlaps and locked destination tracks fail atomically), `merge_clips` (a `MergeClip` of an adjacent split pair; the left clip keeps its id and the right is removed), and `set_clip_link` (a `SetClipLink`; pass the same arbitrary group id — conventionally the other clip's id — to both members to link them, or `null` to unlink one). Keyframes are edited with `add_keyframe` / `remove_keyframe` / `move_keyframe`, all in clip-local milliseconds with the same `target`/`effect_id` conventions; `remove_keyframe` deletes an empty animation with its last key and `move_keyframe` refuses occupied destinations.
 
 ### Denoise learning and scene cuts
 

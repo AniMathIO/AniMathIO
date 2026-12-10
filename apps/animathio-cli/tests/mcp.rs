@@ -101,14 +101,24 @@ fn lists_tools_adds_a_clip_and_renders_a_frame() {
         "set_canvas",
         "seek",
         "set_playing",
+        "set_selection",
         "save_project",
+        "open_project",
         "export_video",
         "render_frame",
+        "render_status",
+        "render_wait_presented",
         "undo",
         "redo",
         "import_v1",
         "add_transition",
         "list_transitions",
+        "add_keyframe",
+        "remove_keyframe",
+        "move_keyframe",
+        "move_clip",
+        "merge_clips",
+        "set_clip_link",
         "list_effects",
         "add_effect",
         "list_audio_effects",
@@ -510,6 +520,73 @@ fn export_video_creates_parents_and_requires_overwrite() {
 
     drop(stdin);
     let _ = child.wait();
+}
+
+#[test]
+fn export_video_honors_range_fps_and_crf_and_rejects_invalid_values() {
+    let dir = tempdir().unwrap();
+    let (mut child, mut stdout, mut stdin) = spawn_mcp(&empty_project(dir.path()));
+    initialize(&mut stdin, &mut stdout);
+    call(
+        &mut stdin,
+        &mut stdout,
+        "add_text",
+        json!({"text": "range", "duration_ms": 400}),
+    );
+
+    let output = dir.path().join("range.mp4");
+    let path = output.to_str().unwrap();
+    let exported = call(
+        &mut stdin,
+        &mut stdout,
+        "export_video",
+        json!({"path": path, "from_ms": 100.0, "to_ms": 300.0, "fps": "15", "crf": 30.0}),
+    );
+    assert!(output.is_file(), "{exported}");
+    let info =
+        animathio_media::MediaBackend::probe(&animathio_media::FilmCraftBackend::new(), &output)
+            .unwrap();
+    assert_eq!(
+        info.video.unwrap().frame_rate,
+        animathio_core::FrameRate::new(15, 1).unwrap()
+    );
+    // The exported range is 200 ms long (within one output frame).
+    assert!(
+        (info.duration.0 - animathio_core::TICKS_PER_SECOND / 5).abs()
+            <= animathio_core::TICKS_PER_SECOND / 15,
+        "duration {:?}",
+        info.duration
+    );
+
+    // Invalid ranges and quality are JSON-RPC errors that write nothing.
+    for (arguments, needle) in [
+        (
+            json!({"path": dir.path().join("bad.mp4"), "from_ms": 300.0, "to_ms": 300.0}),
+            "to_ms must be greater than from_ms",
+        ),
+        (
+            json!({"path": dir.path().join("bad.mp4"), "crf": 99.0}),
+            "crf",
+        ),
+        (
+            json!({"path": dir.path().join("bad.mp4"), "from_ms": -1.0}),
+            "nonnegative",
+        ),
+    ] {
+        send(
+            &mut stdin,
+            30,
+            "tools/call",
+            json!({"name": "export_video", "arguments": arguments}),
+        );
+        let response = recv(&mut stdout);
+        let message = response["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(needle), "{response}");
+    }
+    assert!(!dir.path().join("bad.mp4").exists());
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]
