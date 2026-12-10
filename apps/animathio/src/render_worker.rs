@@ -346,6 +346,17 @@ impl PluginPool {
     }
 }
 
+/// Whether `request` resolves on the pool: playback frames always (when the pool is
+/// ready), while a seek pools only when nothing else is queued, so it never queues
+/// behind stale playback renders; a busy pool keeps seeks on the inline path.
+fn pooled_request(request: &RenderRequest, pool_ready: bool, resolver: &ResolveState) -> bool {
+    pool_ready
+        && (request.playback
+            || (resolver.in_flight.is_empty()
+                && resolver.queued.is_none()
+                && resolver.waiting.is_empty()))
+}
+
 /// Where [`ResolveState`] runs plugin jobs (a stub in tests).
 trait JobPool {
     /// How many jobs run at once.
@@ -449,8 +460,14 @@ fn resolve_loop(
             resolver.collect(done, host, pool, stage);
         }
         if let Some(request) = latest {
-            let pooled = request.playback && pool.as_ref().is_some_and(|pool| pool.threads > 0);
+            let pool_ready = pool.as_ref().is_some_and(|pool| pool.threads > 0);
+            let pooled = pooled_request(&request, pool_ready, &resolver);
             if let (true, Some(host), Some(pool)) = (pooled, &mut host, &pool) {
+                // A pooled seek supersedes older waiting frames exactly like an inline
+                // seek does; their late pool results are dropped for lack of a waiter.
+                // `pooled_request` guarantees nothing else is queued here.
+                resolver.waiting.clear();
+                resolver.ready.clear();
                 resolver.queued = Some(request);
                 resolver.start_queued(host, pool, stage);
                 resolver.prune();
@@ -554,7 +571,9 @@ impl ResolveState {
         }
     }
 
-    /// Seeks and edits resolve right away, ahead of any playback frames.
+    /// Seeks and edits resolve right away when the pool is busy, ahead of any queued
+    /// frames. An idle pool takes seeks through [`ResolveState::start_queued`] instead,
+    /// so their uncached plugin clips still render in parallel.
     fn resolve_now<H: SourceHost>(
         &mut self,
         host: Option<&mut H>,
@@ -935,6 +954,109 @@ mod tests {
         );
         assert_eq!(host.misses, 0);
         assert_eq!(pool.submitted.get(), 1);
+    }
+
+    #[test]
+    fn pooled_request_pools_playback_and_only_idle_seeks() {
+        let (mut resolver, _host, _pool, _stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(4),
+            Mailbox::default(),
+        );
+        let mut playback = request(1, &[1]);
+        assert!(pooled_request(&playback, true, &resolver));
+        assert!(!pooled_request(&playback, false, &resolver));
+        let mut seek = request(2, &[]);
+        seek.playback = false;
+        assert!(
+            pooled_request(&seek, true, &resolver),
+            "idle pool pools a seek"
+        );
+        resolver.in_flight.insert(SourceKey::new(true, [1; 32]));
+        assert!(
+            !pooled_request(&seek, true, &resolver),
+            "a busy pool keeps the seek inline"
+        );
+        resolver.in_flight.clear();
+        resolver.queued = Some(request(3, &[]));
+        assert!(!pooled_request(&seek, true, &resolver));
+        resolver.queued = None;
+        resolver.waiting.push(Waiting {
+            request: request(4, &[]),
+            keys: Vec::new(),
+        });
+        assert!(!pooled_request(&seek, true, &resolver));
+    }
+
+    #[test]
+    fn an_idle_pool_resolves_a_seeks_plugins_in_parallel() {
+        let (mut resolver, mut host, pool, stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(4),
+            Mailbox::default(),
+        );
+        let mut seek = request(1, &[1, 2]);
+        seek.playback = false;
+        start(&mut resolver, &mut host, &pool, seek);
+        // Both clips went to the pool; nothing rendered inline.
+        assert_eq!(pool.submitted.get(), 2);
+        assert_eq!(host.misses, 0);
+        resolver.collect(vec![pool.finish(1)], &mut host, &pool, &stage);
+        resolver.collect(vec![pool.finish(2)], &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), Some((1, vec![output(1), output(2)])));
+        assert_eq!(host.misses, 0);
+    }
+
+    #[test]
+    fn a_busy_pool_keeps_seeks_inline_and_drops_late_playback_results() {
+        let (mut resolver, mut host, pool, stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(4),
+            Mailbox::default(),
+        );
+        start(&mut resolver, &mut host, &pool, request(1, &[1]));
+        let mut seek = request(2, &[2]);
+        seek.playback = false;
+        // A playback job is in flight, so the seek resolves inline.
+        assert!(!pooled_request(&seek, true, &resolver));
+        resolver.resolve_now(Some(&mut host), seek, &stage);
+        assert_eq!(posted(&stage), Some((2, vec![output(2)])));
+        assert_eq!(host.misses, 1);
+        resolver.collect(vec![pool.finish(1)], &mut host, &pool, &stage);
+        assert_eq!(
+            posted(&stage),
+            None,
+            "the stale playback frame stays dropped"
+        );
+    }
+
+    #[test]
+    fn a_pooled_seek_supersedes_older_waiting_frames() {
+        let (mut resolver, mut host, pool, stage) = (
+            ResolveState::default(),
+            StubHost::default(),
+            StubPool::new(4),
+            Mailbox::default(),
+        );
+        start(&mut resolver, &mut host, &pool, request(1, &[1]));
+        let mut seek = request(2, &[2]);
+        seek.playback = false;
+        // The pooled-seek branch in `resolve_loop`, applied regardless of what was
+        // waiting: the seek supersedes the older frame like an inline seek would.
+        resolver.waiting.clear();
+        resolver.queued = None;
+        resolver.ready.clear();
+        resolver.queued = Some(seek);
+        resolver.start_queued(&mut host, &pool, &stage);
+        resolver.prune();
+        resolver.collect(vec![pool.finish(1)], &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), None, "the superseded frame never posts");
+        resolver.collect(vec![pool.finish(2)], &mut host, &pool, &stage);
+        assert_eq!(posted(&stage), Some((2, vec![output(2)])));
+        assert_eq!(host.misses, 0);
     }
 
     #[test]

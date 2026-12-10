@@ -645,7 +645,7 @@ fn pipelined_export_is_byte_identical_to_serial_encoding() {
             &mut |_| true,
             &mut |scene| animathio_plugin_host::test_support::resolve(&scene, (160, 90)),
             |frame, pcm| {
-                encoder.encode_video_frame(&frame.pixels)?;
+                encoder.encode_video_frame(frame.pixels)?;
                 encoder.encode_audio(&pcm)?;
                 Ok(())
             },
@@ -1005,7 +1005,7 @@ fn webm_export_is_deterministic_and_pipelined_equals_serial() {
             &mut |_| true,
             &mut |scene| animathio_plugin_host::test_support::resolve(&scene, (160, 90)),
             |frame, pcm| {
-                encoder.encode_video_frame(&frame.pixels)?;
+                encoder.encode_video_frame(frame.pixels)?;
                 encoder.encode_audio(&pcm)?;
                 Ok(())
             },

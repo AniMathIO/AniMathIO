@@ -12,7 +12,7 @@ use effectcraft_opusenc::OpusEncoder;
 use effectcraft_vp9enc::{EncoderConfig as Vp9Config, Vp9Encoder};
 use filmcraft_matroska::{Colour, MkvWriter, MuxOptions, TrackKind, TrackSpec};
 
-use crate::encoder::{EncoderConfig, Quality, rgba_to_yuv420};
+use crate::encoder::{ConvertAhead, EncoderConfig, Quality, YuvPlanes};
 use crate::{MediaError, Result};
 
 /// Samples per channel in one Opus packet (20 ms at 48 kHz).
@@ -58,6 +58,8 @@ pub struct WebmEncoder {
     frame_index: u64,
     opus_packets: u64,
     audio_buf: Vec<f32>,
+    /// One frame of RGBA→YUV conversion running ahead of the codec.
+    convert: ConvertAhead,
     video_queue: VecDeque<Packet>,
     audio_queue: VecDeque<Packet>,
     encoded_bytes: usize,
@@ -140,6 +142,7 @@ impl WebmEncoder {
             frame_index: 0,
             opus_packets: 0,
             audio_buf: Vec::new(),
+            convert: ConvertAhead::new(),
             video_queue: VecDeque::new(),
             audio_queue: VecDeque::new(),
             encoded_bytes: 0,
@@ -148,6 +151,12 @@ impl WebmEncoder {
 
     /// Encode one RGBA8 frame in presentation order.
     pub fn encode_video_frame(&mut self, rgba: &[u8]) -> Result<()> {
+        self.encode_video_frame_owned(rgba.to_vec())
+    }
+
+    /// Encode one RGBA8 frame given as owned bytes, so the conversion thread can take
+    /// the buffer instead of copying it.
+    pub fn encode_video_frame_owned(&mut self, rgba: Vec<u8>) -> Result<()> {
         let _timer = animathio_core::timing::Timer::new("encode-video");
         let expected = crate::limits::frame_bytes(self.width, self.height)?;
         if self.frame_index >= crate::limits::MAX_FRAMES {
@@ -159,11 +168,21 @@ impl WebmEncoder {
                 len = rgba.len()
             )));
         }
-        let convert = animathio_core::timing::Timer::new("encode-rgba-to-yuv");
-        let (y, u, v) = rgba_to_yuv420(rgba, self.width, self.height);
-        drop(convert);
+        // Hand this frame to the converter before encoding the previous one, so the
+        // conversion overlaps the encoder's threaded work instead of serializing with it.
+        let previous = self.convert.submit(rgba, self.width, self.height)?;
+        if let Some(planes) = previous {
+            self.encode_yuv_planes(&planes)?;
+        }
+        Ok(())
+    }
+
+    /// Encode one already converted frame: VP9 in presentation order, then mux queuing.
+    fn encode_yuv_planes(&mut self, planes: &YuvPlanes) -> Result<()> {
         let _vp9 = animathio_core::timing::Timer::new("encode-vp9");
-        let frame = self.vp9.encode_frame(&y, &u, &v, false);
+        let frame = self
+            .vp9
+            .encode_frame(&planes.y, &planes.u, &planes.v, false);
         let pts_ns = frame_ns(self.frame_index, self.frame_rate.0, self.frame_rate.1)?;
         self.account(frame.data.len())?;
         self.video_queue.push_back(Packet {
@@ -217,6 +236,10 @@ impl WebmEncoder {
     /// padded with silence, so the audio can run up to 20 ms past the last video frame.
     pub fn finish(mut self) -> Result<Vec<u8>> {
         let _timer = animathio_core::timing::Timer::new("encode-flush-mux");
+        // Encode the last submitted frame, whose conversion may still be running.
+        while let Some(planes) = self.convert.take()? {
+            self.encode_yuv_planes(&planes)?;
+        }
         if self.opus.is_some() && (self.opus_packets > 0 || !self.audio_buf.is_empty()) {
             let packet_len = self.audio_channels * OPUS_FRAME;
             let mut tail = std::mem::take(&mut self.audio_buf);

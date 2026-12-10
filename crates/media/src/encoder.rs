@@ -126,9 +126,8 @@ pub struct Mp4Encoder {
     audio_track: Option<usize>,
     frame_index: u64,
     audio_buf: Vec<f32>,
-    yuv_y: Vec<u8>,
-    yuv_u: Vec<u8>,
-    yuv_v: Vec<u8>,
+    /// One frame of RGBA→YUV conversion running ahead of the codec.
+    convert: ConvertAhead,
     encoded_bytes: usize,
 }
 
@@ -234,7 +233,6 @@ impl Mp4Encoder {
             );
         }
 
-        let (w, h) = (video.width as usize, video.height as usize);
         Ok(Self {
             width: video.width,
             height: video.height,
@@ -248,15 +246,19 @@ impl Mp4Encoder {
             audio_track,
             frame_index: 0,
             audio_buf: Vec::new(),
-            yuv_y: vec![0u8; w * h],
-            yuv_u: vec![0u8; (w / 2) * (h / 2)],
-            yuv_v: vec![0u8; (w / 2) * (h / 2)],
+            convert: ConvertAhead::new(),
             encoded_bytes: 0,
         })
     }
 
     /// Encode one RGBA8 frame in presentation order.
     pub fn encode_video_frame(&mut self, rgba: &[u8]) -> Result<()> {
+        self.encode_video_frame_owned(rgba.to_vec())
+    }
+
+    /// Encode one RGBA8 frame given as owned bytes, so the conversion thread can take
+    /// the buffer instead of copying it.
+    pub fn encode_video_frame_owned(&mut self, rgba: Vec<u8>) -> Result<()> {
         let _timer = animathio_core::timing::Timer::new("encode-video");
 
         let expected = crate::limits::frame_bytes(self.width, self.height)?;
@@ -269,21 +271,22 @@ impl Mp4Encoder {
                 len = rgba.len()
             )));
         }
-        let convert = animathio_core::timing::Timer::new("encode-rgba-to-yuv");
-        rgba_to_yuv420_into(
-            rgba,
-            self.width,
-            self.height,
-            &mut self.yuv_y,
-            &mut self.yuv_u,
-            &mut self.yuv_v,
-        );
-        drop(convert);
+        // Hand this frame to the converter before encoding the previous one, so the
+        // conversion overlaps the encoder's threaded work instead of serializing with it.
+        let previous = self.convert.submit(rgba, self.width, self.height)?;
+        if let Some(planes) = previous {
+            self.encode_yuv_planes(&planes)?;
+        }
+        Ok(())
+    }
+
+    /// Encode one already converted frame: H.264 in presentation order, then the muxer.
+    fn encode_yuv_planes(&mut self, planes: &YuvPlanes) -> Result<()> {
         let _h264 = animathio_core::timing::Timer::new("encode-h264");
         let yuv = YuvFrame {
-            y: &self.yuv_y,
-            u: &self.yuv_u,
-            v: &self.yuv_v,
+            y: &planes.y,
+            u: &planes.u,
+            v: &planes.v,
             y_stride: self.width as usize,
             uv_stride: (self.width / 2) as usize,
         };
@@ -343,6 +346,10 @@ impl Mp4Encoder {
     /// Flush encoders and finish the MP4, returning the file bytes.
     pub fn finish(mut self) -> Result<Vec<u8>> {
         let _timer = animathio_core::timing::Timer::new("encode-flush-mux");
+        // Encode the last submitted frame, whose conversion may still be running.
+        while let Some(planes) = self.convert.take()? {
+            self.encode_yuv_planes(&planes)?;
+        }
         if self.audio_track.is_some() {
             let channels = self.audio_channels;
             let frame_len = channels * filmcraft_aac::FRAME_LEN;
@@ -429,6 +436,60 @@ impl Mp4Encoder {
                 },
             )
             .map_err(|e| MediaError::Decode(e.to_string()))
+    }
+}
+
+/// The planar 4:2:0 output of one RGBA→YUV conversion.
+pub(crate) struct YuvPlanes {
+    pub(crate) y: Vec<u8>,
+    pub(crate) u: Vec<u8>,
+    pub(crate) v: Vec<u8>,
+}
+
+/// RGBA→YUV conversions running one frame ahead of the codec on their own threads, so a
+/// conversion overlaps the codec's threaded work instead of serializing with it on the
+/// encoder thread. One pending conversion at a time keeps frames converting and encoding
+/// in submission order, so the codec's input is exactly what an inline conversion fed it.
+pub(crate) struct ConvertAhead {
+    pending: Option<std::thread::JoinHandle<Result<YuvPlanes>>>,
+}
+
+impl ConvertAhead {
+    pub(crate) const fn new() -> Self {
+        Self { pending: None }
+    }
+
+    /// Queue `rgba` for conversion, returning the planes of the frame queued one call
+    /// earlier. That blocks only when the codec has caught up with the converter. The
+    /// owned buffer moves to the converter thread instead of being copied again.
+    pub(crate) fn submit(
+        &mut self,
+        rgba: Vec<u8>,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<YuvPlanes>> {
+        let previous = self.take()?;
+        let handle = std::thread::Builder::new()
+            .name("animathio-yuv".into())
+            .spawn(move || {
+                let _convert = animathio_core::timing::Timer::new("encode-rgba-to-yuv");
+                let (y, u, v) = rgba_to_yuv420(&rgba, width, height);
+                Ok(YuvPlanes { y, u, v })
+            })
+            .map_err(|error| MediaError::Io(format!("spawn color converter: {error}")))?;
+        self.pending = Some(handle);
+        Ok(previous)
+    }
+
+    /// The planes of the oldest conversion still pending, if any.
+    pub(crate) fn take(&mut self) -> Result<Option<YuvPlanes>> {
+        let Some(handle) = self.pending.take() else {
+            return Ok(None);
+        };
+        match handle.join() {
+            Ok(planes) => planes.map(Some),
+            Err(_) => Err(MediaError::Io("color converter thread panicked".into())),
+        }
     }
 }
 
@@ -623,6 +684,62 @@ mod tests {
             f64::from(p[1]) / 255.0,
             f64::from(p[2]) / 255.0,
         )
+    }
+
+    fn noisy_frame(seed: u32, pixels: usize) -> Vec<u8> {
+        let mut seed = seed;
+        (0..pixels * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn convert_ahead_planes_match_inline_conversion_in_order() {
+        let (w, h) = (64u32, 36u32);
+        let frames: Vec<Vec<u8>> = (0..4)
+            .map(|seed| noisy_frame(seed + 1, (w * h) as usize))
+            .collect();
+        let mut pipe = ConvertAhead::new();
+        assert!(pipe.submit(frames[0].clone(), w, h).unwrap().is_none());
+        for index in 1..frames.len() {
+            let planes = pipe
+                .submit(frames[index].clone(), w, h)
+                .unwrap()
+                .expect("previous planes");
+            assert_eq!(
+                (planes.y, planes.u, planes.v),
+                rgba_to_yuv420(&frames[index - 1], w, h)
+            );
+        }
+        let last = pipe.take().unwrap().expect("last planes");
+        assert_eq!((last.y, last.u, last.v), rgba_to_yuv420(&frames[3], w, h));
+        assert!(pipe.take().unwrap().is_none());
+    }
+
+    #[test]
+    fn pipelined_frames_encode_in_submission_order_and_deterministically() {
+        let rate = FrameRate::new(30, 1).expect("30 fps is valid");
+        let encode = |first: &[u8], second: &[u8]| -> Vec<u8> {
+            let mut encoder =
+                Mp4Encoder::new(EncoderConfig::video_only(VideoConfig::new(32, 32, rate)))
+                    .expect("encoder");
+            encoder.encode_video_frame(first).expect("first frame");
+            encoder.encode_video_frame(second).expect("second frame");
+            encoder.finish().expect("finish")
+        };
+        let dark = [10u8, 12, 16, 255].repeat(32 * 32);
+        let bright = [230u8, 232, 236, 255].repeat(32 * 32);
+        let dark_first = encode(&dark, &bright);
+        let bright_first = encode(&bright, &dark);
+        assert_ne!(dark_first, bright_first, "frame order must reach the codec");
+        assert_eq!(
+            dark_first,
+            encode(&dark, &bright),
+            "encoding is deterministic"
+        );
     }
 
     #[test]
