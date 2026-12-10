@@ -169,7 +169,10 @@ if [[ -n "$cli" ]]; then
     fi
     want=$(if [[ $sub == cli ]]; then help_block ""; else help_block "$sub"; fi)
     have=$(awk -v m="<!-- $marker -->" -v e="<!-- /$marker -->" '$0==m{on=1; next} $0==e{on=0} on' docs/cli.md)
-    [[ "$want" == "$have" ]] || fail "docs/cli.md '$marker' block differs from 'animathio-cli ${sub/cli/} --help' (run scripts/check-docs.sh --fix-cli)"
+    if [[ "$want" != "$have" ]]; then
+      fail "docs/cli.md '$marker' block differs from 'animathio-cli ${sub/cli/} --help' (run scripts/check-docs.sh --fix-cli)"
+      diff <(printf '%s\n' "$have") <(printf '%s\n' "$want") >&2 || true
+    fi
   done
 
   # Every `--flag` on an `animathio-cli <sub> [<nested>]` command line must exist for that

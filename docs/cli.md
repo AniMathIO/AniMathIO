@@ -551,6 +551,26 @@ animathio-cli subtitles lesson.amio style \
   --style karaoke -o restyled.amio
 ```
 
+<!-- help:subtitles -->
+```text
+Import SRT/WebVTT files, export subtitle tracks or restyle captions
+
+Usage: animathio-cli subtitles <PROJECT> <COMMAND>
+
+Commands:
+  import  Add an SRT/WebVTT file as caption clips, saving atomically to the input unless --output is given
+  export  Write a subtitle track as SRT or `WebVTT`, to stdout or --output
+  style   Restyle the caption clips of one or every `Subtitles*` track, as one undo step
+  help    Print this message or the help of the given subcommand(s)
+
+Arguments:
+  <PROJECT>  Input project archive or project.json
+
+Options:
+  -h, --help  Print help
+```
+<!-- /help:subtitles -->
+
 For speech-to-subtitles see `transcribe`.
 
 ## `markers`
@@ -655,6 +675,36 @@ touch a locked track are skipped and reported. Saves atomically to the input, or
 animathio-cli sync-cuts-to-beats song.amio --clip 1 --clip 2 --source beats -o synced.amio
 animathio-cli sync-cuts-to-beats rough-cut.amio --clip 10 --source markers --mode split -o cut.amio
 ```
+
+<!-- help:sync-cuts-to-beats -->
+```text
+Sync the selected clips' cut points to beats or markers as one batch, and save
+
+Usage: animathio-cli sync-cuts-to-beats [OPTIONS] --clip <CLIPS> <PROJECT>
+
+Arguments:
+  <PROJECT>  Input project archive or project.json
+
+Options:
+      --clip <CLIPS>                   Clip whose cut points (or span) are edited; repeatable. Linked companions follow
+      --source <SOURCE>                Targets to sync to: beats from the audio, markers, or both [default: beats] [possible values: beats, markers, both]
+      --mode <MODE>                    Snap cut points to the nearest target, or split the clips at the targets [default: snap] [possible values: snap, split]
+      --max-shift <MAX_SHIFT>          Furthest a cut point may move in snap mode (seconds or Nticks) [default: 0.25]
+      --min-segment <MIN_SEGMENT>      Shortest segment split mode may create (seconds or Nticks) [default: 0.1]
+      --no-frame-align                 Edit on the exact target times instead of rounding edits to the frame grid
+      --every <EVERY>                  Use every Nth beat (beats sources only) [default: 1]
+      --downbeats-only                 Use only downbeats (beats sources only)
+      --analyze-clip <ANALYZE_CLIP>    Analyze this clip's audio, including linked video audio
+      --analyze-track <ANALYZE_TRACK>  Analyze this track's audio mix
+      --min-bpm <MIN_BPM>              Slowest tempo considered, in beats per minute [default: 60]
+      --max-bpm <MAX_BPM>              Fastest tempo considered, in beats per minute [default: 200]
+      --bpm <BPM>                      Force this tempo instead of estimating it
+      --beats-per-bar <BEATS_PER_BAR>  Beats per bar, used to pick downbeats [default: 4]
+  -o, --output <OUTPUT>                Save an edited archive here instead of changing the input
+      --overwrite                      Replace an existing output archive
+  -h, --help                           Print help
+```
+<!-- /help:sync-cuts-to-beats -->
 
 ## `models`
 
@@ -1102,6 +1152,58 @@ animathio-cli add-math-3d lesson.amio --object torus --phi 40 --zoom 1.5 -o toru
 animathio-cli add-math-3d lesson.amio --objects '[{"object":"sphere","center_x":-1},{"object":"cube"}]' -o scene.amio
 animathio-cli add-math-3d lesson.amio --object parametric --z-expr '0.5 sin(u) cos(v)' -o surface.amio
 ```
+
+<!-- help:add-math-3d -->
+```text
+Add a 3D math scene (org.animathio.math-3d) on a free visual layer and save
+
+Usage: animathio-cli add-math-3d [OPTIONS] --output <OUTPUT> <PROJECT>
+
+Arguments:
+  <PROJECT>  Input project archive or project.json
+
+Options:
+  -o, --output <OUTPUT>                  Output `.amio` archive
+      --overwrite                        Replace an existing output archive
+      --start <START>                    Timeline start in seconds or ticks [default: 0]
+      --duration <DURATION>              Clip duration in seconds or ticks; defaults to the project duration, or 3s when the project is empty
+      --object <OBJECT>                  Single object kind; ignored when --objects is given [default: sphere]
+      --objects <OBJECTS>                JSON array of up to 16 object specs, overriding the single-object fields
+      --phi <PHI>                        Camera polar angle from +z in degrees (0..=180) [default: 70]
+      --theta <THETA>                    Camera azimuth angle in degrees (-720..=720) [default: -60]
+      --spin <SPIN>                      Ambient camera rotation speed in deg/s (-720..=720) [default: 0]
+      --zoom <ZOOM>                      Camera zoom factor (0.05..=20) [default: 1]
+      --focal-distance <FOCAL_DISTANCE>  Perspective focal distance (2..=1000) [default: 20]
+      --size <SIZE>                      Object radius or half-size (0.01..=100) [default: 1]
+      --height <HEIGHT>                  Cylinder or cone height (0.01..=100) [default: 2]
+      --tube-radius <TUBE_RADIUS>        Torus minor radius (0.01..=50) [default: 0.35]
+      --center-x <CENTER_X>              Object center X (-100..=100) [default: 0]
+      --center-y <CENTER_Y>              Object center Y (-100..=100) [default: 0]
+      --center-z <CENTER_Z>              Object center Z (-100..=100) [default: 0]
+      --opacity <OPACITY>                Object opacity (0..=1) [default: 1]
+      --resolution <RESOLUTION>          Mesh subdivisions per axis (2..=96) [default: 24]
+      --color <COLOR>                    Primary object color, `#RRGGBB[AA]` (default `#29abca`)
+      --color2 <COLOR2>                  Checkerboard secondary color, `#RRGGBB[AA]` (default `#236b8e`)
+      --no-checkerboard                  Draw one flat surface color instead of alternating cells
+      --no-mesh                          Hide the wireframe mesh edges over faces
+      --x-expr <X_EXPR>                  Parametric surface X expression in `u`, `v` and `t` (default `u`) [default: u]
+      --y-expr <Y_EXPR>                  Parametric surface Y expression in `u`, `v` and `t` (default `v`) [default: v]
+      --z-expr <Z_EXPR>                  Parametric surface Z expression in `u`, `v` and `t` (default `0.5 sin(u) cos(v)`) [default: "0.5 sin(u) cos(v)"]
+      --u-range <U_RANGE>                Parametric `u` range `min, max` (default `-3, 3`) [default: "-3, 3"]
+      --v-range <V_RANGE>                Parametric `v` range `min, max` (default `-3, 3`) [default: "-3, 3"]
+      --no-axes                          Hide the 3D coordinate axes
+      --x-range <X_RANGE>                Axis range `min, max, step` (default `-4, 4, 1`) [default: "-4, 4, 1"]
+      --y-range <Y_RANGE>                Y axis range `min, max, step` (default `-4, 4, 1`) [default: "-4, 4, 1"]
+      --z-range <Z_RANGE>                Z axis range `min, max, step` (default `-3, 3, 1`) [default: "-3, 3, 1"]
+      --axis-color <AXIS_COLOR>          Axis line color, `#RRGGBB[AA]` (default `#ffffff`)
+      --axis-labels                      Draw numeric tick labels along the axes
+      --vectors <VECTORS>                Semicolon-separated vectors from the origin, `x, y, z [#rrggbb]; ...`; components may use `t`
+      --vector-color <VECTOR_COLOR>      Default vector color, `#RRGGBB[AA]` (default `#ffff00`)
+      --vector-scale <VECTOR_SCALE>      Vector growth fraction (0..=1) [default: 1]
+      --quality <QUALITY>                Supersampling quality: `draft`, `standard` or `high` [default: standard]
+  -h, --help                             Print help
+```
+<!-- /help:add-math-3d -->
 
 ## `learn-noise`
 
