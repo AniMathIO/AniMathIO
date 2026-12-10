@@ -137,7 +137,9 @@ fn parse_color(name: &str, value: Option<&str>, default: [u8; 4]) -> Result<[u8;
     if !(hex.len() == 6 || hex.len() == 8) || !hex.is_ascii() {
         return Err(bad().into());
     }
-    let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).map_err(|_| bad().into());
+    let byte = |at: usize| -> std::result::Result<u8, String> {
+        u8::from_str_radix(&hex[at..at + 2], 16).map_err(|_| bad())
+    };
     Ok([
         byte(0)?,
         byte(2)?,

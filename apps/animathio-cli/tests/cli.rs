@@ -1121,7 +1121,17 @@ fn add_math_3d_places_a_scene_and_validates_inputs() {
     let objects: Vec<serde_json::Value> =
         serde_json::from_str(params["objects"].as_str().unwrap()).unwrap();
     assert_eq!(objects.len(), 2);
+}
 
+#[test]
+fn add_math_3d_rejects_invalid_inputs() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("empty.json");
+    write_json(
+        File::create(&project).unwrap(),
+        &animathio_core::Project::default(),
+    )
+    .unwrap();
     // Invalid kinds, ranges and colors fail before writing anything.
     let bad = dir.path().join("bad.amio");
     for args in [
