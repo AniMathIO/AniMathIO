@@ -843,9 +843,14 @@ mod tests {
         }
     }
 
-    fn start(state: &mut ResolveState, host: &mut StubHost, pool: &StubPool, frame: RenderRequest) {
-        state.queued = Some(frame);
-        state.start_queued(host, pool, &Mailbox::default());
+    fn start(
+        resolver: &mut ResolveState,
+        host: &mut StubHost,
+        pool: &StubPool,
+        frame: RenderRequest,
+    ) {
+        resolver.queued = Some(frame);
+        resolver.start_queued(host, pool, &Mailbox::default());
     }
 
     /// The generation and clip kinds of the frame posted to `stage`, taking it.
@@ -865,60 +870,60 @@ mod tests {
 
     #[test]
     fn out_of_order_results_resolve_each_frame_without_rendering_again() {
-        let (mut state, mut host, pool, stage) = (
+        let (mut resolver, mut host, pool, stage) = (
             ResolveState::default(),
             StubHost::default(),
             StubPool::new(4),
             Mailbox::default(),
         );
-        start(&mut state, &mut host, &pool, request(1, &[1, 2]));
-        start(&mut state, &mut host, &pool, request(2, &[3, 4]));
+        start(&mut resolver, &mut host, &pool, request(1, &[1, 2]));
+        start(&mut resolver, &mut host, &pool, request(2, &[3, 4]));
         assert_eq!(pool.submitted.get(), 4);
 
         // Frame 1's first clip, then frame 2's, then frame 1's last: nothing may be lost.
-        state.collect(vec![pool.finish(1)], &mut host, &pool, &stage);
-        state.collect(vec![pool.finish(3)], &mut host, &pool, &stage);
+        resolver.collect(vec![pool.finish(1)], &mut host, &pool, &stage);
+        resolver.collect(vec![pool.finish(3)], &mut host, &pool, &stage);
         assert_eq!(posted(&stage), None);
-        state.collect(vec![pool.finish(2)], &mut host, &pool, &stage);
+        resolver.collect(vec![pool.finish(2)], &mut host, &pool, &stage);
         assert_eq!(posted(&stage), Some((1, vec![output(1), output(2)])));
-        state.collect(vec![pool.finish(4)], &mut host, &pool, &stage);
+        resolver.collect(vec![pool.finish(4)], &mut host, &pool, &stage);
         assert_eq!(posted(&stage), Some((2, vec![output(3), output(4)])));
         assert_eq!(host.misses, 0);
         assert_eq!(
-            state.ready.keys().collect::<Vec<_>>(),
+            resolver.ready.keys().collect::<Vec<_>>(),
             [] as [&SourceKey; 0]
         );
     }
 
     #[test]
     fn results_arriving_together_post_only_the_newest_frame() {
-        let (mut state, mut host, pool, stage) = (
+        let (mut resolver, mut host, pool, stage) = (
             ResolveState::default(),
             StubHost::default(),
             StubPool::new(4),
             Mailbox::default(),
         );
-        start(&mut state, &mut host, &pool, request(1, &[1]));
-        start(&mut state, &mut host, &pool, request(2, &[2]));
+        start(&mut resolver, &mut host, &pool, request(1, &[1]));
+        start(&mut resolver, &mut host, &pool, request(2, &[2]));
         let done = vec![pool.finish(2), pool.finish(1)];
-        state.collect(done, &mut host, &pool, &stage);
+        resolver.collect(done, &mut host, &pool, &stage);
         assert_eq!(posted(&stage), Some((2, vec![output(2)])));
         assert_eq!(host.misses, 0);
-        assert_eq!(state.waiting.len(), 0);
-        assert_eq!(state.ready.len(), 0);
+        assert_eq!(resolver.waiting.len(), 0);
+        assert_eq!(resolver.ready.len(), 0);
     }
 
     #[test]
     fn a_failed_job_resolves_to_its_error_without_running_again() {
-        let (mut state, mut host, pool, stage) = (
+        let (mut resolver, mut host, pool, stage) = (
             ResolveState::default(),
             StubHost::default(),
             StubPool::new(2),
             Mailbox::default(),
         );
-        start(&mut state, &mut host, &pool, request(1, &[1]));
+        start(&mut resolver, &mut host, &pool, request(1, &[1]));
         let (epoch, key, _) = pool.finish(1);
-        state.collect(
+        resolver.collect(
             vec![(epoch, key, Err("trapped".into()))],
             &mut host,
             &pool,
@@ -934,60 +939,60 @@ mod tests {
 
     #[test]
     fn a_seek_clears_waiting_frames_and_their_late_results() {
-        let (mut state, mut host, pool, stage) = (
+        let (mut resolver, mut host, pool, stage) = (
             ResolveState::default(),
             StubHost::default(),
             StubPool::new(2),
             Mailbox::default(),
         );
-        start(&mut state, &mut host, &pool, request(1, &[1]));
+        start(&mut resolver, &mut host, &pool, request(1, &[1]));
         let mut seek = request(2, &[]);
         seek.playback = false;
-        state.resolve_now(Some(&mut host), seek, &stage);
+        resolver.resolve_now(Some(&mut host), seek, &stage);
         assert_eq!(posted(&stage), Some((2, Vec::new())));
-        assert_eq!(state.waiting.len(), 0);
+        assert_eq!(resolver.waiting.len(), 0);
 
-        state.collect(vec![pool.finish(1)], &mut host, &pool, &stage);
+        resolver.collect(vec![pool.finish(1)], &mut host, &pool, &stage);
         assert_eq!(posted(&stage), None);
-        assert_eq!(state.ready.len(), 0);
+        assert_eq!(resolver.ready.len(), 0);
     }
 
     #[test]
     fn an_epoch_reset_drops_late_results() {
-        let (mut state, mut host, pool, stage) = (
+        let (mut resolver, mut host, pool, stage) = (
             ResolveState::default(),
             StubHost::default(),
             StubPool::new(2),
             Mailbox::default(),
         );
-        start(&mut state, &mut host, &pool, request(1, &[1]));
+        start(&mut resolver, &mut host, &pool, request(1, &[1]));
         let late = pool.finish(1);
-        state.reset();
-        state.collect(vec![late], &mut host, &pool, &stage);
+        resolver.reset();
+        resolver.collect(vec![late], &mut host, &pool, &stage);
         assert_eq!(posted(&stage), None);
-        assert_eq!(state.ready.len(), 0);
-        assert_eq!(state.in_flight.len(), 0);
+        assert_eq!(resolver.ready.len(), 0);
+        assert_eq!(resolver.in_flight.len(), 0);
     }
 
     #[test]
     fn a_queued_frame_starts_after_a_reset_without_a_new_request() {
-        let (mut state, mut host, pool, stage) = (
+        let (mut resolver, mut host, pool, stage) = (
             ResolveState::default(),
             StubHost::default(),
             StubPool::new(2),
             Mailbox::default(),
         );
-        start(&mut state, &mut host, &pool, request(1, &[1, 2]));
-        start(&mut state, &mut host, &pool, request(2, &[3, 4]));
+        start(&mut resolver, &mut host, &pool, request(1, &[1, 2]));
+        start(&mut resolver, &mut host, &pool, request(2, &[3, 4]));
         assert_eq!(pool.submitted.get(), 2);
-        assert!(state.queued.is_some());
+        assert!(resolver.queued.is_some());
 
-        state.reset();
-        state.collect(Vec::new(), &mut host, &pool, &stage);
-        assert!(state.queued.is_none());
+        resolver.reset();
+        resolver.collect(Vec::new(), &mut host, &pool, &stage);
+        assert!(resolver.queued.is_none());
         assert_eq!(pool.submitted.get(), 4);
         let done = vec![pool.finish(3), pool.finish(4)];
-        state.collect(done, &mut host, &pool, &stage);
+        resolver.collect(done, &mut host, &pool, &stage);
         assert_eq!(posted(&stage), Some((2, vec![output(3), output(4)])));
         assert_eq!(host.misses, 0);
     }
