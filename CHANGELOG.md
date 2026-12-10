@@ -4,6 +4,22 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.12.0](https://github.com/AniMathIO/AniMathIO/compare/v2.11.0...v2.12.0) - 2026-12-10
+
+
+### Added
+
+- *(editor)* Library cards select on click, insert with + or double-click ([#508](https://github.com/AniMathIO/AniMathIO/pull/508))
+- *(editor)* Object rotation in math-3d Quick edit ([#506](https://github.com/AniMathIO/AniMathIO/pull/506))
+- *(timeline)* Expandable per-property keyframe rows under a clip ([#507](https://github.com/AniMathIO/AniMathIO/pull/507))
+- *(mcp)* Keyframe, clip, project and export tools ([#511](https://github.com/AniMathIO/AniMathIO/pull/511))
+- *(cli)* Sync-cuts-to-beats, subtitles and add-math-3d subcommands ([#512](https://github.com/AniMathIO/AniMathIO/pull/512))
+
+### Performance
+
+- Render playback frames' plugins in parallel; split preview worker into resolve and raster stages ([#509](https://github.com/AniMathIO/AniMathIO/pull/509))
+
+
 ## [2.11.0](https://github.com/AniMathIO/AniMathIO/compare/v2.10.0...v2.11.0) - 2026-12-09
 
 
