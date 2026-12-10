@@ -882,3 +882,287 @@ fn a_directory_as_project_path_is_a_clear_error() {
     );
     assert!(!stderr.contains("os error"), "{stderr}");
 }
+
+#[test]
+fn sync_cuts_splits_at_markers_and_rejects_bad_selections() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("sample.amio");
+    ok(&["new-sample", "-o", path(&project)]);
+    ok(&["markers", path(&project), "add", "--time", "1"]);
+    ok(&["markers", path(&project), "add", "--time", "2"]);
+    let output = dir.path().join("split.amio");
+    let run = cli(&[
+        "sync-cuts-to-beats",
+        path(&project),
+        "--clip",
+        "1",
+        "--source",
+        "markers",
+        "--mode",
+        "split",
+        "-o",
+        path(&output),
+    ]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(result["splits"].as_array().unwrap().len(), 2);
+    assert_eq!(result["shifted"].as_array().unwrap().len(), 0);
+    assert!(result["bpm"].is_null(), "marker sources analyse no audio");
+    let bundle = read_amio(File::open(&output).unwrap(), Limits::default()).unwrap();
+    assert_eq!(bundle.project.tracks()[0].clips().len(), 3);
+
+    // Unknown clips and beat sources without audio fail and write nothing.
+    let bad = dir.path().join("bad.amio");
+    for args in [
+        vec![
+            "sync-cuts-to-beats",
+            path(&project),
+            "--clip",
+            "999",
+            "--source",
+            "markers",
+            "-o",
+            path(&bad),
+        ],
+        vec![
+            "sync-cuts-to-beats",
+            path(&project),
+            "--clip",
+            "1",
+            "-o",
+            path(&bad),
+        ],
+    ] {
+        let failed = cli(&args);
+        assert!(!failed.status.success(), "accepted {args:?}");
+        assert!(!bad.exists());
+    }
+}
+
+#[test]
+fn subtitles_import_export_and_style_round_trip() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("empty.json");
+    write_json(
+        File::create(&project).unwrap(),
+        &animathio_core::Project::default(),
+    )
+    .unwrap();
+    let cues = dir.path().join("cues.srt");
+    fs::write(
+        &cues,
+        b"1\n00:00:00,000 --> 00:00:01,500\nHello\n\n2\n00:00:02,000 --> 00:00:03,500\nWorld\n",
+    )
+    .unwrap();
+    let imported = dir.path().join("imported.amio");
+    let run = cli(&[
+        "subtitles",
+        path(&project),
+        "import",
+        path(&cues),
+        "--offset",
+        "0.5",
+        "-o",
+        path(&imported),
+    ]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    // The importer allocates the caption bar track id first, so only check presence.
+    assert!(result["track"].as_u64().is_some());
+    assert_eq!(result["cues"].as_u64(), Some(2));
+
+    let exported = cli(&["subtitles", path(&imported), "export"]);
+    assert!(exported.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&exported.stdout),
+        "1\n00:00:00,500 --> 00:00:02,000\nHello\n\n2\n00:00:02,500 --> 00:00:04,000\nWorld\n\n"
+    );
+
+    let styled = dir.path().join("styled.amio");
+    ok(&[
+        "subtitles",
+        path(&imported),
+        "style",
+        "--style",
+        "karaoke",
+        "-o",
+        path(&styled),
+    ]);
+    let bundle = read_amio(File::open(&styled).unwrap(), Limits::default()).unwrap();
+    let captions: Vec<_> = bundle
+        .project
+        .tracks()
+        .iter()
+        .flat_map(|t| t.clips().values())
+        .filter(|clip| {
+            matches!(
+                clip.kind,
+                animathio_core::ClipKind::Plugin { ref plugin_id, .. } if plugin_id == "org.animathio.text"
+            )
+        })
+        .collect();
+    assert_eq!(captions.len(), 2);
+    assert!(
+        captions
+            .iter()
+            .all(|clip| animathio_control::clip_caption_style(clip).as_deref() == Some("karaoke"))
+    );
+
+    // Unknown styles and missing subtitle files fail and write nothing.
+    let bad = dir.path().join("bad.amio");
+    let failed = cli(&[
+        "subtitles",
+        path(&imported),
+        "style",
+        "--style",
+        "nope",
+        "-o",
+        path(&bad),
+    ]);
+    assert!(!failed.status.success());
+    assert!(!bad.exists());
+    let failed = cli(&[
+        "subtitles",
+        path(&project),
+        "import",
+        "missing.srt",
+        "-o",
+        path(&bad),
+    ]);
+    assert!(!failed.status.success());
+    assert!(!bad.exists());
+}
+
+#[test]
+fn add_math_3d_places_a_scene_and_validates_inputs() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("empty.json");
+    write_json(
+        File::create(&project).unwrap(),
+        &animathio_core::Project::default(),
+    )
+    .unwrap();
+    let output = dir.path().join("torus.amio");
+    let run = cli(&[
+        "add-math-3d",
+        path(&project),
+        "--object",
+        "torus",
+        "--phi",
+        "40",
+        "--zoom",
+        "1.5",
+        "--color",
+        "#ff0000",
+        "-o",
+        path(&output),
+    ]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let placed: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(placed["track"].as_u64(), Some(1));
+    assert_eq!(placed["clip"].as_u64(), Some(1));
+    let bundle = read_amio(File::open(&output).unwrap(), Limits::default()).unwrap();
+    let clip = &bundle.project.tracks()[0].clips()[&animathio_core::ClipId(1)];
+    let animathio_core::ClipKind::Plugin { plugin_id, params } = &clip.kind else {
+        panic!(
+            "expected an org.animathio.math-3d plugin clip, got {:?}",
+            clip.kind
+        );
+    };
+    assert_eq!(plugin_id, "org.animathio.math-3d");
+    assert_eq!(params["object"], "torus");
+    assert_eq!(params["color"], serde_json::json!([255, 0, 0, 255]));
+    assert_eq!(clip.params["phi"], animathio_core::ParamValue::Number(40.0));
+    // An empty project gets the 3s default duration.
+    assert_eq!(
+        clip.range.end,
+        animathio_core::Time(animathio_core::TICKS_PER_SECOND * 3)
+    );
+    // The same output path is only rewritten with --overwrite.
+    let rerun = cli(&["add-math-3d", path(&project), "-o", path(&output)]);
+    assert!(!rerun.status.success());
+    ok(&[
+        "add-math-3d",
+        path(&project),
+        "-o",
+        path(&output),
+        "--overwrite",
+    ]);
+
+    // A multi-object scene passes the raw JSON array through to the plugin.
+    let scene = dir.path().join("scene.amio");
+    ok(&[
+        "add-math-3d",
+        path(&project),
+        "--objects",
+        r#"[{"object":"sphere","center_x":-1},{"object":"cube"}]"#,
+        "-o",
+        path(&scene),
+    ]);
+    let bundle = read_amio(File::open(&scene).unwrap(), Limits::default()).unwrap();
+    let clip = bundle.project.tracks()[0].clips().values().next().unwrap();
+    let animathio_core::ClipKind::Plugin { params, .. } = &clip.kind else {
+        panic!(
+            "expected an org.animathio.math-3d plugin clip, got {:?}",
+            clip.kind
+        );
+    };
+    let objects: Vec<serde_json::Value> =
+        serde_json::from_str(params["objects"].as_str().unwrap()).unwrap();
+    assert_eq!(objects.len(), 2);
+}
+
+#[test]
+fn add_math_3d_rejects_invalid_inputs() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("empty.json");
+    write_json(
+        File::create(&project).unwrap(),
+        &animathio_core::Project::default(),
+    )
+    .unwrap();
+    // Invalid kinds, ranges and colors fail before writing anything.
+    let bad = dir.path().join("bad.amio");
+    for args in [
+        vec![
+            "add-math-3d",
+            path(&project),
+            "--object",
+            "pyramid",
+            "-o",
+            path(&bad),
+        ],
+        vec![
+            "add-math-3d",
+            path(&project),
+            "--zoom",
+            "100",
+            "-o",
+            path(&bad),
+        ],
+        vec![
+            "add-math-3d",
+            path(&project),
+            "--color",
+            "red",
+            "-o",
+            path(&bad),
+        ],
+    ] {
+        let failed = cli(&args);
+        assert!(!failed.status.success(), "accepted {args:?}");
+        assert!(!bad.exists());
+    }
+}

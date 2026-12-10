@@ -2,6 +2,7 @@
 mod autocut;
 mod duck;
 mod markers;
+mod math3d;
 mod math_objects;
 mod mcp;
 mod noise;
@@ -9,6 +10,8 @@ mod plugins;
 mod reframe;
 mod retime;
 mod scenes;
+mod subtitles;
+mod sync_cuts;
 mod transcribe;
 
 use animathio_core::AssetMap;
@@ -49,6 +52,12 @@ enum Action {
     MathObjects {
         #[command(subcommand)]
         action: math_objects::MathAction,
+    },
+    /// Add a 3D math scene (org.animathio.math-3d) on a free visual layer and save.
+    #[command(name = "add-math-3d")]
+    AddMath3d {
+        #[command(flatten)]
+        args: Box<math3d::Math3dArgs>,
     },
     /// List the bundled project templates.
     Templates {
@@ -188,6 +197,11 @@ enum Action {
         #[command(flatten)]
         args: transcribe::TranscribeArgs,
     },
+    /// Import SRT/WebVTT files, export subtitle tracks or restyle captions.
+    Subtitles {
+        #[command(flatten)]
+        args: subtitles::SubtitlesArgs,
+    },
     /// Propose or apply silence and optional filler cuts as one ripple edit.
     Autocut {
         #[command(flatten)]
@@ -212,6 +226,11 @@ enum Action {
     Beats {
         #[command(flatten)]
         args: markers::BeatsArgs,
+    },
+    /// Sync the selected clips' cut points to beats or markers as one batch, and save.
+    SyncCutsToBeats {
+        #[command(flatten)]
+        args: sync_cuts::SyncCutsArgs,
     },
     /// Detect hard scene changes, split clips or add markers.
     Scenes {
@@ -411,6 +430,7 @@ fn run(cli: Cli) -> Result<()> {
         } => run_import_manim(&input, scene.as_deref(), &output)?,
         Action::Animations { action } => run_animations(action)?,
         Action::MathObjects { action } => math_objects::run(action)?,
+        Action::AddMath3d { args } => math3d::run(&args)?,
         Action::Render {
             project,
             frame,
@@ -550,11 +570,13 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Action::Transcribe { args } => transcribe::run(&args)?,
+        Action::Subtitles { args } => subtitles::run(args)?,
         Action::Autocut { args } => autocut::run(args)?,
         Action::LearnNoise { args } => noise::run(args)?,
         Action::Duck { args } => duck::run(args)?,
         Action::Markers { args } => markers::run_markers(args)?,
         Action::Beats { args } => markers::run_beats(args)?,
+        Action::SyncCutsToBeats { args } => sync_cuts::run(&args)?,
         Action::Scenes { args } => scenes::run(args)?,
         Action::Reframe { args } => reframe::run(args)?,
         Action::Models { args } => transcribe::run_models(&args)?,

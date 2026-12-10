@@ -94,8 +94,21 @@ if [[ -z "$cli" ]]; then
   done
 fi
 
-# Subcommands from the source (kebab-cased variants of `enum Action`).
-src_subcommands=$(awk '/^enum Action \{/{on=1; next} on && /^}/{on=0} on && /^    [A-Z][A-Za-z0-9]*[ ({,]/{print $1}' \
+# Subcommands from the source (kebab-cased variants of `enum Action`; an explicit
+# `#[command(name = "...")]` on the variant wins).
+src_subcommands=$(awk '
+  /^enum Action \{/{on=1; next} on && /^}/{on=0}
+  on && /^    #\[command\(name = "/ {
+    name = $0
+    sub(/^    #\[command\(name = "/, "", name)
+    sub(/"\)\].*$/, "", name)
+    pending = 1
+    next
+  }
+  on && /^    [A-Z][A-Za-z0-9]*[ ({,]/ {
+    if (pending) { print name; pending = 0 } else { print $1 }
+  }
+' \
   apps/animathio-cli/src/main.rs | sed -E 's/[({,]//g; s/([a-z0-9])([A-Z])/\1-\2/g' | tr 'A-Z' 'a-z')
 [[ -n "$src_subcommands" ]] || fail "could not read the subcommand list from apps/animathio-cli/src/main.rs"
 
@@ -156,7 +169,10 @@ if [[ -n "$cli" ]]; then
     fi
     want=$(if [[ $sub == cli ]]; then help_block ""; else help_block "$sub"; fi)
     have=$(awk -v m="<!-- $marker -->" -v e="<!-- /$marker -->" '$0==m{on=1; next} $0==e{on=0} on' docs/cli.md)
-    [[ "$want" == "$have" ]] || fail "docs/cli.md '$marker' block differs from 'animathio-cli ${sub/cli/} --help' (run scripts/check-docs.sh --fix-cli)"
+    if [[ "$want" != "$have" ]]; then
+      fail "docs/cli.md '$marker' block differs from 'animathio-cli ${sub/cli/} --help' (run scripts/check-docs.sh --fix-cli)"
+      diff <(printf '%s\n' "$have") <(printf '%s\n' "$want") >&2 || true
+    fi
   done
 
   # Every `--flag` on an `animathio-cli <sub> [<nested>]` command line must exist for that

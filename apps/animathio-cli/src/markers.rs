@@ -78,8 +78,9 @@ enum MarkersAction {
     },
 }
 
+/// Save `--output`/`--overwrite` flags shared by the editing subcommands.
 #[derive(Args)]
-struct SaveArgs {
+pub(crate) struct SaveArgs {
     /// Save an edited archive here instead of changing the input.
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -88,7 +89,7 @@ struct SaveArgs {
     overwrite: bool,
 }
 
-fn seconds(time: Time) -> f64 {
+pub(crate) fn seconds(time: Time) -> f64 {
     #[allow(clippy::cast_precision_loss)]
     {
         time.0 as f64 / animathio_core::TICKS_PER_SECOND as f64
@@ -107,7 +108,7 @@ fn marker_json(marker: &Marker) -> serde_json::Value {
     })
 }
 
-fn save(input: &Path, save: &SaveArgs, bundle: &Bundle) -> Result<()> {
+pub(crate) fn save(input: &Path, save: &SaveArgs, bundle: &Bundle) -> Result<()> {
     if let Some(output) = &save.output
         && output.exists()
         && !save.overwrite
