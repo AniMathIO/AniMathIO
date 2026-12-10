@@ -1488,7 +1488,7 @@ fn keyframe_at(clip: &Clip, target: &Target, time: Time) -> bool {
     clip.animations
         .iter()
         .find(|animation| &animation.target == target)
-        .is_some_and(|animation| animation.keys().contains_key(&time))
+        .is_some_and(|animation| animation.keys.keys().contains_key(&time))
 }
 
 fn parse_transition_kind(
@@ -5142,7 +5142,7 @@ mod new_tools_tests {
                 .iter()
                 .find(|a| a.target == Target::Transform(TransformProperty::X))
                 .unwrap();
-            animation.keys().keys().map(|time| *time).collect()
+            animation.keys.keys().keys().map(|time| *time).collect()
         }
 
         let server = text_clip_with_effect_server();

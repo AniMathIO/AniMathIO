@@ -543,9 +543,9 @@ fn export_video_honors_range_fps_and_crf_and_rejects_invalid_values() {
         json!({"path": path, "from_ms": 100.0, "to_ms": 300.0, "fps": "15", "crf": 30.0}),
     );
     assert!(output.is_file(), "{exported}");
-    let info = animathio_media::FilmCraftBackend::new()
-        .probe(&output)
-        .unwrap();
+    let info =
+        animathio_media::MediaBackend::probe(&animathio_media::FilmCraftBackend::new(), &output)
+            .unwrap();
     assert_eq!(
         info.video.unwrap().frame_rate,
         animathio_core::FrameRate::new(15, 1).unwrap()
