@@ -199,7 +199,7 @@ fn effect_commands_are_validated_against_declared_ranges() {
     use animathio_core::{
         Clip, Command, Interpolation, Keyframe, Project, Target, TimeRange, Track, TrackId,
     };
-    use animathio_plugin_host::validate_effect_command;
+    use animathio_plugin_host::{EffectDescriptor, validate_effect_command};
     let host = test_support::host();
     let descriptors = host.effects();
     let mut project = Project::default();
@@ -221,8 +221,14 @@ fn effect_commands_are_validated_against_declared_ranges() {
     }
     .apply(&mut project)
     .unwrap();
-    let check =
-        |command: &Command| validate_effect_command(&project, command, &|| descriptors.clone());
+    let check = |command: &Command| {
+        validate_effect_command(
+            &project,
+            command,
+            &|| descriptors.clone(),
+            &Vec::<EffectDescriptor>::new,
+        )
+    };
     let set = |name: &str, value: f64| Command::SetEffectParam {
         id: ClipId(1),
         effect: EffectId(1),

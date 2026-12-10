@@ -353,6 +353,18 @@ pub enum Call {
         /// Preset, field overrides and timeline range.
         params: crate::TitleAddParams,
     },
+    /// Save the current project and its media as a user template.
+    #[serde(rename = "templates.save")]
+    TemplatesSave {
+        /// Name, category, description and placeholder clips.
+        params: crate::TemplateSaveParams,
+    },
+    /// Delete a generated user template (`user-…`) from the library.
+    #[serde(rename = "templates.delete")]
+    TemplatesDelete {
+        /// User template identity.
+        id: String,
+    },
     /// Read the project and session state.
     #[serde(rename = "project.get")]
     ProjectGet,

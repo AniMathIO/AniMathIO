@@ -25,9 +25,9 @@ use animathio_control::{
     TrimSilenceParams, default_socket_spec,
 };
 use animathio_core::{
-    Clip, ClipId, ClipKind, Command, EffectId, Interpolation, Keyframe, ParamValue, Project,
-    Rounding, TICKS_PER_SECOND, Target, Time, TimeRange, Track, TrackId, Transform,
-    TransformProperty, Transition, TransitionId, TransitionKind, WipeDirection,
+    AudioChain, Clip, ClipId, ClipKind, Command, EffectId, EffectInstance, Interpolation, Keyframe,
+    ParamValue, Project, Rounding, TICKS_PER_SECOND, Target, Time, TimeRange, Track, TrackId,
+    Transform, TransformProperty, Transition, TransitionId, TransitionKind, WipeDirection,
 };
 use animathio_plugin_api::ControlWidget;
 use rmcp::{
@@ -700,6 +700,191 @@ pub(crate) struct SetClipLinkArgs {
     #[serde(default, deserialize_with = "lenient_opt_id")]
     #[schemars(with = "Option<String>")]
     pub(crate) group: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct EffectRef {
+    /// Clip id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) id: String,
+    /// Effect id within the clip (returned by `add_effect`, listed in `get_project_state`).
+    pub(crate) effect_id: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct MoveEffectArgs {
+    /// Clip id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) id: String,
+    /// Effect id within the clip.
+    pub(crate) effect_id: u64,
+    /// New zero-based position in the chain after the move (must be below the chain length).
+    pub(crate) index: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct UpdateEffectArgs {
+    /// Clip id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) id: String,
+    /// Effect id within the clip.
+    pub(crate) effect_id: u64,
+    /// Parameter values by parameter id (see `list_effects`); `null` removes the stored value so the plugin default applies (refused while the parameter is animated).
+    #[serde(default)]
+    pub(crate) params: std::collections::BTreeMap<String, Option<f64>>,
+    /// Bypass (true) or re-enable (false) the effect without removing it.
+    pub(crate) bypass: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct AudioEffectRef {
+    /// Clip id whose own audio chain holds the effect (give exactly one of `id` and `track`).
+    #[serde(default, deserialize_with = "lenient_opt_id")]
+    #[schemars(with = "Option<String>")]
+    pub(crate) id: Option<String>,
+    /// Track id whose audio chain holds the effect.
+    #[serde(default, deserialize_with = "lenient_opt_id")]
+    #[schemars(with = "Option<String>")]
+    pub(crate) track: Option<String>,
+    /// Effect id within that chain (returned by `add_audio_effect`).
+    pub(crate) effect_id: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct MoveAudioEffectArgs {
+    /// Clip id whose own audio chain holds the effect (give exactly one of `id` and `track`).
+    #[serde(default, deserialize_with = "lenient_opt_id")]
+    #[schemars(with = "Option<String>")]
+    pub(crate) id: Option<String>,
+    /// Track id whose audio chain holds the effect.
+    #[serde(default, deserialize_with = "lenient_opt_id")]
+    #[schemars(with = "Option<String>")]
+    pub(crate) track: Option<String>,
+    /// Effect id within that chain.
+    pub(crate) effect_id: u64,
+    /// New zero-based position in the chain after the move (must be below the chain length).
+    pub(crate) index: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct UpdateAudioEffectArgs {
+    /// Clip id whose own audio chain holds the effect (give exactly one of `id` and `track`).
+    #[serde(default, deserialize_with = "lenient_opt_id")]
+    #[schemars(with = "Option<String>")]
+    pub(crate) id: Option<String>,
+    /// Track id whose audio chain holds the effect.
+    #[serde(default, deserialize_with = "lenient_opt_id")]
+    #[schemars(with = "Option<String>")]
+    pub(crate) track: Option<String>,
+    /// Effect id within that chain.
+    pub(crate) effect_id: u64,
+    /// Parameter values by parameter id (see `list_audio_effects`); `null` removes the stored value so the plugin default applies (refused while the parameter is animated).
+    #[serde(default)]
+    pub(crate) params: std::collections::BTreeMap<String, Option<f64>>,
+    /// Bypass (true) or re-enable (false) the effect without removing it.
+    pub(crate) bypass: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct AddTrackArgs {
+    /// Track name (default `Track <id>`).
+    pub(crate) name: Option<String>,
+    /// Back-to-front position in the layer stack, 0 = bottom (default: on top).
+    pub(crate) index: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct TrackRef {
+    /// Numeric track id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) track: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct RenameTrackArgs {
+    /// Numeric track id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) track: String,
+    /// New non-blank name (trimmed).
+    pub(crate) name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct MoveTrackArgs {
+    /// Numeric track id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) track: String,
+    /// New back-to-front position after the move, 0 = bottom (must be below the track count).
+    pub(crate) index: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct SetTrackStateArgs {
+    /// Numeric track id.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) track: String,
+    /// Mute (silent in the mix and hidden from rendering) or unmute.
+    pub(crate) muted: Option<bool>,
+    /// Solo or unsolo; while any track is soloed only soloed tracks are audible and visible.
+    pub(crate) solo: Option<bool>,
+    /// Lock (reject clip edits) or unlock.
+    pub(crate) locked: Option<bool>,
+    /// Linear audio gain, finite and nonnegative (1 = unity).
+    pub(crate) gain: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct TransitionRef {
+    /// Transition id from `add_transition` or `list_transitions`.
+    pub(crate) transition_id: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct UpdateTransitionArgs {
+    /// Transition id from `add_transition` or `list_transitions`.
+    pub(crate) transition_id: u64,
+    /// New kind: `cross_dissolve`, `dip_to_black`, `dip_to_white` or `wipe`; omit to keep it.
+    pub(crate) kind: Option<String>,
+    /// Wipe direction: `left_to_right`, `right_to_left`, `top_to_bottom` or `bottom_to_top`; only for wipes.
+    pub(crate) direction: Option<String>,
+    /// New total duration in milliseconds, centred on the cut; omit to keep it.
+    pub(crate) duration_ms: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct TemplatePlaceholderArg {
+    /// Clip id that becomes a fillable placeholder.
+    #[serde(deserialize_with = "lenient_id")]
+    #[schemars(with = "String")]
+    pub(crate) clip: String,
+    /// Optional prompt shown when filling the template.
+    pub(crate) label: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct SaveTemplateArgs {
+    /// Template name shown on the card (non-blank).
+    pub(crate) name: String,
+    /// Library category (default `My templates`).
+    pub(crate) category: Option<String>,
+    /// Card description.
+    pub(crate) description: Option<String>,
+    /// Clips that become placeholders, each `{clip, label?}`; text and LaTeX clips accept text, image/video clips accept media.
+    #[serde(default)]
+    pub(crate) placeholders: Vec<TemplatePlaceholderArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct DeleteTemplateArgs {
+    /// User template id (`user-…`) from `list_templates` or `save_template`; bundled templates cannot be deleted.
+    pub(crate) template: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1399,6 +1584,126 @@ fn parse_clip_id(id: &str) -> Result<ClipId, McpError> {
     id.parse::<u64>()
         .map(ClipId)
         .map_err(|_| invalid("id must be a numeric clip id"))
+}
+
+fn parse_track_id(id: &str) -> Result<TrackId, McpError> {
+    id.parse::<u64>()
+        .map(TrackId)
+        .map_err(|_| invalid("track must be a numeric track id"))
+}
+
+fn find_track(project: &Project, id: TrackId) -> Result<&Track, McpError> {
+    project
+        .tracks()
+        .iter()
+        .find(|t| t.id() == id)
+        .ok_or_else(|| invalid(&format!("track {} not found", id.0)))
+}
+
+/// The audio chain named by exactly one of a clip id and a track id.
+fn parse_audio_chain(id: Option<&str>, track: Option<&str>) -> Result<AudioChain, McpError> {
+    match (id, track) {
+        (Some(id), None) => parse_clip_id(id).map(AudioChain::Clip),
+        (None, Some(track)) => parse_track_id(track).map(AudioChain::Track),
+        _ => Err(invalid("give exactly one of `id` (clip) and `track`")),
+    }
+}
+
+/// The effects of an existing audio chain.
+fn audio_chain_effects(
+    project: &Project,
+    chain: AudioChain,
+) -> Result<&[EffectInstance], McpError> {
+    match chain {
+        AudioChain::Clip(id) => find_clip(project, id)
+            .map(|clip| clip.audio_effects.as_slice())
+            .ok_or_else(|| invalid("clip not found")),
+        AudioChain::Track(id) => find_track(project, id).map(Track::audio_effects),
+    }
+}
+
+/// Position of `effect` in `chain`, or an invalid-params error naming it.
+fn effect_position(chain: &[EffectInstance], effect: EffectId) -> Result<usize, McpError> {
+    chain
+        .iter()
+        .position(|e| e.id == effect)
+        .ok_or_else(|| invalid(&format!("effect {} not found", effect.0)))
+}
+
+/// Reject a chain move to an out-of-range or unchanged index.
+fn check_move_index(len: usize, from: usize, to: usize) -> Result<(), McpError> {
+    if to >= len {
+        return Err(invalid(&format!(
+            "index must be below the chain length {len}"
+        )));
+    }
+    if to == from {
+        return Err(invalid("the effect is already at that index"));
+    }
+    Ok(())
+}
+
+/// Require at least one change and finite parameter values for an effect update.
+fn check_effect_update(
+    params: &std::collections::BTreeMap<String, Option<f64>>,
+    bypass: Option<bool>,
+) -> Result<(), McpError> {
+    if params.is_empty() && bypass.is_none() {
+        return Err(invalid("give `params` and/or `bypass`"));
+    }
+    if params.values().flatten().any(|value| !value.is_finite()) {
+        return Err(invalid("effect parameter values must be finite numbers"));
+    }
+    Ok(())
+}
+
+/// An audio chain as `{clip_id}` or `{track_id}`, the shape `add_audio_effect` returns.
+fn chain_json(chain: AudioChain) -> serde_json::Value {
+    match chain {
+        AudioChain::Clip(id) => json!({"clip_id": id.0}),
+        AudioChain::Track(id) => json!({"track_id": id.0}),
+    }
+}
+
+/// The track owning a transition and the transition itself.
+fn find_transition(project: &Project, id: TransitionId) -> Result<(TrackId, Transition), McpError> {
+    project
+        .tracks()
+        .iter()
+        .find_map(|track| {
+            track
+                .transitions()
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| (track.id(), t.clone()))
+        })
+        .ok_or_else(|| invalid(&format!("transition {} not found", id.0)))
+}
+
+/// The kind an `update_transition` call asks for: a new kind (with its direction), a new
+/// wipe direction alone, or the current kind. `kind: "wipe"` without a direction keeps an
+/// existing wipe's direction.
+fn updated_transition_kind(
+    current: TransitionKind,
+    kind: Option<&str>,
+    direction: Option<&str>,
+) -> Result<TransitionKind, McpError> {
+    match (kind, direction) {
+        (Some("wipe"), None) if matches!(current, TransitionKind::Wipe { .. }) => Ok(current),
+        (Some(kind), _) => {
+            if direction.is_some() && kind != "wipe" {
+                return Err(invalid("direction only applies to the wipe kind"));
+            }
+            parse_transition_kind(Some(kind), direction)
+        }
+        (None, Some(direction)) => {
+            if !matches!(current, TransitionKind::Wipe { .. }) {
+                return Err(invalid("direction only applies to the wipe kind"));
+            }
+            parse_transition_kind(Some("wipe"), Some(direction))
+        }
+        (None, None) => Ok(current),
+    }
 }
 
 /// One linear transform keyframe at a clip-local tick, for the animation tools.
@@ -2613,6 +2918,165 @@ impl McpServer {
     }
 
     #[tool(
+        description = "Add an empty track (layer) as one undo step. `index` is its back-to-front position in the stack (0 = bottom, drawn first); omitted puts it on top. Returns the track id."
+    )]
+    async fn add_track(
+        &self,
+        Parameters(p): Parameters<AddTrackArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let count = state.project.tracks().len();
+        let index = p.index.unwrap_or(count);
+        if index > count {
+            return Err(invalid(&format!(
+                "index must be at most the track count {count}"
+            )));
+        }
+        let id = TrackId(
+            state
+                .project
+                .tracks()
+                .iter()
+                .map(|t| t.id().0.saturating_add(1))
+                .max()
+                .unwrap_or(1),
+        );
+        let name = match p.name.as_deref().map(str::trim) {
+            Some("") => return Err(invalid("name must not be blank")),
+            Some(name) => name.to_owned(),
+            None => format!("Track {}", id.0),
+        };
+        backend
+            .command_apply(Command::AddTrack {
+                track: Track::new(id, name.clone()),
+                index,
+            })
+            .map_err(mcp_error)?;
+        tool_text(json!({"track_id": id.0, "name": name, "index": index}))
+    }
+
+    #[tool(
+        description = "Remove a track together with its clips, transitions and track audio effects, as one undo step (undo restores everything). Linked companions on other tracks stay. Locked tracks are refused; unlock them first with set_track_state."
+    )]
+    async fn remove_track(
+        &self,
+        Parameters(p): Parameters<TrackRef>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = parse_track_id(&p.track)?;
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let track = find_track(&state.project, id)?;
+        if track.is_locked() {
+            return Err(invalid(&format!(
+                "track {} is locked; unlock it before removing it",
+                id.0
+            )));
+        }
+        let removed_clips: Vec<u64> = track.clips().keys().map(|clip| clip.0).collect();
+        backend
+            .command_apply(Command::RemoveTrack { id })
+            .map_err(mcp_error)?;
+        tool_text(json!({"track_id": id.0, "removed_clips": removed_clips}))
+    }
+
+    #[tool(
+        description = "Rename a track (one undo step). The name is trimmed and must not be blank."
+    )]
+    async fn rename_track(
+        &self,
+        Parameters(p): Parameters<RenameTrackArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = parse_track_id(&p.track)?;
+        let name = p.name.trim();
+        if name.is_empty() {
+            return Err(invalid("name must not be blank"));
+        }
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        find_track(&state.project, id)?;
+        backend
+            .command_apply(Command::RenameTrack {
+                id,
+                name: name.to_owned(),
+            })
+            .map_err(mcp_error)?;
+        tool_text(json!({"track_id": id.0, "name": name}))
+    }
+
+    #[tool(
+        description = "Move a track to another position in the back-to-front layer stack (one undo step). `index` is the track's position after the move (0 = bottom, drawn first)."
+    )]
+    async fn move_track(
+        &self,
+        Parameters(p): Parameters<MoveTrackArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = parse_track_id(&p.track)?;
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        find_track(&state.project, id)?;
+        let tracks = state.project.tracks();
+        if p.index >= tracks.len() {
+            return Err(invalid(&format!(
+                "index must be below the track count {}",
+                tracks.len()
+            )));
+        }
+        if tracks.iter().position(|t| t.id() == id) == Some(p.index) {
+            return Err(invalid("the track is already at that index"));
+        }
+        backend
+            .command_apply(Command::MoveTrack { id, index: p.index })
+            .map_err(mcp_error)?;
+        tool_text(json!({"track_id": id.0, "index": p.index}))
+    }
+
+    #[tool(
+        description = "Set a track's mute, solo, lock and/or gain as one undo step; omitted fields keep their value. Muted tracks are silent and hidden; while any track is soloed only soloed tracks play and show; locked tracks reject clip edits. Returns the track's resulting state."
+    )]
+    async fn set_track_state(
+        &self,
+        Parameters(p): Parameters<SetTrackStateArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = parse_track_id(&p.track)?;
+        if p.muted.is_none() && p.solo.is_none() && p.locked.is_none() && p.gain.is_none() {
+            return Err(invalid(
+                "give at least one of `muted`, `solo`, `locked` and `gain`",
+            ));
+        }
+        if p.gain.is_some_and(|gain| !gain.is_finite() || gain < 0.0) {
+            return Err(invalid("gain must be finite and nonnegative"));
+        }
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let track = find_track(&state.project, id)?;
+        let mut commands = Vec::new();
+        if let Some(muted) = p.muted {
+            commands.push(Command::SetTrackMuted { id, muted });
+        }
+        if let Some(solo) = p.solo {
+            commands.push(Command::SetTrackSolo { id, solo });
+        }
+        if let Some(locked) = p.locked {
+            commands.push(Command::SetTrackLocked { id, locked });
+        }
+        if let Some(gain) = p.gain {
+            commands.push(Command::SetTrackGain { id, gain });
+        }
+        let result = json!({
+            "track_id": id.0,
+            "muted": p.muted.unwrap_or(track.is_muted()),
+            "solo": p.solo.unwrap_or(track.is_solo()),
+            "locked": p.locked.unwrap_or(track.is_locked()),
+            "gain": p.gain.unwrap_or(track.gain()),
+        });
+        backend
+            .command_apply(Command::Batch { commands })
+            .map_err(mcp_error)?;
+        tool_text(result)
+    }
+
+    #[tool(
         description = "Update placement (pixels, origin top-left), time frame (milliseconds), or image/video fit (fit, fill, stretch, none). One undo step."
     )]
     async fn update_element(
@@ -2914,11 +3378,161 @@ impl McpServer {
                 index: p.index,
             })
             .map_err(mcp_error)?;
-        let chain = match added.chain {
-            animathio_core::AudioChain::Clip(id) => json!({"clip_id": id.0}),
-            animathio_core::AudioChain::Track(id) => json!({"track_id": id.0}),
-        };
-        tool_text(json!({"chain": chain, "effect_id": added.effect_id.0}))
+        tool_text(json!({"chain": chain_json(added.chain), "effect_id": added.effect_id.0}))
+    }
+
+    #[tool(
+        description = "Remove a pixel effect from a clip's chain (one undo step). Fails while a keyframe animation targets one of the effect's parameters; remove those keyframes first."
+    )]
+    async fn remove_effect(
+        &self,
+        Parameters(p): Parameters<EffectRef>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = parse_clip_id(&p.id)?;
+        let effect = EffectId(p.effect_id);
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let clip = find_clip(&state.project, id).ok_or_else(|| invalid("clip not found"))?;
+        effect_position(&clip.effects, effect)?;
+        backend
+            .command_apply(Command::RemoveEffect { id, effect })
+            .map_err(mcp_error)?;
+        tool_text(json!({"clip_id": id.0, "effect_id": effect.0}))
+    }
+
+    #[tool(
+        description = "Move a pixel effect to another position in its clip's chain (one undo step); effects apply in chain order. `index` is the effect's zero-based position after the move."
+    )]
+    async fn move_effect(
+        &self,
+        Parameters(p): Parameters<MoveEffectArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = parse_clip_id(&p.id)?;
+        let effect = EffectId(p.effect_id);
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let clip = find_clip(&state.project, id).ok_or_else(|| invalid("clip not found"))?;
+        let from = effect_position(&clip.effects, effect)?;
+        check_move_index(clip.effects.len(), from, p.index)?;
+        backend
+            .command_apply(Command::MoveEffect {
+                id,
+                effect,
+                index: p.index,
+            })
+            .map_err(mcp_error)?;
+        tool_text(json!({"clip_id": id.0, "effect_id": effect.0, "index": p.index}))
+    }
+
+    #[tool(
+        description = "Set a clip pixel effect's parameters and/or bypass it, as one undo step. `params` maps parameter ids (from list_effects) to values; values outside the plugin's range are rejected, and null removes the stored value so the plugin default applies. Animated parameters are changed with add_keyframe instead."
+    )]
+    async fn update_effect(
+        &self,
+        Parameters(p): Parameters<UpdateEffectArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = parse_clip_id(&p.id)?;
+        let effect = EffectId(p.effect_id);
+        check_effect_update(&p.params, p.bypass)?;
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let clip = find_clip(&state.project, id).ok_or_else(|| invalid("clip not found"))?;
+        effect_position(&clip.effects, effect)?;
+        let mut commands: Vec<Command> = p
+            .params
+            .into_iter()
+            .map(|(name, value)| Command::SetEffectParam {
+                id,
+                effect,
+                name,
+                value,
+            })
+            .collect();
+        if let Some(bypass) = p.bypass {
+            commands.push(Command::SetEffectBypass { id, effect, bypass });
+        }
+        backend
+            .command_apply(Command::Batch { commands })
+            .map_err(mcp_error)?;
+        tool_text(json!({"clip_id": id.0, "effect_id": effect.0}))
+    }
+
+    #[tool(
+        description = "Remove an audio effect from a clip's own chain (id) or a track's chain (track), as one undo step. Fails while a keyframe animation targets one of the effect's parameters."
+    )]
+    async fn remove_audio_effect(
+        &self,
+        Parameters(p): Parameters<AudioEffectRef>,
+    ) -> Result<CallToolResult, McpError> {
+        let chain = parse_audio_chain(p.id.as_deref(), p.track.as_deref())?;
+        let effect = EffectId(p.effect_id);
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        effect_position(audio_chain_effects(&state.project, chain)?, effect)?;
+        backend
+            .command_apply(Command::RemoveAudioEffect { chain, effect })
+            .map_err(mcp_error)?;
+        tool_text(json!({"chain": chain_json(chain), "effect_id": effect.0}))
+    }
+
+    #[tool(
+        description = "Move an audio effect to another position in its clip (id) or track (track) chain, as one undo step; effects apply in chain order. `index` is the effect's zero-based position after the move."
+    )]
+    async fn move_audio_effect(
+        &self,
+        Parameters(p): Parameters<MoveAudioEffectArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let chain = parse_audio_chain(p.id.as_deref(), p.track.as_deref())?;
+        let effect = EffectId(p.effect_id);
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let effects = audio_chain_effects(&state.project, chain)?;
+        let from = effect_position(effects, effect)?;
+        check_move_index(effects.len(), from, p.index)?;
+        backend
+            .command_apply(Command::MoveAudioEffect {
+                chain,
+                effect,
+                index: p.index,
+            })
+            .map_err(mcp_error)?;
+        tool_text(json!({"chain": chain_json(chain), "effect_id": effect.0, "index": p.index}))
+    }
+
+    #[tool(
+        description = "Set an audio effect's parameters and/or bypass it, on a clip (id) or track (track) chain, as one undo step. `params` maps parameter ids (from list_audio_effects, in dB, Hz and ms) to values; unknown parameter ids and values outside the plugin's range are rejected, and null removes the stored value so the plugin default applies."
+    )]
+    async fn update_audio_effect(
+        &self,
+        Parameters(p): Parameters<UpdateAudioEffectArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let chain = parse_audio_chain(p.id.as_deref(), p.track.as_deref())?;
+        let effect = EffectId(p.effect_id);
+        check_effect_update(&p.params, p.bypass)?;
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        effect_position(audio_chain_effects(&state.project, chain)?, effect)?;
+        let mut commands: Vec<Command> = p
+            .params
+            .into_iter()
+            .map(|(name, value)| Command::SetAudioEffectParam {
+                chain,
+                effect,
+                name,
+                value,
+            })
+            .collect();
+        if let Some(bypass) = p.bypass {
+            commands.push(Command::SetAudioEffectBypass {
+                chain,
+                effect,
+                bypass,
+            });
+        }
+        backend
+            .command_apply(Command::Batch { commands })
+            .map_err(mcp_error)?;
+        tool_text(json!({"chain": chain_json(chain), "effect_id": effect.0}))
     }
 
     #[tool(
@@ -3154,6 +3768,77 @@ impl McpServer {
             })
             .collect();
         tool_text(json!({"transitions": list}))
+    }
+
+    #[tool(
+        description = "Remove a transition by id (one undo step); the clips keep their hard cut."
+    )]
+    async fn remove_transition(
+        &self,
+        Parameters(p): Parameters<TransitionRef>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = TransitionId(p.transition_id);
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let (track, _) = find_transition(&state.project, id)?;
+        backend
+            .command_apply(Command::RemoveTransition { id })
+            .map_err(mcp_error)?;
+        tool_text(json!({"transition_id": id.0, "track_id": track.0}))
+    }
+
+    #[tool(
+        description = "Change a transition's kind, wipe direction and/or duration in one undo step, keeping its id and clips. Omitted fields keep their value; giving only `direction` changes a wipe's direction. The duration stays centred on the cut and must fit inside both clips."
+    )]
+    async fn update_transition(
+        &self,
+        Parameters(p): Parameters<UpdateTransitionArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = TransitionId(p.transition_id);
+        if p.kind.is_none() && p.direction.is_none() && p.duration_ms.is_none() {
+            return Err(invalid(
+                "give at least one of `kind`, `direction` and `duration_ms`",
+            ));
+        }
+        let duration = p.duration_ms.map(ms_to_ticks).transpose()?;
+        if duration.is_some_and(|d| d.0 <= 0) {
+            return Err(invalid("duration_ms must be positive"));
+        }
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        let (track, current) = find_transition(&state.project, id)?;
+        let kind =
+            updated_transition_kind(current.kind, p.kind.as_deref(), p.direction.as_deref())?;
+        let duration = duration.unwrap_or(current.duration);
+        if kind == current.kind && duration == current.duration {
+            return Err(invalid("the transition already has that kind and duration"));
+        }
+        let command = if kind == current.kind {
+            Command::SetTransitionDuration { id, duration }
+        } else {
+            // The core has no kind setter: swap the transition in place (same id, clips
+            // and track) inside one batch, so it stays one undo step.
+            Command::Batch {
+                commands: vec![
+                    Command::RemoveTransition { id },
+                    Command::AddTransition {
+                        track,
+                        transition: Transition {
+                            kind,
+                            duration,
+                            ..current
+                        },
+                    },
+                ],
+            }
+        };
+        backend.command_apply(command).map_err(mcp_error)?;
+        tool_text(json!({
+            "transition_id": id.0,
+            "track_id": track.0,
+            "kind": kind,
+            "duration_ms": ticks_to_ms(duration),
+        }))
     }
 
     #[tool(description = "Undo the last edit in history and return {undone}.")]
@@ -4009,6 +4694,64 @@ impl McpServer {
             .handle(Call::ProjectOpen { path: path.clone() })
             .map_err(mcp_error)?;
         tool_text(json!({"path": path}))
+    }
+
+    #[tool(
+        description = "Save the current project (with its media) as a user template in the template library, like File > Save as template. Listed clips become placeholders that create_from_template can fill. Returns the generated template id."
+    )]
+    async fn save_template(
+        &self,
+        Parameters(p): Parameters<SaveTemplateArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let placeholders = p
+            .placeholders
+            .into_iter()
+            .map(|placeholder| {
+                Ok(animathio_control::Placeholder {
+                    clip: parse_clip_id(&placeholder.clip)?,
+                    label: placeholder.label,
+                })
+            })
+            .collect::<Result<Vec<_>, McpError>>()?;
+        let mut backend = self.backend.lock().await;
+        let state = backend.project_get().map_err(mcp_error)?;
+        if let Some(missing) = placeholders
+            .iter()
+            .find(|placeholder| find_clip(&state.project, placeholder.clip).is_none())
+        {
+            return Err(invalid(&format!(
+                "placeholder clip {} not found",
+                missing.clip.0
+            )));
+        }
+        let saved = backend
+            .handle(Call::TemplatesSave {
+                params: animathio_control::TemplateSaveParams {
+                    name: p.name,
+                    category: p.category.unwrap_or_default(),
+                    description: p.description.unwrap_or_default(),
+                    placeholders,
+                },
+            })
+            .map_err(mcp_error)?;
+        tool_text(saved)
+    }
+
+    #[tool(
+        description = "Delete a user template from the template library by its `user-…` id. Bundled templates cannot be deleted."
+    )]
+    async fn delete_template(
+        &self,
+        Parameters(p): Parameters<DeleteTemplateArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.backend
+            .lock()
+            .await
+            .handle(Call::TemplatesDelete {
+                id: p.template.clone(),
+            })
+            .map_err(mcp_error)?;
+        tool_text(json!({"deleted": p.template}))
     }
 
     #[tool(
@@ -5531,5 +6274,500 @@ mod new_tools_tests {
         assert!(json.get("base64").is_none(), "{json}");
         assert_eq!(json["size"], json!([32, 18]));
         assert_ne!(image.data, "");
+    }
+}
+
+#[cfg(test)]
+mod effect_track_transition_tests {
+    use super::*;
+
+    fn args<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Parameters<T> {
+        Parameters(serde_json::from_value(value).unwrap())
+    }
+
+    async fn project(server: &McpServer) -> Project {
+        server.backend.lock().await.project_get().unwrap().project
+    }
+
+    async fn undo(server: &McpServer) {
+        assert!(server.backend.lock().await.history_undo().unwrap());
+    }
+
+    fn text_clip(id: u64, start: i64, end: i64) -> Clip {
+        Clip::new(
+            ClipId(id),
+            animathio_plugin_api::sources::text("hi".into(), 0.05, [255, 255, 255, 255]),
+            TimeRange::new(Time(start), Time(end)).unwrap(),
+        )
+    }
+
+    /// Track 1 holds adjacent clips 1 `[0s, 1s)` and 2 `[1s, 2s)` with a 200 ms dissolve
+    /// (transition 0) between them, pixel effects 7 (grayscale) and 8 (blur) on clip 1, and
+    /// track audio effects 1 and 2; track 2 is empty.
+    fn server() -> McpServer {
+        let second = TICKS_PER_SECOND;
+        let mut backend = HeadlessHandler::new();
+        let audio = |id: u64, effect: &str| Command::AddAudioEffect {
+            chain: AudioChain::Track(TrackId(1)),
+            index: usize::try_from(id - 1).unwrap(),
+            effect: EffectInstance::new(
+                EffectId(id),
+                "org.animathio.audio-basic",
+                effect,
+                std::collections::BTreeMap::new(),
+            ),
+        };
+        backend
+            .command_apply(Command::Batch {
+                commands: vec![
+                    Command::AddTrack {
+                        track: Track::new(TrackId(1), "Video"),
+                        index: 0,
+                    },
+                    Command::AddTrack {
+                        track: Track::new(TrackId(2), "Empty"),
+                        index: 1,
+                    },
+                    Command::AddClip {
+                        track: TrackId(1),
+                        clip: text_clip(1, 0, second),
+                    },
+                    Command::AddClip {
+                        track: TrackId(1),
+                        clip: text_clip(2, second, 2 * second),
+                    },
+                    Command::AddEffect {
+                        id: ClipId(1),
+                        index: 0,
+                        effect: EffectInstance::new(
+                            EffectId(7),
+                            "org.animathio.effects-basic",
+                            "grayscale",
+                            std::collections::BTreeMap::from([("amount".to_owned(), 0.5)]),
+                        ),
+                    },
+                    Command::AddEffect {
+                        id: ClipId(1),
+                        index: 1,
+                        effect: EffectInstance::new(
+                            EffectId(8),
+                            "org.animathio.effects-basic",
+                            "blur",
+                            std::collections::BTreeMap::from([("radius".to_owned(), 0.1)]),
+                        ),
+                    },
+                    audio(1, "gain"),
+                    audio(2, "compressor"),
+                    Command::AddTransition {
+                        track: TrackId(1),
+                        transition: Transition {
+                            id: TransitionId(0),
+                            kind: TransitionKind::CrossDissolve,
+                            duration: Time(second / 5),
+                            from: ClipId(1),
+                            to: ClipId(2),
+                        },
+                    },
+                ],
+            })
+            .unwrap();
+        McpServer::new(Box::new(backend))
+    }
+
+    fn effect_ids(project: &Project) -> Vec<u64> {
+        find_clip(project, ClipId(1))
+            .unwrap()
+            .effects
+            .iter()
+            .map(|e| e.id.0)
+            .collect()
+    }
+
+    fn audio_ids(project: &Project) -> Vec<u64> {
+        project.tracks()[0]
+            .audio_effects()
+            .iter()
+            .map(|e| e.id.0)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn pixel_effects_remove_move_and_update_with_undo() {
+        let server = server();
+        let before = project(&server).await;
+
+        server
+            .move_effect(args(json!({"id": 1, "effect_id": 8, "index": 0})))
+            .await
+            .unwrap();
+        assert_eq!(effect_ids(&project(&server).await), [8, 7]);
+        undo(&server).await;
+        assert_eq!(project(&server).await, before);
+
+        server
+            .update_effect(args(json!({
+                "id": "1", "effect_id": 7, "params": {"amount": 0.25}, "bypass": true
+            })))
+            .await
+            .unwrap();
+        let after = project(&server).await;
+        let effect = &find_clip(&after, ClipId(1)).unwrap().effects[0];
+        assert_eq!(effect.params.get("amount").copied(), Some(0.25));
+        assert!(effect.bypass);
+        // Parameters and bypass are one undo step.
+        undo(&server).await;
+        assert_eq!(project(&server).await, before);
+
+        server
+            .update_effect(args(
+                json!({"id": 1, "effect_id": 7, "params": {"amount": null}}),
+            ))
+            .await
+            .unwrap();
+        let after = project(&server).await;
+        assert!(
+            !find_clip(&after, ClipId(1)).unwrap().effects[0]
+                .params
+                .contains_key("amount")
+        );
+        undo(&server).await;
+
+        server
+            .remove_effect(args(json!({"id": 1, "effect_id": 7})))
+            .await
+            .unwrap();
+        assert_eq!(effect_ids(&project(&server).await), [8]);
+        undo(&server).await;
+        assert_eq!(project(&server).await, before);
+    }
+
+    #[tokio::test]
+    async fn pixel_effect_tools_reject_bad_ids_and_indices() {
+        let server = server();
+        let before = project(&server).await;
+        for (tool, value) in [
+            ("remove", json!({"id": 99, "effect_id": 7})),
+            ("remove", json!({"id": 1, "effect_id": 99})),
+            ("remove", json!({"id": "x", "effect_id": 7})),
+            ("move", json!({"id": 1, "effect_id": 7, "index": 2})),
+            ("move", json!({"id": 1, "effect_id": 7, "index": 0})),
+            ("move", json!({"id": 1, "effect_id": 99, "index": 1})),
+            ("update", json!({"id": 1, "effect_id": 7})),
+            ("update", json!({"id": 1, "effect_id": 99, "bypass": true})),
+            ("update", json!({"id": 99, "effect_id": 7, "bypass": true})),
+        ] {
+            let result = match tool {
+                "remove" => server.remove_effect(args(value.clone())).await,
+                "move" => server.move_effect(args(value.clone())).await,
+                _ => server.update_effect(args(value.clone())).await,
+            };
+            assert!(result.is_err(), "{tool} {value} should fail");
+        }
+        assert_eq!(project(&server).await, before);
+    }
+
+    #[tokio::test]
+    async fn audio_effects_remove_move_and_update_on_a_track_chain() {
+        let server = server();
+        let before = project(&server).await;
+
+        server
+            .move_audio_effect(args(json!({"track": 1, "effect_id": 2, "index": 0})))
+            .await
+            .unwrap();
+        assert_eq!(audio_ids(&project(&server).await), [2, 1]);
+        undo(&server).await;
+
+        server
+            .update_audio_effect(args(json!({
+                "track": "1", "effect_id": 1, "params": {"gain_db": -6.0}, "bypass": true
+            })))
+            .await
+            .unwrap();
+        let after = project(&server).await;
+        let effect = &after.tracks()[0].audio_effects()[0];
+        assert_eq!(effect.params.get("gain_db").copied(), Some(-6.0));
+        assert!(effect.bypass);
+        undo(&server).await;
+        assert_eq!(project(&server).await, before);
+
+        let removed = server
+            .remove_audio_effect(args(json!({"track": 1, "effect_id": 1})))
+            .await
+            .unwrap();
+        let result: serde_json::Value =
+            serde_json::from_str(&removed.content[0].as_text().unwrap().text).unwrap();
+        assert_eq!(result["chain"], json!({"track_id": 1}));
+        assert_eq!(audio_ids(&project(&server).await), [2]);
+        undo(&server).await;
+        assert_eq!(project(&server).await, before);
+
+        for value in [
+            json!({"effect_id": 1}),
+            json!({"id": 1, "track": 1, "effect_id": 1}),
+            json!({"track": 9, "effect_id": 1}),
+            json!({"track": 1, "effect_id": 9}),
+            json!({"id": 1, "effect_id": 1}),
+        ] {
+            assert!(
+                server
+                    .remove_audio_effect(args(value.clone()))
+                    .await
+                    .is_err(),
+                "{value}"
+            );
+        }
+        assert!(
+            server
+                .move_audio_effect(args(json!({"track": 1, "effect_id": 1, "index": 5})))
+                .await
+                .is_err()
+        );
+        assert!(
+            server
+                .update_audio_effect(args(json!({"track": 1, "effect_id": 1})))
+                .await
+                .is_err()
+        );
+        assert_eq!(project(&server).await, before);
+    }
+
+    #[tokio::test]
+    async fn tracks_add_rename_move_and_set_state_with_undo() {
+        let server = server();
+        let before = project(&server).await;
+
+        server
+            .add_track(args(json!({"name": "  Titles ", "index": 0})))
+            .await
+            .unwrap();
+        let after = project(&server).await;
+        assert_eq!(after.tracks().len(), 3);
+        assert_eq!(after.tracks()[0].id(), TrackId(3));
+        assert_eq!(after.tracks()[0].name(), "Titles");
+        undo(&server).await;
+
+        server.add_track(args(json!({}))).await.unwrap();
+        let after = project(&server).await;
+        assert_eq!(after.tracks()[2].name(), "Track 3");
+        undo(&server).await;
+
+        server
+            .rename_track(args(json!({"track": 2, "name": "Music"})))
+            .await
+            .unwrap();
+        assert_eq!(project(&server).await.tracks()[1].name(), "Music");
+        undo(&server).await;
+
+        server
+            .move_track(args(json!({"track": "2", "index": 0})))
+            .await
+            .unwrap();
+        assert_eq!(project(&server).await.tracks()[0].id(), TrackId(2));
+        undo(&server).await;
+
+        server
+            .set_track_state(args(json!({
+                "track": 1, "muted": true, "solo": true, "locked": true, "gain": 0.5
+            })))
+            .await
+            .unwrap();
+        let after = project(&server).await;
+        let track = &after.tracks()[0];
+        assert!(track.is_muted() && track.is_solo() && track.is_locked());
+        assert!((track.gain() - 0.5).abs() < f64::EPSILON);
+        // All four flags are one undo step.
+        undo(&server).await;
+        assert_eq!(project(&server).await, before);
+
+        for (tool, value) in [
+            ("add", json!({"index": 3})),
+            ("add", json!({"name": " "})),
+            ("rename", json!({"track": 1, "name": "  "})),
+            ("rename", json!({"track": 9, "name": "x"})),
+            ("move", json!({"track": 1, "index": 2})),
+            ("move", json!({"track": 1, "index": 0})),
+            ("move", json!({"track": 9, "index": 0})),
+            ("state", json!({"track": 1})),
+            ("state", json!({"track": 1, "gain": -1.0})),
+            ("state", json!({"track": 9, "muted": true})),
+            ("state", json!({"track": "x", "muted": true})),
+        ] {
+            let result = match tool {
+                "add" => server.add_track(args(value.clone())).await,
+                "rename" => server.rename_track(args(value.clone())).await,
+                "move" => server.move_track(args(value.clone())).await,
+                _ => server.set_track_state(args(value.clone())).await,
+            };
+            assert!(result.is_err(), "{tool} {value} should fail");
+        }
+        assert_eq!(project(&server).await, before);
+    }
+
+    #[tokio::test]
+    async fn remove_track_takes_its_clips_and_undo_restores_them() {
+        let server = server();
+        let before = project(&server).await;
+
+        server
+            .remove_track(args(json!({"track": 1})))
+            .await
+            .unwrap();
+        let after = project(&server).await;
+        assert_eq!(after.tracks().len(), 1);
+        assert!(find_clip(&after, ClipId(1)).is_none());
+        undo(&server).await;
+        // Clips, effects, the transition and track audio effects all come back.
+        assert_eq!(project(&server).await, before);
+
+        server
+            .set_track_state(args(json!({"track": 1, "locked": true})))
+            .await
+            .unwrap();
+        let locked = project(&server).await;
+        assert!(
+            server
+                .remove_track(args(json!({"track": 1})))
+                .await
+                .is_err()
+        );
+        assert!(
+            server
+                .remove_track(args(json!({"track": 9})))
+                .await
+                .is_err()
+        );
+        assert_eq!(project(&server).await, locked);
+    }
+
+    #[tokio::test]
+    async fn transitions_update_and_remove_with_undo() {
+        let server = server();
+        let before = project(&server).await;
+        let transition = |project: &Project| project.tracks()[0].transitions().first().cloned();
+
+        server
+            .update_transition(args(json!({"transition_id": 0, "duration_ms": 400})))
+            .await
+            .unwrap();
+        let after = transition(&project(&server).await).unwrap();
+        assert_eq!(after.duration, Time(TICKS_PER_SECOND * 2 / 5));
+        assert_eq!(after.kind, TransitionKind::CrossDissolve);
+        undo(&server).await;
+
+        server
+            .update_transition(args(json!({
+                "transition_id": 0, "kind": "wipe", "direction": "top_to_bottom", "duration_ms": 100
+            })))
+            .await
+            .unwrap();
+        let after = transition(&project(&server).await).unwrap();
+        assert_eq!(after.id, TransitionId(0));
+        assert_eq!((after.from, after.to), (ClipId(1), ClipId(2)));
+        assert_eq!(
+            after.kind,
+            TransitionKind::Wipe {
+                direction: WipeDirection::TopToBottom
+            }
+        );
+        assert_eq!(after.duration, Time(TICKS_PER_SECOND / 10));
+
+        // `kind: "wipe"` without a direction keeps the current wipe direction.
+        server
+            .update_transition(args(
+                json!({"transition_id": 0, "kind": "wipe", "duration_ms": 200}),
+            ))
+            .await
+            .unwrap();
+        let after = transition(&project(&server).await).unwrap();
+        assert_eq!(
+            after.kind,
+            TransitionKind::Wipe {
+                direction: WipeDirection::TopToBottom
+            }
+        );
+        assert_eq!(after.duration, Time(TICKS_PER_SECOND / 5));
+        assert!(
+            server
+                .update_transition(args(json!({"transition_id": 0, "kind": "wipe"})))
+                .await
+                .is_err()
+        );
+
+        // A direction alone changes a wipe's direction.
+        server
+            .update_transition(args(
+                json!({"transition_id": 0, "direction": "left_to_right"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            transition(&project(&server).await).unwrap().kind,
+            TransitionKind::Wipe {
+                direction: WipeDirection::LeftToRight
+            }
+        );
+        // Each update undoes in one step.
+        undo(&server).await;
+        undo(&server).await;
+        undo(&server).await;
+        assert_eq!(project(&server).await, before);
+
+        server
+            .remove_transition(args(json!({"transition_id": 0})))
+            .await
+            .unwrap();
+        assert!(transition(&project(&server).await).is_none());
+        undo(&server).await;
+        assert_eq!(project(&server).await, before);
+
+        for value in [
+            json!({"transition_id": 0}),
+            json!({"transition_id": 9, "duration_ms": 100}),
+            json!({"transition_id": 0, "duration_ms": 0}),
+            json!({"transition_id": 0, "duration_ms": 200}),
+            json!({"transition_id": 0, "kind": "spin"}),
+            json!({"transition_id": 0, "direction": "left_to_right"}),
+            json!({"transition_id": 0, "kind": "dip_to_black", "direction": "left_to_right"}),
+            // Longer than both clips: the core rejects it and nothing changes.
+            json!({"transition_id": 0, "duration_ms": 5000}),
+        ] {
+            assert!(
+                server.update_transition(args(value.clone())).await.is_err(),
+                "{value}"
+            );
+        }
+        assert!(
+            server
+                .remove_transition(args(json!({"transition_id": 9})))
+                .await
+                .is_err()
+        );
+        assert_eq!(project(&server).await, before);
+    }
+
+    #[tokio::test]
+    async fn template_tools_reject_bad_input_before_touching_the_library() {
+        let server = server();
+        for value in [
+            json!({"name": "  "}),
+            json!({"name": "x", "placeholders": [{"clip": 99}]}),
+            json!({"name": "x", "placeholders": [{"clip": "x"}]}),
+            json!({"name": "x", "placeholders": [{"clip": 1}, {"clip": 1}]}),
+        ] {
+            assert!(
+                server.save_template(args(value.clone())).await.is_err(),
+                "{value}"
+            );
+        }
+        for template in ["math_explainer", "user-xyz", "../etc"] {
+            assert!(
+                server
+                    .delete_template(args(json!({"template": template})))
+                    .await
+                    .is_err(),
+                "{template}"
+            );
+        }
     }
 }

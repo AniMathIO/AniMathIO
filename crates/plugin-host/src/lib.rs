@@ -1529,7 +1529,9 @@ impl PluginHost {
         project: &animathio_core::Project,
         command: &animathio_core::Command,
     ) -> Result<(), String> {
-        validate_effect_command(project, command, &|| self.effects())
+        validate_effect_command(project, command, &|| self.effects(), &|| {
+            self.audio_effects()
+        })
     }
 
     /// A cheap handle that runs effect plugins for a renderer. It shares this host's

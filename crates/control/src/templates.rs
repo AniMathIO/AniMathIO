@@ -13,7 +13,7 @@ use std::{
 };
 
 /// One editable clip in a template.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placeholder {
     /// Existing clip identity.
     pub clip: ClipId,
@@ -308,6 +308,75 @@ fn save_user_template_at(
     Ok(id)
 }
 
+/// Default library category for templates saved without one.
+const DEFAULT_TEMPLATE_CATEGORY: &str = "My templates";
+
+/// Arguments for `templates.save`: the current project becomes a user template.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateSaveParams {
+    /// Card title; must not be blank.
+    pub name: String,
+    /// Library category; blank uses `My templates`.
+    #[serde(default)]
+    pub category: String,
+    /// Card description.
+    #[serde(default)]
+    pub description: String,
+    /// Clips that become fillable placeholders.
+    #[serde(default)]
+    pub placeholders: Vec<Placeholder>,
+}
+
+/// Snapshot `project` and its asset bytes as a new user template, the same way the
+/// editor's Save as template does, and return the generated identity.
+///
+/// # Errors
+///
+/// [`ControlError::InvalidParams`] for a blank or overlong name, category, description or
+/// label and for missing or duplicate placeholder clips; I/O errors from the library.
+pub fn save_project_template(
+    project: &Project,
+    assets: &AssetMap,
+    params: TemplateSaveParams,
+) -> Result<String, ControlError> {
+    let name = params.name.trim();
+    let category = match params.category.trim() {
+        "" => DEFAULT_TEMPLATE_CATEGORY,
+        category => category,
+    };
+    if name.is_empty()
+        || name.len() > 256
+        || category.len() > 256
+        || params.description.len() > 4096
+        || params
+            .placeholders
+            .iter()
+            .any(|p| p.label.as_ref().is_some_and(|label| label.len() > 256))
+    {
+        return Err(ControlError::InvalidParams(
+            "template name must not be blank; name, category and labels are at most 256 bytes \
+             and the description at most 4096"
+                .into(),
+        ));
+    }
+    let manifest = TemplateManifest {
+        id: "pending".into(),
+        name: name.into(),
+        description: params.description,
+        aspect: format!("{}:{}", project.width(), project.height()),
+        category: category.into(),
+        thumbnail: None,
+        placeholders: params.placeholders,
+    };
+    // Validate before touching the library directory.
+    manifest.validate(project)?;
+    save_user_template(ProjectTemplate {
+        project: project.clone(),
+        assets: assets.clone(),
+        manifest,
+    })
+}
+
 /// Delete only generated library entries, never bundled templates or arbitrary paths.
 pub fn delete_user_template(id: &str) -> Result<(), ControlError> {
     if !id.starts_with("user-") || id.len() != 37 || !id[5..].bytes().all(|b| b.is_ascii_hexdigit())
@@ -473,6 +542,6 @@ mod user_library_tests {
         assert_eq!(loaded.manifest.name, "My lesson");
         assert_eq!(loaded.manifest.category, "Lessons");
         assert_eq!(loaded.project, project);
-        assert!(!loaded.manifest.placeholders.is_empty());
+        assert_ne!(loaded.manifest.placeholders, [] as [super::Placeholder; 0]);
     }
 }

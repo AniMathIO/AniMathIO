@@ -129,8 +129,9 @@ pub use server::{
 
 mod templates;
 pub use templates::{
-    MediaFill, Placeholder, ProjectTemplate, TemplateFill, TemplateManifest, delete_user_template,
-    project_templates, save_user_template, template_catalog, template_library_dir,
+    MediaFill, Placeholder, ProjectTemplate, TemplateFill, TemplateManifest, TemplateSaveParams,
+    delete_user_template, project_templates, save_project_template, save_user_template,
+    template_catalog, template_library_dir,
 };
 
 mod scene_detector;

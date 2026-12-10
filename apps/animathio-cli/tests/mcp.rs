@@ -15,7 +15,16 @@ fn bin() -> &'static str {
 }
 
 fn spawn_mcp(project: &Path) -> (Child, BufReader<ChildStdout>, ChildStdin) {
+    spawn_mcp_with_env(project, &[])
+}
+
+/// [`spawn_mcp`] with extra environment variables for the server process.
+fn spawn_mcp_with_env(
+    project: &Path,
+    env: &[(&str, &Path)],
+) -> (Child, BufReader<ChildStdout>, ChildStdin) {
     let mut child = Command::new(bin())
+        .envs(env.iter().copied())
         .env(
             "ANIMATHIO_ASSET_CACHE",
             concat!(env!("CARGO_TARGET_TMPDIR"), "/asset-cache"),
@@ -126,6 +135,21 @@ fn lists_tools_adds_a_clip_and_renders_a_frame() {
         "list_animation_presets",
         "apply_animation_preset",
         "list_plugins",
+        "remove_effect",
+        "move_effect",
+        "update_effect",
+        "remove_audio_effect",
+        "move_audio_effect",
+        "update_audio_effect",
+        "add_track",
+        "remove_track",
+        "rename_track",
+        "move_track",
+        "set_track_state",
+        "remove_transition",
+        "update_transition",
+        "save_template",
+        "delete_template",
     ] {
         assert!(
             names.contains(&expected),
@@ -676,6 +700,91 @@ fn lists_templates_and_creates_projects_from_them_over_mcp() {
         "{response}"
     );
     assert!(!dir.path().join("twice.amio").exists());
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+/// Saving and deleting user templates touches the platform data directory, which only
+/// Linux lets the test redirect (`XDG_DATA_HOME`) to a temporary directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn saves_fills_and_deletes_a_user_template_over_mcp() {
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("data");
+    let input = empty_project(dir.path());
+    let (mut child, mut stdout, mut stdin) =
+        spawn_mcp_with_env(&input, &[("XDG_DATA_HOME", data.as_path())]);
+    initialize(&mut stdin, &mut stdout);
+
+    let added = call(
+        &mut stdin,
+        &mut stdout,
+        "add_text",
+        json!({"text": "Title"}),
+    );
+    let clip = added["clip_id"].as_u64().unwrap();
+    let saved = call(
+        &mut stdin,
+        &mut stdout,
+        "save_template",
+        json!({
+            "name": "Agent template",
+            "description": "Saved over MCP",
+            "placeholders": [{"clip": clip, "label": "Title"}],
+        }),
+    );
+    let id = saved["id"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("user-"), "{saved}");
+    assert!(data.join("animathio/templates").join(&id).is_dir());
+
+    let listed = call(&mut stdin, &mut stdout, "list_templates", json!({}));
+    let template = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id.as_str())
+        .expect("the saved template is listed");
+    assert_eq!(template["category"], "My templates");
+    assert_eq!(template["placeholders"][0]["clip"], clip);
+    assert_eq!(template["placeholders"][0]["accepts_text"], true);
+
+    let output = dir.path().join("from-user-template.amio");
+    call(
+        &mut stdin,
+        &mut stdout,
+        "create_from_template",
+        json!({"template": id, "output": output, "text": {clip.to_string(): "Filled"}}),
+    );
+    assert!(output.is_file());
+
+    call(
+        &mut stdin,
+        &mut stdout,
+        "delete_template",
+        json!({"template": id}),
+    );
+    assert!(!data.join("animathio/templates").join(&id).exists());
+    let listed = call(&mut stdin, &mut stdout, "list_templates", json!({}));
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["id"] != id.as_str())
+    );
+
+    // A second delete fails: the template is gone.
+    send(
+        &mut stdin,
+        11,
+        "tools/call",
+        json!({"name": "delete_template", "arguments": {"template": id}}),
+    );
+    let response = recv(&mut stdout);
+    assert!(
+        response.get("error").is_some() || response["result"]["isError"] == true,
+        "{response}"
+    );
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }

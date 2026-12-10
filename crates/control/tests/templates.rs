@@ -11,7 +11,10 @@ fn bundled_templates_round_trip_and_fill_undo() {
         template.save(&path).unwrap();
         let mut loaded = ProjectTemplate::load(&path).unwrap();
         assert_eq!(loaded.project, template.project);
-        assert!(!loaded.manifest.placeholders.is_empty());
+        assert_ne!(
+            loaded.manifest.placeholders,
+            [] as [animathio_control::Placeholder; 0]
+        );
         let values = loaded
             .manifest
             .placeholders

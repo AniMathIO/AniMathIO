@@ -431,6 +431,13 @@ impl ControlHandler for HeadlessHandler {
                 self.history.execute(&mut self.project, &command)?;
                 serde_json::to_value(added)?
             }
+            Call::TemplatesSave { params } => serde_json::json!({
+                "id": crate::save_project_template(&self.project, &self.assets, params)?,
+            }),
+            Call::TemplatesDelete { id } => {
+                crate::delete_user_template(&id)?;
+                serde_json::to_value(())?
+            }
             Call::EffectsList => serde_json::to_value(self.effects_list())?,
             Call::AudioEffectsList => serde_json::to_value(self.audio_effects_list())?,
             Call::AudioEffectsAdd { params } => {
