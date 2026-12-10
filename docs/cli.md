@@ -1163,45 +1163,84 @@ Arguments:
   <PROJECT>  Input project archive or project.json
 
 Options:
-  -o, --output <OUTPUT>                  Output `.amio` archive
-      --overwrite                        Replace an existing output archive
-      --start <START>                    Timeline start in seconds or ticks [default: 0]
-      --duration <DURATION>              Clip duration in seconds or ticks; defaults to the project duration, or 3s when the project is empty
-      --object <OBJECT>                  Single object kind; ignored when --objects is given [default: sphere]
-      --objects <OBJECTS>                JSON array of up to 16 object specs, overriding the single-object fields
-      --phi <PHI>                        Camera polar angle from +z in degrees (0..=180) [default: 70]
-      --theta <THETA>                    Camera azimuth angle in degrees (-720..=720) [default: -60]
-      --spin <SPIN>                      Ambient camera rotation speed in deg/s (-720..=720) [default: 0]
-      --zoom <ZOOM>                      Camera zoom factor (0.05..=20) [default: 1]
-      --focal-distance <FOCAL_DISTANCE>  Perspective focal distance (2..=1000) [default: 20]
-      --size <SIZE>                      Object radius or half-size (0.01..=100) [default: 1]
-      --height <HEIGHT>                  Cylinder or cone height (0.01..=100) [default: 2]
-      --tube-radius <TUBE_RADIUS>        Torus minor radius (0.01..=50) [default: 0.35]
-      --center-x <CENTER_X>              Object center X (-100..=100) [default: 0]
-      --center-y <CENTER_Y>              Object center Y (-100..=100) [default: 0]
-      --center-z <CENTER_Z>              Object center Z (-100..=100) [default: 0]
-      --opacity <OPACITY>                Object opacity (0..=1) [default: 1]
-      --resolution <RESOLUTION>          Mesh subdivisions per axis (2..=96) [default: 24]
-      --color <COLOR>                    Primary object color, `#RRGGBB[AA]` (default `#29abca`)
-      --color2 <COLOR2>                  Checkerboard secondary color, `#RRGGBB[AA]` (default `#236b8e`)
-      --no-checkerboard                  Draw one flat surface color instead of alternating cells
-      --no-mesh                          Hide the wireframe mesh edges over faces
-      --x-expr <X_EXPR>                  Parametric surface X expression in `u`, `v` and `t` (default `u`) [default: u]
-      --y-expr <Y_EXPR>                  Parametric surface Y expression in `u`, `v` and `t` (default `v`) [default: v]
-      --z-expr <Z_EXPR>                  Parametric surface Z expression in `u`, `v` and `t` (default `0.5 sin(u) cos(v)`) [default: "0.5 sin(u) cos(v)"]
-      --u-range <U_RANGE>                Parametric `u` range `min, max` (default `-3, 3`) [default: "-3, 3"]
-      --v-range <V_RANGE>                Parametric `v` range `min, max` (default `-3, 3`) [default: "-3, 3"]
-      --no-axes                          Hide the 3D coordinate axes
-      --x-range <X_RANGE>                Axis range `min, max, step` (default `-4, 4, 1`) [default: "-4, 4, 1"]
-      --y-range <Y_RANGE>                Y axis range `min, max, step` (default `-4, 4, 1`) [default: "-4, 4, 1"]
-      --z-range <Z_RANGE>                Z axis range `min, max, step` (default `-3, 3, 1`) [default: "-3, 3, 1"]
-      --axis-color <AXIS_COLOR>          Axis line color, `#RRGGBB[AA]` (default `#ffffff`)
-      --axis-labels                      Draw numeric tick labels along the axes
-      --vectors <VECTORS>                Semicolon-separated vectors from the origin, `x, y, z [#rrggbb]; ...`; components may use `t`
-      --vector-color <VECTOR_COLOR>      Default vector color, `#RRGGBB[AA]` (default `#ffff00`)
-      --vector-scale <VECTOR_SCALE>      Vector growth fraction (0..=1) [default: 1]
-      --quality <QUALITY>                Supersampling quality: `draft`, `standard` or `high` [default: standard]
-  -h, --help                             Print help
+  -o, --output <OUTPUT>
+          Output `.amio` archive
+      --overwrite
+          Replace an existing output archive
+      --start <START>
+          Timeline start in seconds or ticks [default: 0]
+      --duration <DURATION>
+          Clip duration in seconds or ticks; defaults to the project duration, or 3s when the project is empty
+      --object <OBJECT>
+          Single object kind; ignored when --objects is given [default: sphere]
+      --objects <OBJECTS>
+          JSON array of up to 16 object specs, overriding the single-object fields
+      --phi <PHI>
+          Camera polar angle from +z in degrees (0..=180) [default: 70]
+      --theta <THETA>
+          Camera azimuth angle in degrees (-720..=720) [default: -60]
+      --spin <SPIN>
+          Ambient camera rotation speed in deg/s (-720..=720) [default: 0]
+      --zoom <ZOOM>
+          Camera zoom factor (0.05..=20) [default: 1]
+      --focal-distance <FOCAL_DISTANCE>
+          Perspective focal distance (2..=1000) [default: 20]
+      --size <SIZE>
+          Object radius or half-size (0.01..=100) [default: 1]
+      --height <HEIGHT>
+          Cylinder or cone height (0.01..=100) [default: 2]
+      --tube-radius <TUBE_RADIUS>
+          Torus minor radius (0.01..=50) [default: 0.35]
+      --center-x <CENTER_X>
+          Object center X (-100..=100) [default: 0]
+      --center-y <CENTER_Y>
+          Object center Y (-100..=100) [default: 0]
+      --center-z <CENTER_Z>
+          Object center Z (-100..=100) [default: 0]
+      --opacity <OPACITY>
+          Object opacity (0..=1) [default: 1]
+      --resolution <RESOLUTION>
+          Mesh subdivisions per axis (2..=96) [default: 24]
+      --color <COLOR>
+          Primary object color, `#RRGGBB[AA]` (default `#29abca`)
+      --color2 <COLOR2>
+          Checkerboard secondary color, `#RRGGBB[AA]` (default `#236b8e`)
+      --no-checkerboard
+          Draw one flat surface color instead of alternating cells
+      --no-mesh
+          Hide the wireframe mesh edges over faces
+      --x-expr <X_EXPR>
+          Parametric surface X expression in `u`, `v` and `t` (default `u`) [default: u]
+      --y-expr <Y_EXPR>
+          Parametric surface Y expression in `u`, `v` and `t` (default `v`) [default: v]
+      --z-expr <Z_EXPR>
+          Parametric surface Z expression in `u`, `v` and `t` (default `0.5 sin(u) cos(v)`) [default: "0.5 sin(u) cos(v)"]
+      --u-range <U_RANGE>
+          Parametric `u` range `min, max` (default `-3, 3`) [default: "-3, 3"]
+      --v-range <V_RANGE>
+          Parametric `v` range `min, max` (default `-3, 3`) [default: "-3, 3"]
+      --no-axes
+          Hide the 3D coordinate axes
+      --x-range <X_RANGE>
+          Axis range `min, max, step` (default `-4, 4, 1`) [default: "-4, 4, 1"]
+      --y-range <Y_RANGE>
+          Y axis range `min, max, step` (default `-4, 4, 1`) [default: "-4, 4, 1"]
+      --z-range <Z_RANGE>
+          Z axis range `min, max, step` (default `-3, 3, 1`) [default: "-3, 3, 1"]
+      --axis-color <AXIS_COLOR>
+          Axis line color, `#RRGGBB[AA]` (default `#ffffff`)
+      --axis-labels
+          Draw numeric tick labels along the axes
+      --vectors <VECTORS>
+          Semicolon-separated vectors from the origin, `x, y, z [#rrggbb]; ...`; components may use `t`
+      --vector-color <VECTOR_COLOR>
+          Default vector color, `#RRGGBB[AA]` (default `#ffff00`)
+      --vector-scale <VECTOR_SCALE>
+          Vector growth fraction (0..=1) [default: 1]
+      --quality <QUALITY>
+          Supersampling quality: `draft`, `standard` or `high` [default: standard]
+  -h, --help
+          Print help
 ```
 <!-- /help:add-math-3d -->
 
