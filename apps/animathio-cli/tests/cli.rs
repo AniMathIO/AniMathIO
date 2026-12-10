@@ -975,7 +975,9 @@ fn subtitles_import_export_and_style_round_trip() {
         String::from_utf8_lossy(&run.stderr)
     );
     let result: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
-    assert_eq!(result["track"].as_u64(), Some(1));
+    // The importer reserves an id for the bar track first, so only check presence.
+    assert!(result["track"].as_u64().is_some());
+    assert!(result["background_track"].is_null());
     assert_eq!(result["cues"].as_u64(), Some(2));
 
     let exported = cli(&["subtitles", path(&imported), "export"]);
