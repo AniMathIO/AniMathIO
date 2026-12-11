@@ -1365,10 +1365,10 @@ impl Editor {
                                 // path still wakes the viewer pane: if that edit was applied
                                 // by a mid-draw `drain_control`, its pane notify could not
                                 // schedule a frame by itself.
-                                if this.request_generation != this.ui_refreshed_generation {
-                                    cx.notify();
-                                } else {
+                                if this.request_generation == this.ui_refreshed_generation {
                                     this.notify_viewer(cx);
+                                } else {
+                                    cx.notify();
                                 }
                             }
                         })

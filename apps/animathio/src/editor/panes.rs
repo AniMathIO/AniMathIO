@@ -19,10 +19,10 @@ pub(super) struct ViewerPane {
 
 impl ViewerPane {
     pub(super) fn new(editor: Entity<Editor>, cx: &mut Context<Self>) -> Self {
-        let _observes_editor = cx.observe(&editor, |_, _, cx| cx.notify());
+        let observes_editor = cx.observe(&editor, |_, _, cx| cx.notify());
         Self {
             editor: editor.downgrade(),
-            _observes_editor,
+            _observes_editor: observes_editor,
         }
     }
 }
@@ -43,10 +43,10 @@ pub(super) struct TimelinePane {
 
 impl TimelinePane {
     pub(super) fn new(editor: Entity<Editor>, cx: &mut Context<Self>) -> Self {
-        let _observes_editor = cx.observe(&editor, |_, _, cx| cx.notify());
+        let observes_editor = cx.observe(&editor, |_, _, cx| cx.notify());
         Self {
             editor: editor.downgrade(),
-            _observes_editor,
+            _observes_editor: observes_editor,
         }
     }
 }
