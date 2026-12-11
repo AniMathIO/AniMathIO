@@ -137,7 +137,7 @@ impl Editor {
     /// library, inspector) still repaints because a pane notify marks its
     /// ancestors dirty, while the cached timeline subtree replays from cache.
     pub(super) fn notify_viewer(&self, cx: &mut Context<Self>) {
-        cx.notify(self.viewer_pane.entity_id());
+        App::notify(cx, self.viewer_pane.entity_id());
     }
 
     /// Commands that change a clip's rendered content but nothing the timeline
