@@ -118,22 +118,13 @@ fn main() {
             let window_bounds =
                 window_state::initial_window_bounds(saved, display_bounds, min_size);
             editor::actions::init(cx);
-            let mut options = gpui_component::TitleBar::window_options();
-            // Benchmark hook: Xvfb windows never receive OS focus, so gpui would clamp
-            // them to the inactive frame interval (33.3 ms), which quantises onto the
-            // 16 ms X11 refresh timer into a flat ~48 ms frame tick. A focused desktop
-            // window has no such clamp; `ANIMATHIO_UI_UNTHROTTLED=1` removes it so
-            // headless benchmark runs measure the same frame pacing a focused user gets.
-            if std::env::var("ANIMATHIO_UI_UNTHROTTLED").is_ok_and(|value| value == "1") {
-                options.inactive_frame_interval = None;
-            }
             let open = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(window_bounds),
                     display_id: display.map(|display| display.id()),
                     window_min_size: Some(min_size),
                     window_decorations: Some(WindowDecorations::Client),
-                    ..options
+                    ..gpui_component::TitleBar::window_options()
                 },
                 move |window, cx| {
                     let view = cx.new(|cx| {
