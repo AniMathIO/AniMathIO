@@ -9778,14 +9778,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/rubato/rubato-5.1.0.crate",
-        "sha256": "6b4da228e06632d025557f798114057cf27a4c6a71d40024c84d6db82fa5ef4a",
-        "dest": "cargo/vendor/rubato-5.1.0"
+        "url": "https://static.crates.io/crates/rubato/rubato-5.1.1.crate",
+        "sha256": "bea0c5a5abf647b38a9b1965cc00189af6a9988721a04e87a71c1721ea2ebff1",
+        "dest": "cargo/vendor/rubato-5.1.1"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"6b4da228e06632d025557f798114057cf27a4c6a71d40024c84d6db82fa5ef4a\", \"files\": {}}",
-        "dest": "cargo/vendor/rubato-5.1.0",
+        "contents": "{\"package\": \"bea0c5a5abf647b38a9b1965cc00189af6a9988721a04e87a71c1721ea2ebff1\", \"files\": {}}",
+        "dest": "cargo/vendor/rubato-5.1.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {
