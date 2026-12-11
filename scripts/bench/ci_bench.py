@@ -6,6 +6,10 @@ drives the editor over its JSON-RPC control socket, runs the CLI export path,
 and outputs:
   - <out>/results.json (raw runs + medians + ranges + environment metadata)
   - <out>/summary.md   (Markdown table suitable for GITHUB_STEP_SUMMARY)
+
+The editor runs with ANIMATHIO_UI_UNTHROTTLED=1: Xvfb windows never get OS
+focus, and gpui would otherwise clamp them to the inactive frame interval,
+quantising every UI frame onto a flat ~48 ms tick that hides sub-tick latency.
 """
 
 from __future__ import annotations
@@ -235,6 +239,11 @@ class EditorSession:
         env["HOME"] = str(home)
         env["ANIMATHIO_PLUGIN_DIR"] = str(plugins)
         env["XDG_RUNTIME_DIR"] = str(runtime)
+        # Xvfb windows never receive OS focus, so gpui clamps them to the inactive
+        # frame interval; combined with the 16 ms X11 refresh timer that quantises
+        # every UI frame to a flat ~48 ms tick and hides sub-tick latency. Lift the
+        # clamp so the bench measures the pacing a focused desktop window gets.
+        env["ANIMATHIO_UI_UNTHROTTLED"] = "1"
         self.log = open(log_path, "ab")
         self.proc = subprocess.Popen(argv, env=env, stdout=self.log, stderr=self.log, start_new_session=True)
         self.conn: control_client.ControlConnection | None = None
