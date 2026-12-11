@@ -141,13 +141,13 @@ impl Editor {
     }
 
     /// Commands that change a clip's rendered content but nothing the timeline
-    /// draws (bars, rows, ranges, markers, keyframes, speed badges): a `Batch`
-    /// counts only when every member does.
+    /// draws: bars show no effect or fit state, and transforms only resize video
+    /// filmstrip tiles (decorative, refreshed on the next timeline rebuild). Text
+    /// and plugin params are deliberately excluded — bar labels preview them.
+    /// A `Batch` counts only when every member does.
     pub(super) fn is_content_only(command: &Command) -> bool {
         match command {
             Command::SetTransform { .. }
-            | Command::SetParam { .. }
-            | Command::SetPluginParam { .. }
             | Command::SetEffectParam { .. }
             | Command::SetEffectBypass { .. }
             | Command::SetAudioEffectParam { .. }
