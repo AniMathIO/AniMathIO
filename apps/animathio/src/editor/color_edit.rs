@@ -49,6 +49,7 @@ impl Editor {
             self.execute(&command, cx);
             return;
         }
+        let content_only = Self::is_content_only(&command);
         match ColorEdit::preview(&mut self.project, command, &mut self.color_edit) {
             Ok(()) => {
                 // Live scrub: the mix worker picks the new value up while the pointer is
@@ -62,7 +63,12 @@ impl Editor {
                     self.sync_audio(cx);
                 }
                 self.request_render(self.current_render_time());
-                cx.notify();
+                if content_only {
+                    self.ui_refreshed_generation = self.request_generation;
+                    self.notify_viewer(cx);
+                } else {
+                    cx.notify();
+                }
             }
             Err(error) => self.error = Some(error.0),
         }
@@ -71,10 +77,16 @@ impl Editor {
     /// Apply `command` immediately without a history entry (a later `finish_color_edit` makes
     /// the whole preview one undo step). Used by typing in multi-line text fields.
     pub(super) fn preview_live(&mut self, command: Command, cx: &mut Context<Self>) {
+        let content_only = Self::is_content_only(&command);
         match ColorEdit::preview(&mut self.project, command, &mut self.color_edit) {
             Ok(()) => {
                 self.request_render(self.current_render_time());
-                cx.notify();
+                if content_only {
+                    self.ui_refreshed_generation = self.request_generation;
+                    self.notify_viewer(cx);
+                } else {
+                    cx.notify();
+                }
             }
             Err(error) => {
                 self.error = Some(error.0);

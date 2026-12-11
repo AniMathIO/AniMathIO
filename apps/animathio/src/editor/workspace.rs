@@ -103,7 +103,13 @@ impl Editor {
                         .flex()
                         .flex_col()
                         .child(style::panel_header(IconName::MonitorPlay, "Preview", div()))
-                        .child(div().flex_1().min_h_0().child(self.viewer(window, cx))),
+                        .child(
+                            div().flex_1().min_h_0().child(
+                                self.viewer_pane
+                                    .clone()
+                                    .cached(StyleRefinement::default().size_full()),
+                            ),
+                        ),
                 )),
         );
         if self.dock.right_open {
@@ -175,7 +181,13 @@ impl Editor {
                                         window.focus(&this.panel_focus[0], cx);
                                     })),
                             ))
-                            .child(div().flex_1().min_h_0().child(self.timeline_panel(cx))),
+                            .child(
+                                div().flex_1().min_h_0().child(
+                                    self.timeline_pane
+                                        .clone()
+                                        .cached(StyleRefinement::default().size_full()),
+                                ),
+                            ),
                     )),
             )
         })

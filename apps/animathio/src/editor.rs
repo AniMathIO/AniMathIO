@@ -57,6 +57,7 @@ mod markers;
 mod math;
 mod media_pool;
 mod menus;
+mod panes;
 mod playback_glue;
 mod plugin_retry;
 mod preview_cache;
@@ -638,6 +639,15 @@ pub(crate) struct Editor {
     /// Generation of the image currently stored in `self.image`.
     image_generation: u64,
     wake: crate::wake::WakeSignal,
+    /// The preview canvas as a cached child pane; see `editor/panes.rs`.
+    viewer_pane: Entity<panes::ViewerPane>,
+    /// The timeline as a cached child pane; see `editor/panes.rs`.
+    timeline_pane: Entity<panes::TimelinePane>,
+    /// Highest request generation whose UI refresh already went through a scoped
+    /// pane notify instead of an editor-wide one, so the control wake does not
+    /// repeat it editor-wide. Content-only edits set this to the generation they
+    /// requested; any other generation change (a seek, a scrub) still notifies.
+    ui_refreshed_generation: u64,
     delivered_generation: u64,
     image_requested_at: Option<Instant>,
     presented_generation: u64,
@@ -1076,6 +1086,9 @@ impl Editor {
             math::MathLibrary::with_host(plugin_host.as_ref().map(PluginHost::clone_shared));
         let canvas_chosen =
             path.is_some() || !project.tracks().is_empty() || !project.assets().is_empty();
+        let editor_entity = cx.entity();
+        let viewer_pane = cx.new(|cx| panes::ViewerPane::new(editor_entity.clone(), cx));
+        let timeline_pane = cx.new(|cx| panes::TimelinePane::new(editor_entity, cx));
         let mut this = Self {
             canvas_chosen,
             project,
@@ -1115,6 +1128,9 @@ impl Editor {
             min_valid_generation: 0,
             image_generation: 0,
             wake: wake.clone(),
+            viewer_pane,
+            timeline_pane,
+            ui_refreshed_generation: 0,
             delivered_generation: 0,
             image_requested_at: None,
             presented_generation: 0,
@@ -1332,8 +1348,28 @@ impl Editor {
                             let render_changed = this.pump_results(window);
                             let before_gen = this.request_generation;
                             this.drain_control(cx);
-                            if render_changed || this.request_generation != before_gen {
-                                cx.notify();
+                            if render_changed {
+                                // A new preview frame only repaints the viewer pane; the
+                                // editor-wide refresh stays for playback, where the
+                                // transport and timeline follow the playhead anyway.
+                                this.notify_viewer(cx);
+                                if this.playing {
+                                    cx.notify();
+                                }
+                            }
+                            if this.request_generation != before_gen {
+                                // A content-only edit already scoped its refresh
+                                // (`ui_refreshed_generation`); anything else — a seek, a
+                                // scrub, a control-triggered render — refreshes editor-wide
+                                // so the timeline playhead and transport move. The scoped
+                                // path still wakes the viewer pane: if that edit was applied
+                                // by a mid-draw `drain_control`, its pane notify could not
+                                // schedule a frame by itself.
+                                if this.request_generation != this.ui_refreshed_generation {
+                                    cx.notify();
+                                } else {
+                                    this.notify_viewer(cx);
+                                }
                             }
                         })
                         .is_err()
@@ -1356,7 +1392,10 @@ impl Editor {
                             cx.notify();
                         }
                         if this.pump_results(window) {
-                            cx.notify();
+                            this.notify_viewer(cx);
+                            if this.playing {
+                                cx.notify();
+                            }
                         }
                         if this.viewer_state.poll_ink_queries() {
                             cx.notify();

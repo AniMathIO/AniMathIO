@@ -443,7 +443,7 @@ impl Editor {
                 self.history
                     .execute(&mut self.project, &command)
                     .map_err(|error| ControlError::Other(error.0))?;
-                self.after_edit(cx);
+                self.after_edit_command(Some(&command), cx);
                 serde_json::to_value(())?
             }
             Call::TitlesList => serde_json::to_value(animathio_control::title_presets())?,

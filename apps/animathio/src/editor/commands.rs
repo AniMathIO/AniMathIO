@@ -82,7 +82,7 @@ impl Editor {
             .map_err(animathio_core::Error);
         match checked.and_then(|()| self.history.execute(&mut self.project, command)) {
             Ok(()) => {
-                self.after_edit(cx);
+                self.after_edit_command(Some(command), cx);
                 true
             }
             Err(error) => {
@@ -94,6 +94,16 @@ impl Editor {
     }
 
     pub(super) fn after_edit(&mut self, cx: &mut Context<Self>) {
+        self.after_edit_command(None, cx);
+    }
+
+    /// [`Editor::after_edit`] with the command that produced the edit.
+    ///
+    /// Content-only commands (see [`Editor::is_content_only`]) refresh the viewer
+    /// pane and the inline UI without an editor-wide notify, so the cached timeline
+    /// subtree is replayed instead of rebuilt. Any other command notifies the
+    /// editor, which re-renders every pane through the panes' subscriptions.
+    pub(super) fn after_edit_command(&mut self, command: Option<&Command>, cx: &mut Context<Self>) {
         // A speed-key drag holds an index into the curve; any edit (undo and redo
         // included) may have changed the curve, so the gesture ends without a commit.
         if matches!(self.gesture, Some(TimelineGesture::Ramp(_))) {
@@ -111,7 +121,42 @@ impl Editor {
         self.sync_audio(cx);
         let time = self.current_render_time();
         self.request_render(time);
-        cx.notify();
+        if command.is_some_and(Self::is_content_only) {
+            // A pane notify marks its ancestors dirty, so `Editor::render` still runs
+            // and the inline inspector fields refresh; only the timeline subtree is
+            // spared. Record the generation so the control wake does not repeat the
+            // refresh editor-wide.
+            self.ui_refreshed_generation = self.request_generation;
+            self.notify_viewer(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Notify only the cached viewer pane; the editor's inline subtree (menu bar,
+    /// library, inspector) still repaints because a pane notify marks its
+    /// ancestors dirty, while the cached timeline subtree replays from cache.
+    pub(super) fn notify_viewer(&self, cx: &mut Context<Self>) {
+        cx.notify(self.viewer_pane.entity_id());
+    }
+
+    /// Commands that change a clip's rendered content but nothing the timeline
+    /// draws (bars, rows, ranges, markers, keyframes, speed badges): a `Batch`
+    /// counts only when every member does.
+    pub(super) fn is_content_only(command: &Command) -> bool {
+        match command {
+            Command::SetTransform { .. }
+            | Command::SetParam { .. }
+            | Command::SetPluginParam { .. }
+            | Command::SetEffectParam { .. }
+            | Command::SetEffectBypass { .. }
+            | Command::SetAudioEffectParam { .. }
+            | Command::SetAudioEffectBypass { .. }
+            | Command::SetClipFit { .. }
+            | Command::SetClipMaintainPitch { .. } => true,
+            Command::Batch { commands } => commands.iter().all(Self::is_content_only),
+            _ => false,
+        }
     }
 
     /// Swap the player's project snapshot after an edit and rebuild the mixer if the
