@@ -1070,6 +1070,107 @@ fn webm_export_is_deterministic_and_pipelined_equals_serial() {
 }
 
 #[test]
+fn multi_gop_parallel_webm_export_is_byte_identical_and_cancellable() {
+    let (mut project, assets) = project();
+    let rate = FrameRate::new(3, 1).unwrap(); // keyframe_interval = 6
+    Command::SetSettings {
+        width: 160,
+        height: 90,
+        frame_rate: rate,
+        background: [16, 19, 26, 255],
+        duration: Time(5 * TICKS_PER_SECOND), // 15 frames = 3 GOPs (6 + 6 + 3)
+    }
+    .apply(&mut project)
+    .unwrap();
+    let range = TimeRange::new(Time(0), Time(5 * TICKS_PER_SECOND)).unwrap();
+
+    let mut serial_exporter = Exporter::new(&project, &assets).unwrap();
+    let mut serial_enc = WebmEncoder::new(EncoderConfig::with_audio(
+        VideoConfig::new(160, 90, rate),
+        AudioConfig::new(48_000, 2, 128_000),
+    ))
+    .unwrap();
+    serial_exporter
+        .encode_frames(
+            &project,
+            range,
+            rate,
+            &mut |_| true,
+            &mut |scene| animathio_plugin_host::test_support::resolve(&scene, (160, 90)),
+            |frame, pcm| {
+                serial_enc.encode_video_frame_owned(frame.pixels)?;
+                serial_enc.encode_audio(&pcm)?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let expected = serial_enc.finish().unwrap();
+
+    let mut events = Vec::new();
+    let parallel = export_with_plugins(&project, &assets, range, webm_settings(), |p| {
+        events.push(p);
+        true
+    })
+    .unwrap();
+    assert_eq!(parallel, expected);
+    assert_eq!(
+        events.first(),
+        Some(&Progress {
+            completed: 0,
+            total: 15
+        })
+    );
+    assert_eq!(
+        events.last(),
+        Some(&Progress {
+            completed: 15,
+            total: 15
+        })
+    );
+
+    // Cancellation mid-multi-GOP export cleans up temp files and joins workers cleanly.
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("nested/multi.webm");
+    let err = export_file_with_plugins(
+        &project,
+        &assets,
+        range,
+        webm_settings(),
+        &Destination::new(&output),
+        |p| p.completed < 5,
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Cancelled), "{err:?}");
+    assert!(!output.exists());
+    assert_eq!(entries(output.parent().unwrap()).len(), 0);
+}
+
+#[test]
+fn panicking_gop_worker_is_reported_while_other_workers_live() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker_tx = tx.clone();
+    let worker = std::thread::spawn(move || {
+        let _notice = PanicNotice(&worker_tx);
+        panic!("encoder bug");
+    });
+    assert!(worker.join().is_err());
+    // `tx` is still open, like the senders of the healthy workers.
+    assert!(matches!(rx.try_recv(), Ok(WorkerEvent::Panicked)));
+
+    drop(PanicNotice(&tx));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn gop_workers_are_bounded_by_gops_and_frame_memory() {
+    assert_eq!(webm_gop_workers(1, 1920, 1080), 1);
+    assert!(webm_gop_workers(100, 1920, 1080) <= 8);
+    assert!(webm_gop_workers(100, 3840, 2160) <= 8);
+    // 32 megapixels: two RGBA frames take 256 MiB, so at most two workers.
+    assert!(webm_gop_workers(100, 8192, 4096) <= 2);
+}
+
+#[test]
 fn webm_export_to_file_is_atomic_and_cancellable() {
     let (project, assets) = project();
     let range = TimeRange::new(Time(0), Time(TICKS_PER_SECOND / 3)).unwrap();

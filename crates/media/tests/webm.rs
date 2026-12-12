@@ -15,7 +15,7 @@ use std::sync::Arc;
 use animathio_core::{FrameRate, Rounding, TICKS_PER_SECOND, Time};
 use animathio_media::{
     AudioConfig, EncoderConfig, FilmCraftBackend, Matrix, MediaBackend, MediaKind, Quality,
-    VideoConfig, WebmEncoder,
+    VideoConfig, Vp9GopEncoder, WebmEncoder,
 };
 use filmcraft_matroska::{Demuxer, TrackKind};
 
@@ -397,4 +397,45 @@ fn invalid_configurations_are_clear_errors() {
     let mut video_only = WebmEncoder::new(EncoderConfig::video_only(video(64, 64))).unwrap();
     assert!(video_only.encode_video_frame(&[0; 10]).is_err());
     assert!(video_only.encode_audio(&[0.0; 2]).is_err());
+}
+
+#[test]
+fn gop_encoder_matches_serial_webm_byte_for_byte() {
+    let frame_rate = rate(2, 1); // keyframe_interval = 4
+    let frames = 10_u32; // 3 GOPs: 4 + 4 + 2
+    let (width, height) = (160, 90);
+    let video = VideoConfig::new(width, height, frame_rate);
+    let audio_cfg = AudioConfig::new(48_000, 2, 128_000);
+    let audio = tone(5.0, 0.25);
+
+    let mut serial = WebmEncoder::new(EncoderConfig::with_audio(video, audio_cfg)).unwrap();
+    let mut gop_enc = Vp9GopEncoder::new(video).unwrap();
+    let mut gop_mux = WebmEncoder::new(EncoderConfig::with_audio(video, audio_cfg)).unwrap();
+    assert_eq!(gop_enc.keyframe_interval(), 4);
+
+    let mut fed = 0;
+    for i in 0..frames {
+        let pixels = synthetic_frame(i, width, height);
+        serial.encode_video_frame(&pixels).unwrap();
+        if i > 0 && i.is_multiple_of(gop_enc.keyframe_interval()) {
+            gop_enc.reset_gop();
+        }
+        let pkt = gop_enc.encode_rgba(&pixels).unwrap();
+        gop_mux.push_encoded_video_frame(pkt.key, pkt.data).unwrap();
+
+        let end = frame_rate
+            .frame_to_time(i64::from(i) + 1, Rounding::Nearest)
+            .unwrap();
+        let end = (i128::from(end.0) * SAMPLE_RATE as i128 / i128::from(TICKS_PER_SECOND)) as usize;
+        let end = if i + 1 == frames {
+            audio.len() / 2
+        } else {
+            end.min(audio.len() / 2)
+        };
+        serial.encode_audio(&audio[fed * 2..end * 2]).unwrap();
+        gop_mux.encode_audio(&audio[fed * 2..end * 2]).unwrap();
+        fed = end;
+    }
+
+    assert_eq!(gop_mux.finish().unwrap(), serial.finish().unwrap());
 }

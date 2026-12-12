@@ -547,6 +547,28 @@ pub(crate) fn rgba_to_yuv420(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, 
     (y, u, v)
 }
 
+/// Convert straight-alpha RGBA8 into caller-provided 4:2:0 YUV plane buffers on a single
+/// thread (no worker spawns, for callers already parallelizing across frames/GOPs).
+pub(crate) fn rgba_to_yuv420_single_into(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    y: &mut [u8],
+    u: &mut [u8],
+    v: &mut [u8],
+) {
+    let (w, h) = (width as usize, height as usize);
+    let (cw, ch) = (w / 2, h / 2);
+    if cw == 0 || ch == 0 {
+        return;
+    }
+    debug_assert_eq!(rgba.len(), w * h * 4);
+    debug_assert_eq!(y.len(), w * h);
+    debug_assert_eq!(u.len(), cw * ch);
+    debug_assert_eq!(v.len(), cw * ch);
+    yuv_band(rgba, w, y, u, v);
+}
+
 /// Convert straight-alpha RGBA8 into caller-provided 4:2:0 YUV plane buffers.
 pub(crate) fn rgba_to_yuv420_into(
     rgba: &[u8],
@@ -792,6 +814,14 @@ mod tests {
                 reference_yuv420(&rgba, w, h),
                 "{w}x{h}"
             );
+            let (wu, hu) = (w as usize, h as usize);
+            let (mut y, mut u, mut v) = (
+                vec![0u8; wu * hu],
+                vec![0u8; (wu / 2) * (hu / 2)],
+                vec![0u8; (wu / 2) * (hu / 2)],
+            );
+            rgba_to_yuv420_single_into(&rgba, w, h, &mut y, &mut u, &mut v);
+            assert_eq!((y, u, v), reference_yuv420(&rgba, w, h), "single {w}x{h}");
         }
     }
 
