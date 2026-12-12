@@ -1,17 +1,19 @@
 //! Offline frame-stepped export (H.264/AAC MP4 or VP9/Opus `WebM`) using the preview renderer and
 //! audio mixer.
 use animathio_core::AssetMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
 
 use animathio_audio::{AudioPool, Mixer};
 use animathio_core::{
     ClipKind, FrameRate, Project, Rounding, Scene, TICKS_PER_SECOND, Time, TimeRange, evaluate,
 };
 use animathio_media::{
-    AudioConfig, EncoderConfig, FilmCraftBackend, MediaBackend, Mp4Encoder, Quality, VideoConfig,
-    WebmEncoder,
+    AudioConfig, EncoderConfig, FilmCraftBackend, MediaBackend, MediaError, Mp4Encoder, Quality,
+    VideoConfig, Vp9GopEncoder, WebmEncoder,
 };
 use animathio_render::{Frame, RenderCtx, render};
 use serde::{Deserialize, Serialize};
@@ -360,6 +362,25 @@ impl Exporter {
         }) {
             return Err(Error::Cancelled);
         }
+        if settings.format == Format::Webm {
+            let gop_len = u64::from(WebmEncoder::keyframe_interval_for(rate));
+            let num_gops = total.div_ceil(gop_len);
+            let workers = webm_gop_workers(num_gops);
+            if workers > 1 && !has_video_clips_in_range(project, range) {
+                return self.export_webm_parallel(
+                    project,
+                    range,
+                    rate,
+                    video,
+                    total,
+                    gop_len,
+                    num_gops,
+                    workers,
+                    &mut progress,
+                    &mut resolve,
+                );
+            }
+        }
         let mut encoder = FormatEncoder::new(settings.format, video)?;
         // One queued frame bounds memory while rendering overlaps encoding. The
         // worker receives owned buffers, preserving frame/audio order without copies.
@@ -459,26 +480,9 @@ impl Exporter {
     ) -> Result<(), Error> {
         let total = frame_count(project, range, rate)?;
         for index in 0..total {
-            let offset = rate.frame_to_time(
-                i64::try_from(index).map_err(|_| Error::Invalid("frame overflow".into()))?,
-                Rounding::Nearest,
-            )?;
-            let time = Time(
-                range
-                    .start
-                    .0
-                    .checked_add(offset.0)
-                    .ok_or_else(|| Error::Invalid("time overflow".into()))?,
-            );
+            let time = frame_time(range, rate, index)?;
             let frame = self.render_frame(project, time, resolve)?;
-            let next = rate.frame_to_time(
-                i64::try_from(index + 1).map_err(|_| Error::Invalid("frame overflow".into()))?,
-                Rounding::Nearest,
-            )?;
-            let end = Time(range.start.0.saturating_add(next.0).min(range.end.0));
-            let mix_timer = animathio_core::timing::Timer::new("audio-mix");
-            let pcm = self.mixer.mix(project, TimeRange::new(time, end)?)?;
-            drop(mix_timer);
+            let pcm = self.mix_frame_audio(project, range, rate, index)?;
             encode(frame, pcm)?;
             if !progress(Progress {
                 completed: index + 1,
@@ -488,6 +492,455 @@ impl Exporter {
             }
         }
         Ok(())
+    }
+
+    fn mix_frame_audio(
+        &mut self,
+        project: &Project,
+        range: TimeRange,
+        rate: FrameRate,
+        index: u64,
+    ) -> Result<Vec<f32>, Error> {
+        let time = frame_time(range, rate, index)?;
+        let next = rate.frame_to_time(
+            i64::try_from(index + 1).map_err(|_| Error::Invalid("frame overflow".into()))?,
+            Rounding::Nearest,
+        )?;
+        let end = Time(range.start.0.saturating_add(next.0).min(range.end.0));
+        let mix_timer = animathio_core::timing::Timer::new("audio-mix");
+        let pcm = self.mixer.mix(project, TimeRange::new(time, end)?)?;
+        drop(mix_timer);
+        Ok(pcm)
+    }
+
+    /// Encode `WebM` across independent keyframe-aligned GOP workers with bounded per-slot queues
+    /// (`sync_channel(1)`), muxing completed GOPs and mixing audio in chronological order.
+    #[allow(clippy::too_many_arguments)]
+    fn export_webm_parallel(
+        &mut self,
+        project: &Project,
+        range: TimeRange,
+        rate: FrameRate,
+        video: VideoConfig,
+        total: u64,
+        gop_len: u64,
+        num_gops: u64,
+        workers: usize,
+        progress: &mut impl FnMut(Progress) -> bool,
+        resolve: &mut impl FnMut(Scene) -> Scene,
+    ) -> Result<Vec<u8>, Error> {
+        let mut encoder = WebmEncoder::new(EncoderConfig::with_audio(
+            video,
+            AudioConfig::new(48_000, 2, 128_000),
+        ))?;
+        let cancelled = AtomicBool::new(false);
+        let encoded_bytes = AtomicUsize::new(0);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<WorkerEvent>();
+
+        let result = std::thread::scope(|scope| -> Result<Vec<u8>, Error> {
+            let mut slots = Vec::with_capacity(workers);
+            let mut handles = Vec::with_capacity(workers);
+            for slot_id in 0..workers {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<SlotJob>(1);
+                let tx_done = done_tx.clone();
+                let cancel_ref = &cancelled;
+                let bytes_ref = &encoded_bytes;
+                let handle = scope.spawn(move || {
+                    run_vp9_gop_worker(slot_id, video, rx, &tx_done, cancel_ref, bytes_ref);
+                });
+                handles.push(handle);
+                let gop_id = slot_id as u64;
+                let (start, end) = gop_bounds(gop_id, gop_len, total);
+                slots.push(SlotState {
+                    tx: Some(tx),
+                    gop_id,
+                    next_local: 0,
+                    gop_frames: end - start,
+                    in_flight: 0,
+                });
+            }
+            drop(done_tx);
+
+            let outcome = self.drive_webm_workers(
+                project,
+                range,
+                rate,
+                total,
+                gop_len,
+                num_gops,
+                &mut slots,
+                &done_rx,
+                &cancelled,
+                &mut encoder,
+                progress,
+                resolve,
+            );
+            cancelled.store(true, Ordering::Release);
+            for slot in &mut slots {
+                slot.tx.take();
+            }
+            let mut worker_panicked = false;
+            for handle in handles {
+                if handle.join().is_err() {
+                    worker_panicked = true;
+                }
+            }
+            outcome?;
+            if worker_panicked {
+                return Err(Error::Invalid("encoder worker panicked".into()));
+            }
+            encoder.finish().map_err(Error::from)
+        })?;
+
+        if !progress(Progress {
+            completed: total,
+            total,
+        }) {
+            return Err(Error::Cancelled);
+        }
+        Ok(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn drive_webm_workers(
+        &mut self,
+        project: &Project,
+        range: TimeRange,
+        rate: FrameRate,
+        total: u64,
+        gop_len: u64,
+        num_gops: u64,
+        slots: &mut [SlotState],
+        done_rx: &Receiver<WorkerEvent>,
+        cancelled: &AtomicBool,
+        encoder: &mut WebmEncoder,
+        progress: &mut impl FnMut(Progress) -> bool,
+        resolve: &mut impl FnMut(Scene) -> Scene,
+    ) -> Result<(), Error> {
+        let mut next_gop = slots.len() as u64;
+        let mut mux = MuxCoordinator {
+            completed: 0,
+            next_mux_gop: 0,
+            completed_gops: BTreeMap::new(),
+        };
+
+        // Prime one frame per worker so all VP9 encoders start immediately.
+        for slot in slots.iter_mut() {
+            if let Err(err) =
+                self.submit_next_slot_frame(project, range, rate, gop_len, slot, resolve)
+            {
+                return Err(prefer_worker_error(done_rx, err));
+            }
+        }
+
+        while mux.completed < total {
+            while let Ok(event) = done_rx.try_recv() {
+                self.handle_worker_event(
+                    event, project, range, rate, total, gop_len, slots, &mut mux, encoder, progress,
+                )?;
+            }
+            if mux.completed >= total {
+                break;
+            }
+            if let Some(slot_idx) =
+                next_fillable_slot(slots, &mut next_gop, gop_len, total, num_gops)
+            {
+                let slot = &mut slots[slot_idx];
+                if let Err(err) =
+                    self.submit_next_slot_frame(project, range, rate, gop_len, slot, resolve)
+                {
+                    return Err(prefer_worker_error(done_rx, err));
+                }
+                if slot.next_local == slot.gop_frames && next_gop >= num_gops {
+                    slot.tx.take();
+                }
+                continue;
+            }
+            let event = done_rx
+                .recv()
+                .map_err(|_| Error::Invalid("encoder worker panicked".into()))?;
+            self.handle_worker_event(
+                event, project, range, rate, total, gop_len, slots, &mut mux, encoder, progress,
+            )?;
+        }
+
+        for slot in slots.iter_mut() {
+            slot.tx.take();
+        }
+        while mux.next_mux_gop < num_gops {
+            let event = done_rx
+                .recv()
+                .map_err(|_| Error::Invalid("encoder worker panicked".into()))?;
+            self.handle_worker_event(
+                event, project, range, rate, total, gop_len, slots, &mut mux, encoder, progress,
+            )?;
+        }
+        cancelled.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_worker_event(
+        &mut self,
+        event: WorkerEvent,
+        project: &Project,
+        range: TimeRange,
+        rate: FrameRate,
+        total: u64,
+        gop_len: u64,
+        slots: &mut [SlotState],
+        mux: &mut MuxCoordinator,
+        encoder: &mut WebmEncoder,
+        progress: &mut impl FnMut(Progress) -> bool,
+    ) -> Result<(), Error> {
+        match event {
+            WorkerEvent::FrameDone { slot, result } => {
+                result?;
+                slots[slot].in_flight = slots[slot].in_flight.saturating_sub(1);
+                mux.completed += 1;
+                if mux.completed < total
+                    && !progress(Progress {
+                        completed: mux.completed,
+                        total,
+                    })
+                {
+                    return Err(Error::Cancelled);
+                }
+            }
+            WorkerEvent::GopDone { gop_id, packets } => {
+                mux.completed_gops.insert(gop_id, packets);
+                while let Some(gop_packets) = mux.completed_gops.remove(&mux.next_mux_gop) {
+                    let (start, _) = gop_bounds(mux.next_mux_gop, gop_len, total);
+                    for (offset, (key, data)) in gop_packets.into_iter().enumerate() {
+                        let frame_idx = start + offset as u64;
+                        encoder.push_encoded_video_frame(key, data)?;
+                        let pcm = self.mix_frame_audio(project, range, rate, frame_idx)?;
+                        encoder.encode_audio(&pcm)?;
+                    }
+                    mux.next_mux_gop += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn submit_next_slot_frame(
+        &mut self,
+        project: &Project,
+        range: TimeRange,
+        rate: FrameRate,
+        gop_len: u64,
+        slot: &mut SlotState,
+        resolve: &mut impl FnMut(Scene) -> Scene,
+    ) -> Result<(), Error> {
+        let index = slot.gop_id * gop_len + slot.next_local;
+        let time = frame_time(range, rate, index)?;
+        let frame = self.render_frame(project, time, resolve)?;
+        let is_last_in_gop = slot.next_local + 1 == slot.gop_frames;
+        let Some(tx) = slot.tx.as_ref() else {
+            return Err(Error::Invalid("encoder slot closed unexpectedly".into()));
+        };
+        tx.send(SlotJob::Frame {
+            gop_id: slot.gop_id,
+            pixels: frame.pixels,
+            is_last_in_gop,
+        })
+        .map_err(|_| Error::Cancelled)?;
+        slot.next_local += 1;
+        slot.in_flight += 1;
+        Ok(())
+    }
+}
+
+enum SlotJob {
+    Frame {
+        gop_id: u64,
+        pixels: Vec<u8>,
+        is_last_in_gop: bool,
+    },
+}
+
+enum WorkerEvent {
+    FrameDone {
+        slot: usize,
+        result: Result<(), MediaError>,
+    },
+    GopDone {
+        gop_id: u64,
+        packets: Vec<(bool, Vec<u8>)>,
+    },
+}
+
+struct MuxCoordinator {
+    completed: u64,
+    next_mux_gop: u64,
+    completed_gops: BTreeMap<u64, Vec<(bool, Vec<u8>)>>,
+}
+
+struct SlotState {
+    tx: Option<SyncSender<SlotJob>>,
+    gop_id: u64,
+    next_local: u64,
+    gop_frames: u64,
+    in_flight: usize,
+}
+
+fn webm_gop_workers(num_gops: u64) -> usize {
+    let available = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 8));
+    available.min(usize::try_from(num_gops).unwrap_or(usize::MAX))
+}
+
+fn has_video_clips_in_range(project: &Project, range: TimeRange) -> bool {
+    project.tracks().iter().any(|track| {
+        track.clips().values().any(|clip| {
+            matches!(clip.kind, ClipKind::Video(_))
+                && clip.range.end > range.start
+                && clip.range.start < range.end
+        })
+    })
+}
+
+fn gop_bounds(gop_id: u64, gop_len: u64, total: u64) -> (u64, u64) {
+    let start = gop_id * gop_len;
+    let end = start.saturating_add(gop_len).min(total);
+    (start, end)
+}
+
+fn frame_time(range: TimeRange, rate: FrameRate, index: u64) -> Result<Time, Error> {
+    let offset = rate.frame_to_time(
+        i64::try_from(index).map_err(|_| Error::Invalid("frame overflow".into()))?,
+        Rounding::Nearest,
+    )?;
+    range
+        .start
+        .0
+        .checked_add(offset.0)
+        .map(Time)
+        .ok_or_else(|| Error::Invalid("time overflow".into()))
+}
+
+fn next_fillable_slot(
+    slots: &mut [SlotState],
+    next_gop: &mut u64,
+    gop_len: u64,
+    total: u64,
+    num_gops: u64,
+) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    for (idx, slot) in slots.iter().enumerate() {
+        if slot.tx.is_none() || slot.in_flight >= 2 {
+            continue;
+        }
+        let has_work = slot.next_local < slot.gop_frames || *next_gop < num_gops;
+        if has_work && best.is_none_or(|(_, best_flight)| slot.in_flight < best_flight) {
+            best = Some((idx, slot.in_flight));
+        }
+    }
+    let (idx, _) = best?;
+    let slot = &mut slots[idx];
+    if slot.next_local >= slot.gop_frames {
+        let gop_id = *next_gop;
+        *next_gop += 1;
+        let (start, end) = gop_bounds(gop_id, gop_len, total);
+        slot.gop_id = gop_id;
+        slot.next_local = 0;
+        slot.gop_frames = end - start;
+    }
+    Some(idx)
+}
+
+fn prefer_worker_error(done_rx: &Receiver<WorkerEvent>, fallback: Error) -> Error {
+    while let Ok(event) = done_rx.try_recv() {
+        if let WorkerEvent::FrameDone {
+            result: Err(err), ..
+        } = event
+        {
+            return Error::Media(err);
+        }
+    }
+    fallback
+}
+
+fn run_vp9_gop_worker(
+    slot: usize,
+    video: VideoConfig,
+    rx: Receiver<SlotJob>,
+    done_tx: &std::sync::mpsc::Sender<WorkerEvent>,
+    cancelled: &AtomicBool,
+    encoded_bytes: &AtomicUsize,
+) {
+    let mut gop_enc = match Vp9GopEncoder::new(video) {
+        Ok(enc) => enc,
+        Err(err) => {
+            let _ = done_tx.send(WorkerEvent::FrameDone {
+                slot,
+                result: Err(err),
+            });
+            return;
+        }
+    };
+    let mut current_gop: Option<u64> = None;
+    let mut gop_packets: Vec<(bool, Vec<u8>)> = Vec::new();
+
+    for job in rx {
+        if cancelled.load(Ordering::Acquire) {
+            break;
+        }
+        let SlotJob::Frame {
+            gop_id,
+            pixels,
+            is_last_in_gop,
+        } = job;
+        if current_gop != Some(gop_id) {
+            if current_gop.is_some() {
+                gop_enc.reset_gop();
+                gop_packets.clear();
+            }
+            current_gop = Some(gop_id);
+        }
+        let encoded = gop_enc.encode_rgba(&pixels);
+        drop(pixels);
+        match encoded {
+            Ok(pkt) => {
+                let prev = encoded_bytes.fetch_add(pkt.data.len(), Ordering::Relaxed);
+                if prev.saturating_add(pkt.data.len()) > animathio_media::limits::MAX_INPUT_BYTES {
+                    let _ = done_tx.send(WorkerEvent::FrameDone {
+                        slot,
+                        result: Err(MediaError::Invalid(
+                            "media resource limit exceeded or truncated metadata".into(),
+                        )),
+                    });
+                    break;
+                }
+                gop_packets.push((pkt.key, pkt.data));
+                if done_tx
+                    .send(WorkerEvent::FrameDone {
+                        slot,
+                        result: Ok(()),
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                if is_last_in_gop
+                    && done_tx
+                        .send(WorkerEvent::GopDone {
+                            gop_id,
+                            packets: std::mem::take(&mut gop_packets),
+                        })
+                        .is_err()
+                {
+                    break;
+                }
+            }
+            Err(err) => {
+                let _ = done_tx.send(WorkerEvent::FrameDone {
+                    slot,
+                    result: Err(err),
+                });
+                break;
+            }
+        }
     }
 }
 

@@ -12,7 +12,10 @@ use effectcraft_opusenc::OpusEncoder;
 use effectcraft_vp9enc::{EncoderConfig as Vp9Config, Vp9Encoder};
 use filmcraft_matroska::{Colour, MkvWriter, MuxOptions, TrackKind, TrackSpec};
 
-use crate::encoder::{ConvertAhead, EncoderConfig, Quality, YuvPlanes, rgba_to_yuv420};
+use crate::encoder::{
+    ConvertAhead, EncoderConfig, Quality, VideoConfig, YuvPlanes, rgba_to_yuv420,
+    rgba_to_yuv420_single_into,
+};
 use crate::{MediaError, Result};
 
 /// Samples per channel in one Opus packet (20 ms at 48 kHz).
@@ -72,17 +75,7 @@ impl WebmEncoder {
     /// stereo, because that is what the Opus encoder supports.
     pub fn new(config: EncoderConfig) -> Result<Self> {
         let video = config.video;
-        if video.width == 0 || video.height == 0 {
-            return Err(MediaError::Invalid(
-                "video dimensions must be positive".into(),
-            ));
-        }
-        crate::limits::frame_bytes(video.width, video.height)?;
-        if !video.width.is_multiple_of(2) || !video.height.is_multiple_of(2) {
-            return Err(MediaError::Invalid(
-                "video dimensions must be even for 4:2:0".into(),
-            ));
-        }
+        validate_video_dims(&video)?;
         let (vp9, video_spec) = video_stream(&video)?;
         let (fps_num, fps_den) = (video.frame_rate.numerator(), video.frame_rate.denominator());
         let mut tracks = vec![video_spec];
@@ -198,19 +191,39 @@ impl WebmEncoder {
         Ok(())
     }
 
+    /// Keyframe interval (in frames) used for `rate`. Every GOP of this length starts on a
+    /// keyframe and is independent in CRF mode.
+    #[must_use]
+    pub fn keyframe_interval_for(rate: animathio_core::FrameRate) -> u32 {
+        rate.numerator()
+            .div_ceil(rate.denominator().max(1))
+            .saturating_mul(2)
+            .max(1)
+    }
+
+    /// Push a pre-encoded VP9 packet (produced by [`Vp9GopEncoder`]) in presentation order.
+    pub fn push_encoded_video_frame(&mut self, key: bool, data: Vec<u8>) -> Result<()> {
+        let _timer = animathio_core::timing::Timer::new("encode-video");
+        self.push_video_packet(key, data)
+    }
+
     /// Encode one already converted frame: VP9 in presentation order, then mux queuing.
     fn encode_yuv_planes(&mut self, planes: &YuvPlanes) -> Result<()> {
-        let _vp9 = animathio_core::timing::Timer::new("encode-vp9");
+        let vp9_timer = animathio_core::timing::Timer::new("encode-vp9");
         let frame = self
             .vp9
             .encode_frame(&planes.y, &planes.u, &planes.v, false);
+        drop(vp9_timer);
+        self.push_video_packet(frame.key, frame.data)
+    }
+
+    fn push_video_packet(&mut self, key: bool, data: Vec<u8>) -> Result<()> {
+        if self.frame_index >= crate::limits::MAX_FRAMES {
+            return Err(crate::limits::invalid());
+        }
         let pts_ns = frame_ns(self.frame_index, self.frame_rate.0, self.frame_rate.1)?;
-        self.account(frame.data.len())?;
-        self.video_queue.push_back(Packet {
-            pts_ns,
-            key: frame.key,
-            data: frame.data,
-        });
+        self.account(data.len())?;
+        self.video_queue.push_back(Packet { pts_ns, key, data });
         self.frame_index += 1;
         self.drain(false)
     }
@@ -271,6 +284,7 @@ impl WebmEncoder {
             }
         }
         self.drain(true)?;
+        let _mux = animathio_core::timing::Timer::new("encode-mux");
         let cursor = self
             .mux
             .finish()
@@ -279,6 +293,7 @@ impl WebmEncoder {
     }
 
     fn encode_opus_packet(&mut self, chunk: &[f32]) -> Result<()> {
+        let _opus = animathio_core::timing::Timer::new("encode-opus");
         let samples: Vec<f32> = chunk.iter().map(|s| s.clamp(-1.0, 1.0)).collect();
         let encoder = self.opus.as_mut().ok_or(MediaError::NoStream("audio"))?;
         let data = encoder.encode_float(&samples);
@@ -312,6 +327,7 @@ impl WebmEncoder {
     /// Write queued packets in presentation order. While both streams are live a packet is only
     /// written once the other stream has a later one waiting; `all` writes everything left.
     fn drain(&mut self, all: bool) -> Result<()> {
+        let _mux = animathio_core::timing::Timer::new("encode-mux");
         loop {
             let video_first = match (self.video_queue.front(), self.audio_queue.front()) {
                 (Some(v), Some(a)) => v.pts_ns <= a.pts_ns,
@@ -334,13 +350,126 @@ impl WebmEncoder {
     }
 }
 
-/// The VP9 encoder and the matching WebM video track for `video`.
-fn video_stream(video: &crate::encoder::VideoConfig) -> Result<(Vp9Encoder, TrackSpec)> {
+/// One VP9-encoded frame emitted by [`Vp9GopEncoder`].
+pub struct EncodedVp9Frame {
+    /// Whether this packet is a keyframe.
+    pub key: bool,
+    /// Raw VP9 compressed frame bytes.
+    pub data: Vec<u8>,
+}
+
+/// Standalone VP9 encoder for one independent GOP (starting with a keyframe) in CRF mode.
+///
+/// Reuses planar YUV scratch buffers across frames and runs colour conversion on the caller's
+/// thread so parallel GOP workers avoid per-frame allocations and thread-pool contention.
+pub struct Vp9GopEncoder {
+    width: u32,
+    height: u32,
+    expected_rgba_bytes: usize,
+    vp9_cfg: Vp9Config,
+    vp9: Vp9Encoder,
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+    frames_in_gop: u32,
+}
+
+impl Vp9GopEncoder {
+    /// Create a GOP encoder for constant-quality VP9 (`Quality::Crf`).
+    pub fn new(video: VideoConfig) -> Result<Self> {
+        let expected_rgba_bytes = validate_video_dims(&video)?;
+        let vp9_cfg = build_vp9_config(&video, true)?;
+        let (w, h) = (video.width as usize, video.height as usize);
+        let (cw, ch) = (w / 2, h / 2);
+        let vp9 = Vp9Encoder::new(vp9_cfg.clone());
+        Ok(Self {
+            width: video.width,
+            height: video.height,
+            expected_rgba_bytes,
+            vp9_cfg,
+            vp9,
+            y: vec![0u8; w * h],
+            u: vec![0u8; cw * ch],
+            v: vec![0u8; cw * ch],
+            frames_in_gop: 0,
+        })
+    }
+
+    /// Maximum frames in one GOP before the encoder starts the next keyframe.
+    #[must_use]
+    pub const fn keyframe_interval(&self) -> u32 {
+        self.vp9_cfg.keyframe_interval
+    }
+
+    /// Convert and encode one RGBA8 frame in the current GOP.
+    pub fn encode_rgba(&mut self, rgba: &[u8]) -> Result<EncodedVp9Frame> {
+        if rgba.len() != self.expected_rgba_bytes {
+            return Err(MediaError::Invalid(format!(
+                "frame buffer is {len} bytes, expected {expected}",
+                len = rgba.len(),
+                expected = self.expected_rgba_bytes,
+            )));
+        }
+        if self.frames_in_gop >= self.vp9_cfg.keyframe_interval {
+            return Err(MediaError::Invalid(
+                "GOP frame count exceeds keyframe interval".into(),
+            ));
+        }
+        {
+            let _convert = animathio_core::timing::Timer::new("encode-rgba-to-yuv");
+            rgba_to_yuv420_single_into(
+                rgba,
+                self.width,
+                self.height,
+                &mut self.y,
+                &mut self.u,
+                &mut self.v,
+            );
+        }
+        let frame = {
+            let _vp9 = animathio_core::timing::Timer::new("encode-vp9");
+            self.vp9.encode_frame(&self.y, &self.u, &self.v, false)
+        };
+        self.frames_in_gop += 1;
+        Ok(EncodedVp9Frame {
+            key: frame.key,
+            data: frame.data,
+        })
+    }
+
+    /// Start a new GOP on the next frame while keeping the YUV scratch buffers allocated.
+    pub fn reset_gop(&mut self) {
+        self.vp9 = Vp9Encoder::new(self.vp9_cfg.clone());
+        self.frames_in_gop = 0;
+    }
+}
+
+fn validate_video_dims(video: &VideoConfig) -> Result<usize> {
+    if video.width == 0 || video.height == 0 {
+        return Err(MediaError::Invalid(
+            "video dimensions must be positive".into(),
+        ));
+    }
+    let expected = crate::limits::frame_bytes(video.width, video.height)?;
+    if !video.width.is_multiple_of(2) || !video.height.is_multiple_of(2) {
+        return Err(MediaError::Invalid(
+            "video dimensions must be even for 4:2:0".into(),
+        ));
+    }
+    Ok(expected)
+}
+
+fn build_vp9_config(video: &VideoConfig, require_crf: bool) -> Result<Vp9Config> {
     let (quality, target_kbps) = match video.quality {
         Quality::Crf(v) if !v.is_finite() || !(0.0..=51.0).contains(&v) => {
             return Err(MediaError::Invalid("CRF must be within 0..=51".into()));
         }
         Quality::Crf(v) => (vp9_quality(v), None),
+        Quality::CbrKbps(_) if require_crf => {
+            return Err(MediaError::Invalid(
+                "GOP-parallel VP9 encoding requires CRF quality".into(),
+            ));
+        }
         Quality::CbrKbps(0) => {
             return Err(MediaError::Invalid("bitrate must be positive".into()));
         }
@@ -348,17 +477,23 @@ fn video_stream(video: &crate::encoder::VideoConfig) -> Result<(Vp9Encoder, Trac
     };
     let (fps_num, fps_den) = (video.frame_rate.numerator(), video.frame_rate.denominator());
     let fps = f64::from(fps_num) / f64::from(fps_den.max(1));
-    let vp9 = Vp9Encoder::new(Vp9Config {
+    Ok(Vp9Config {
         width: video.width,
         height: video.height,
         quality,
         full_range: false,
         // A key frame every two seconds, like the MP4 path.
-        keyframe_interval: fps_num.div_ceil(fps_den.max(1)).saturating_mul(2).max(1),
+        keyframe_interval: WebmEncoder::keyframe_interval_for(video.frame_rate),
         target_kbps,
         frame_rate: fps,
         loop_filter: true,
-    });
+    })
+}
+
+/// The VP9 encoder and the matching WebM video track for `video`.
+fn video_stream(video: &VideoConfig) -> Result<(Vp9Encoder, TrackSpec)> {
+    let vp9 = Vp9Encoder::new(build_vp9_config(video, false)?);
+    let (fps_num, fps_den) = (video.frame_rate.numerator(), video.frame_rate.denominator());
 
     let mut video_spec = TrackSpec::new(TrackKind::Video, "V_VP9");
     video_spec.video_size = Some((video.width, video.height));
