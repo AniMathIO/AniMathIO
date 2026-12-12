@@ -76,5 +76,9 @@ cargo's partial re-resolution (e.g. a Renovate `--precise` bump) can silently
 rewrite Cargo.lock dependency refs onto older `windows`/`windows-sys`
 slots that the lock carries for other crates, breaking Windows builds while
 Linux stays green (Renovate PR #463). `python3 scripts/check-windows-lock.py`
-runs in the CI `check` job in under a second and fails with the repair recipe:
-edit the demoted refs back to main's pins (`cargo update --precise` cannot).
+runs in the CI `check` job in under a second (`scripts/test_check_windows_lock.py`
+covers its unit tests). Pass `--fix` (`python3 scripts/check-windows-lock.py --fix`)
+to rewrite demoted refs back to the matching lockfile slot (`cargo update --precise`
+cannot), prune any slots left unreferenced, and re-check; `.github/workflows/flatpak-sources.yml`
+runs `--fix` automatically on Renovate/release-plz PRs before regenerating
+`packaging/flatpak/cargo-sources.json` so both repairs land in one commit.

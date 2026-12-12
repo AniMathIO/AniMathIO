@@ -28,11 +28,16 @@ What is checked (root Cargo.lock only; pure stdlib, well under a second):
      stale pin is ignored. An intentional *downgrade* below a pin should
      update the table in the same commit, with a comment.
 
-Usage: python3 scripts/check-windows-lock.py [path/to/Cargo.lock]
+Usage:
+  python3 scripts/check-windows-lock.py [path/to/Cargo.lock]
+  python3 scripts/check-windows-lock.py --fix [path/to/Cargo.lock]
 """
 
+import argparse
 import re
 import sys
+from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 
 # Ref prefixes we care about, as they appear in a dependency list entry
@@ -60,21 +65,77 @@ MINIMUMS = {
 }
 
 
+class FixError(Exception):
+    """Raised when --fix cannot safely determine an unambiguous repair."""
+
+
+@dataclass
+class PackageBlock:
+    start: int
+    end: int
+    name: str
+    version: str
+    source: str | None
+    deps: list[tuple[int, str]]  # (line_index, dependency_ref)
+
+
 def version_tuple(version: str):
     """'0.61.2' -> (0, 61, 2); tolerates pre-release suffixes."""
     return tuple(int(p) for p in re.split(r"[.\-+]", version)[:3] if p.isdigit())
 
 
-def parse_lock(path: Path):
-    """Yield (name, version, [dependency refs]) for every [[package]] block."""
-    name = version = None
-    deps = None
-    for line in path.read_text(encoding="utf-8").splitlines():
+def semver_epoch(version: str):
+    """Cargo semver-compatibility epoch for a version string."""
+    vt = version_tuple(version)
+    while len(vt) < 3:
+        vt = (*vt, 0)
+    if vt[0] > 0:
+        return (vt[0],)
+    if vt[1] > 0:
+        return (0, vt[1])
+    return (0, 0, vt[2])
+
+
+def parse_lock_lines(lines: list[str]) -> list[PackageBlock]:
+    """Parse [[package]] blocks from Cargo.lock lines, keeping line positions."""
+    blocks: list[PackageBlock] = []
+    start = None
+    name = version = source = None
+    deps: list[tuple[int, str]] | None = None
+    in_deps = False
+
+    def flush(end: int):
+        if start is not None and name is not None:
+            blocks.append(
+                PackageBlock(
+                    start=start,
+                    end=end,
+                    name=name,
+                    version=version or "",
+                    source=source,
+                    deps=deps or [],
+                )
+            )
+
+    for idx, line in enumerate(lines):
         if line == "[[package]]":
-            if name is not None:
-                yield name, version, deps
-            name, version, deps = None, None, []
-        elif deps is not None:
+            flush(idx)
+            start = idx
+            name = version = source = None
+            deps = []
+            in_deps = False
+        elif start is not None:
+            if in_deps:
+                if line == "]":
+                    in_deps = False
+                    continue
+                m = re.match(r'^ "(.*)"[,]?$', line)
+                if m:
+                    deps.append((idx, m.group(1)))
+                continue
+            if line == "dependencies = [":
+                in_deps = True
+                continue
             m = re.match(r'^name = "(.*)"$', line)
             if m:
                 name = m.group(1)
@@ -83,17 +144,25 @@ def parse_lock(path: Path):
             if m:
                 version = m.group(1)
                 continue
-            m = re.match(r'^ "(.*)"[,]?$', line)
+            m = re.match(r'^source = "(.*)"$', line)
             if m:
-                deps.append(m.group(1))
+                source = m.group(1)
                 continue
             if line.startswith("["):
                 # Any other section ends the package block.
-                if name is not None:
-                    yield name, version, deps
-                name, version, deps = None, None, None
-    if name is not None:
-        yield name, version, deps
+                flush(idx)
+                start = name = version = source = None
+                deps = None
+                in_deps = False
+    flush(len(lines))
+    return blocks
+
+
+def parse_lock(path: Path):
+    """Yield (name, version, [dependency refs]) for every [[package]] block."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for blk in parse_lock_lines(lines):
+        yield blk.name, blk.version, [ref for _, ref in blk.deps]
 
 
 def family_of(ref: str):
@@ -104,15 +173,13 @@ def family_of(ref: str):
     return None
 
 
-def main() -> int:
-    lock = Path(sys.argv[1] if len(sys.argv) > 1 else
-                Path(__file__).resolve().parents[1] / "Cargo.lock")
-    packages = list(parse_lock(lock))
+def find_problems(packages) -> list[str]:
+    """Return human-readable descriptions of any demoted windows-family refs."""
     problems = []
 
     # Newest slot of each family present in the lock, for the stale-pin rule.
     newest = {}
-    for name, version, deps in packages:
+    for name, version, _deps in packages:
         if name in FAMILIES and version:
             family = name  # the package *is* the family (windows-sys, ...)
             newest[family] = max(newest.get(family, "0"), version,
@@ -120,7 +187,7 @@ def main() -> int:
 
     # Rule 1: gpu-allocator and wgpu-hal must agree on their `windows` slot.
     windows_refs = {}
-    for name, version, deps in packages:
+    for name, _version, deps in packages:
         if name in ("gpu-allocator", "wgpu-hal"):
             for ref in deps:
                 parsed = family_of(ref)
@@ -156,14 +223,289 @@ def main() -> int:
                     f"{minimum} (or newer); `cargo update --precise` cannot "
                     "repair this.")
 
-    if problems:
-        print(f"check-windows-lock: {lock} has demoted windows-family refs:",
-              file=sys.stderr)
-        for problem in problems:
-            print(f"  - {problem}", file=sys.stderr)
+    return problems
+
+
+def _ref_key(ref: str, name_versions: dict[str, list[str]]) -> list[tuple[str, str]]:
+    """Resolve a dependency ref string to target (name, version) package key(s)."""
+    parts = ref.split()
+    if not parts:
+        return []
+    if len(parts) == 1:
+        return [(parts[0], v) for v in name_versions.get(parts[0], [])]
+    return [(parts[0], parts[1])]
+
+
+def apply_fixes(lines: list[str], lock: Path) -> tuple[list[str], list[str]]:
+    """Return (new_lines, change_descriptions) or raise FixError without modifying disk."""
+    blocks = parse_lock_lines(lines)
+    slots_by_family: dict[str, list[str]] = {}
+    for blk in blocks:
+        if blk.name in FAMILIES and blk.version:
+            slots_by_family.setdefault(blk.name, []).append(blk.version)
+    newest = {
+        family: max(versions, key=version_tuple)
+        for family, versions in slots_by_family.items()
+    }
+
+    # line_idx -> (family, orig_ver, new_ver, pkg_label)
+    line_edits: dict[int, tuple[str, str, str, str]] = {}
+
+    # Rule 2 fixes: crates in MINIMUMS.
+    for blk in blocks:
+        rule = MINIMUMS.get(blk.name)
+        if not rule:
+            continue
+        family, minimum, major = rule
+        if major is not None and version_tuple(blk.version)[0] != major:
+            continue
+        if version_tuple(newest.get(family, "0")) < version_tuple(minimum):
+            continue
+        family_deps = [
+            (line_idx, parsed[1])
+            for line_idx, ref in blk.deps
+            if (parsed := family_of(ref)) and parsed[0] == family
+        ]
+        if not any(version_tuple(ver) < version_tuple(minimum)
+                   for _, ver in family_deps):
+            continue
+        if len(family_deps) > 1:
+            raise FixError(
+                f"cannot fix {blk.name} {blk.version}: multiple {family} "
+                "references make the repair ambiguous")
+        min_vt = version_tuple(minimum)
+        min_epoch = semver_epoch(minimum)
+        candidates = [
+            v for v in slots_by_family.get(family, [])
+            if semver_epoch(v) == min_epoch and version_tuple(v) >= min_vt
+        ]
+        if not candidates:
+            raise FixError(
+                f"cannot fix {blk.name} {blk.version}: no {family} slot "
+                f"compatible with {minimum} exists in {lock}")
+        if len(candidates) > 1:
+            raise FixError(
+                f"cannot fix {blk.name} {blk.version}: ambiguous {family} "
+                f"slots for {minimum} in {lock}: {', '.join(candidates)}")
+        target = candidates[0]
+        line_idx, orig_ver = family_deps[0]
+        line_edits[line_idx] = (family, orig_ver, target, f"{blk.name} {blk.version}")
+
+    # Rule 1 fixes: gpu-allocator and wgpu-hal must agree on `windows`.
+    pair_refs: dict[str, tuple[int, str, str, str]] = {}
+    for blk in blocks:
+        if blk.name not in ("gpu-allocator", "wgpu-hal"):
+            continue
+        win_deps = [
+            (line_idx, parsed[1])
+            for line_idx, ref in blk.deps
+            if (parsed := family_of(ref)) and parsed[0] == "windows"
+        ]
+        if not win_deps:
+            continue
+        if blk.name in pair_refs or len(win_deps) > 1:
+            raise FixError(
+                f"cannot align {blk.name}: multiple windows references make "
+                "the repair ambiguous")
+        line_idx, orig_ver = win_deps[0]
+        eff_ver = line_edits[line_idx][2] if line_idx in line_edits else orig_ver
+        pair_refs[blk.name] = (line_idx, orig_ver, eff_ver, f"{blk.name} {blk.version}")
+
+    if len(pair_refs) == 2:
+        g_idx, g_orig, g_eff, g_label = pair_refs["gpu-allocator"]
+        w_idx, w_orig, w_eff, w_label = pair_refs["wgpu-hal"]
+        if g_eff != w_eff:
+            higher = max(g_eff, w_eff, key=version_tuple)
+            matches = [v for v in slots_by_family.get("windows", []) if v == higher]
+            if not matches:
+                raise FixError(
+                    f"cannot align gpu-allocator ({g_eff}) and wgpu-hal ({w_eff}): "
+                    f"windows {higher} slot does not exist in {lock}")
+            if len(matches) > 1:
+                raise FixError(
+                    f"cannot align gpu-allocator and wgpu-hal: ambiguous "
+                    f"windows {higher} slots in {lock}")
+            if g_eff != higher:
+                line_edits[g_idx] = ("windows", g_orig, higher, g_label)
+            if w_eff != higher:
+                line_edits[w_idx] = ("windows", w_orig, higher, w_label)
+
+    # Drop any no-op edits where final version equals original version.
+    line_edits = {
+        idx: edit for idx, edit in line_edits.items() if edit[1] != edit[2]
+    }
+
+    if not line_edits:
+        # No edits planned; verify the lockfile passes as-is.
+        packages = [(b.name, b.version, [r for _, r in b.deps]) for b in blocks]
+        remaining = find_problems(packages)
+        if remaining:
+            raise FixError(
+                "remaining windows-family lock problems could not be repaired:\n  - "
+                + "\n  - ".join(remaining))
+        return list(lines), []
+
+    # Build effective ref map and check for orphaned old slots.
+    ref_replacements: dict[int, str] = {
+        idx: f"{fam} {new_ver}" for idx, (fam, _, new_ver, _) in line_edits.items()
+    }
+    changed_old_slots = {(fam, orig_ver) for fam, orig_ver, _, _ in line_edits.values()}
+
+    name_counts_before: dict[str, int] = {}
+    name_versions: dict[str, list[str]] = {}
+    key_to_blocks: dict[tuple[str, str], list[int]] = {}
+    for b_idx, blk in enumerate(blocks):
+        name_counts_before[blk.name] = name_counts_before.get(blk.name, 0) + 1
+        if blk.version:
+            name_versions.setdefault(blk.name, []).append(blk.version)
+            key_to_blocks.setdefault((blk.name, blk.version), []).append(b_idx)
+
+    removed_blocks: set[int] = set()
+    queue = deque(changed_old_slots)
+    while queue:
+        key = queue.popleft()
+        candidates = [i for i in key_to_blocks.get(key, []) if i not in removed_blocks]
+        if len(candidates) != 1:
+            continue
+        b_idx = candidates[0]
+        blk = blocks[b_idx]
+        if blk.source is None and key not in changed_old_slots:
+            continue
+
+        # Count incoming references across all remaining packages.
+        referenced = False
+        for o_idx, other in enumerate(blocks):
+            if o_idx in removed_blocks:
+                continue
+            for l_idx, raw_ref in other.deps:
+                eff_ref = ref_replacements.get(l_idx, raw_ref)
+                if key in _ref_key(eff_ref, name_versions):
+                    referenced = True
+                    break
+            if referenced:
+                break
+        if referenced:
+            continue
+
+        removed_blocks.add(b_idx)
+        for _, dep_ref in blk.deps:
+            for target_key in _ref_key(dep_ref, name_versions):
+                queue.append(target_key)
+
+    # If pruning reduced a package name from >1 versions to 1, drop version
+    # suffixes on refs to it to match Cargo's canonical Cargo.lock format.
+    if removed_blocks:
+        name_counts_after: dict[str, int] = {}
+        for b_idx, blk in enumerate(blocks):
+            if b_idx not in removed_blocks:
+                name_counts_after[blk.name] = name_counts_after.get(blk.name, 0) + 1
+        collapsed_names = {
+            name for name, count in name_counts_after.items()
+            if count == 1 and name_counts_before.get(name, 0) > 1
+        }
+        if collapsed_names:
+            for b_idx, blk in enumerate(blocks):
+                if b_idx in removed_blocks:
+                    continue
+                for l_idx, raw_ref in blk.deps:
+                    eff_ref = ref_replacements.get(l_idx, raw_ref)
+                    parts = eff_ref.split()
+                    if len(parts) >= 2 and parts[0] in collapsed_names:
+                        ref_replacements[l_idx] = parts[0]
+
+    # Render updated lines preserving original formatting and order.
+    drop_lines: set[int] = set()
+    for b_idx in removed_blocks:
+        drop_lines.update(range(blocks[b_idx].start, blocks[b_idx].end))
+
+    new_lines: list[str] = []
+    for idx, line in enumerate(lines):
+        if idx in drop_lines:
+            continue
+        if idx in ref_replacements:
+            suffix = "," if line.endswith(",") else ""
+            new_lines.append(f' "{ref_replacements[idx]}"{suffix}')
+        else:
+            new_lines.append(line)
+
+    if removed_blocks:
+        while new_lines and new_lines[-1] == "":
+            new_lines.pop()
+
+    # Re-check the resulting lockfile before accepting it.
+    new_blocks = parse_lock_lines(new_lines)
+    new_packages = [(b.name, b.version, [r for _, r in b.deps]) for b in new_blocks]
+    remaining = find_problems(new_packages)
+    if remaining:
+        raise FixError(
+            "re-check failed after applying fixes:\n  - "
+            + "\n  - ".join(remaining))
+
+    changes = [
+        f"{label}: {fam} {orig} -> {new}"
+        for _, (fam, orig, new, label) in sorted(line_edits.items())
+    ]
+    for b_idx in sorted(removed_blocks):
+        blk = blocks[b_idx]
+        changes.append(f"removed orphaned package {blk.name} {blk.version}")
+    return new_lines, changes
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Check (and optionally repair) windows-family refs in Cargo.lock."
+    )
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="Repair demoted refs back to the matching slot in Cargo.lock.",
+    )
+    parser.add_argument(
+        "lock",
+        nargs="?",
+        default=None,
+        help="Path to Cargo.lock (defaults to repo root Cargo.lock).",
+    )
+    args = parser.parse_args(argv)
+    lock = Path(args.lock) if args.lock is not None else \
+        Path(__file__).resolve().parents[1] / "Cargo.lock"
+
+    if not args.fix:
+        packages = list(parse_lock(lock))
+        problems = find_problems(packages)
+        if problems:
+            print(f"check-windows-lock: {lock} has demoted windows-family refs:",
+                  file=sys.stderr)
+            for problem in problems:
+                print(f"  - {problem}", file=sys.stderr)
+            return 1
+        print(f"check-windows-lock: {lock} ok "
+              f"({len(packages)} packages, windows slots coherent)")
+        return 0
+
+    raw_text = lock.read_text(encoding="utf-8")
+    newline = "\r\n" if "\r\n" in raw_text else "\n"
+    had_trailing_nl = raw_text.endswith(("\n", "\r"))
+    lines = raw_text.splitlines()
+
+    try:
+        new_lines, changes = apply_fixes(lines, lock)
+    except FixError as exc:
+        print(f"check-windows-lock: {exc}", file=sys.stderr)
         return 1
-    print(f"check-windows-lock: {lock} ok "
-          f"({len(packages)} packages, windows slots coherent)")
+
+    if changes:
+        out_text = newline.join(new_lines)
+        if had_trailing_nl and new_lines:
+            out_text += newline
+        lock.write_text(out_text, encoding="utf-8")
+        print(f"check-windows-lock: fixed {lock}:")
+        for change in changes:
+            print(f"  - {change}")
+    else:
+        packages = list(parse_lock(lock))
+        print(f"check-windows-lock: {lock} ok "
+              f"({len(packages)} packages, windows slots coherent)")
     return 0
 
 
