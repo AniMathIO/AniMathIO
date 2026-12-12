@@ -365,7 +365,7 @@ impl Exporter {
         if settings.format == Format::Webm {
             let gop_len = u64::from(WebmEncoder::keyframe_interval_for(rate));
             let num_gops = total.div_ceil(gop_len);
-            let workers = webm_gop_workers(num_gops);
+            let workers = webm_gop_workers(num_gops, width, height);
             if workers > 1 && !has_video_clips_in_range(project, range) {
                 return self.export_webm_parallel(
                     project,
@@ -585,10 +585,12 @@ impl Exporter {
                     worker_panicked = true;
                 }
             }
-            outcome?;
+            // A panicked worker also closes its queue, which the driver sees as a cancellation;
+            // report the panic instead.
             if worker_panicked {
                 return Err(Error::Invalid("encoder worker panicked".into()));
             }
+            outcome?;
             encoder.finish().map_err(Error::from)
         })?;
 
@@ -694,6 +696,9 @@ impl Exporter {
         progress: &mut impl FnMut(Progress) -> bool,
     ) -> Result<(), Error> {
         match event {
+            WorkerEvent::Panicked => {
+                return Err(Error::Invalid("encoder worker panicked".into()));
+            }
             WorkerEvent::FrameDone { slot, result } => {
                 result?;
                 slots[slot].in_flight = slots[slot].in_flight.saturating_sub(1);
@@ -769,6 +774,19 @@ enum WorkerEvent {
         gop_id: u64,
         packets: Vec<(bool, Vec<u8>)>,
     },
+    Panicked,
+}
+
+/// Reports a panicking worker. The other workers keep the event channel open, so without this the
+/// driver would wait forever for frames the panicked worker never finishes.
+struct PanicNotice<'a>(&'a std::sync::mpsc::Sender<WorkerEvent>);
+
+impl Drop for PanicNotice<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.0.send(WorkerEvent::Panicked);
+        }
+    }
 }
 
 struct MuxCoordinator {
@@ -785,9 +803,16 @@ struct SlotState {
     in_flight: usize,
 }
 
-fn webm_gop_workers(num_gops: u64) -> usize {
+/// Upper bound for raw RGBA frames held by all GOP workers together (512 MiB).
+const MAX_QUEUED_FRAME_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Worker count for `num_gops`, bounded by the CPU and, for large frames, by memory: every worker
+/// holds up to two RGBA frames (one encoding, one queued).
+fn webm_gop_workers(num_gops: u64, width: u32, height: u32) -> usize {
     let available = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 8));
-    available.min(usize::try_from(num_gops).unwrap_or(usize::MAX))
+    let worker_bytes = (u64::from(width) * u64::from(height) * 4 * 2).max(1);
+    let limit = num_gops.min(MAX_QUEUED_FRAME_BYTES / worker_bytes).max(1);
+    available.min(usize::try_from(limit).unwrap_or(usize::MAX))
 }
 
 fn has_video_clips_in_range(project: &Project, range: TimeRange) -> bool {
@@ -869,6 +894,7 @@ fn run_vp9_gop_worker(
     cancelled: &AtomicBool,
     encoded_bytes: &AtomicUsize,
 ) {
+    let _panic_notice = PanicNotice(done_tx);
     let mut gop_enc = match Vp9GopEncoder::new(video) {
         Ok(enc) => enc,
         Err(err) => {

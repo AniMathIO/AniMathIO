@@ -1146,6 +1146,31 @@ fn multi_gop_parallel_webm_export_is_byte_identical_and_cancellable() {
 }
 
 #[test]
+fn panicking_gop_worker_is_reported_while_other_workers_live() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker_tx = tx.clone();
+    let worker = std::thread::spawn(move || {
+        let _notice = PanicNotice(&worker_tx);
+        panic!("encoder bug");
+    });
+    assert!(worker.join().is_err());
+    // `tx` is still open, like the senders of the healthy workers.
+    assert!(matches!(rx.try_recv(), Ok(WorkerEvent::Panicked)));
+
+    drop(PanicNotice(&tx));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn gop_workers_are_bounded_by_gops_and_frame_memory() {
+    assert_eq!(webm_gop_workers(1, 1920, 1080), 1);
+    assert!(webm_gop_workers(100, 1920, 1080) <= 8);
+    assert!(webm_gop_workers(100, 3840, 2160) <= 8);
+    // 32 megapixels: two RGBA frames take 256 MiB, so at most two workers.
+    assert!(webm_gop_workers(100, 8192, 4096) <= 2);
+}
+
+#[test]
 fn webm_export_to_file_is_atomic_and_cancellable() {
     let (project, assets) = project();
     let range = TimeRange::new(Time(0), Time(TICKS_PER_SECOND / 3)).unwrap();
