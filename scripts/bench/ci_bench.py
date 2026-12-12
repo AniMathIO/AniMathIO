@@ -517,7 +517,36 @@ def validate_mp4(path: Path, seconds: int) -> dict:
     return probe
 
 
-def measure_export(cli: Path, plugins: Path, home: Path, project: Path, out_mp4: Path, run_idx: int) -> dict:
+def validate_webm(path: Path, seconds: int) -> dict:
+    res = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-count_frames",
+            "-show_entries",
+            "stream=codec_name,codec_type,width,height,r_frame_rate,nb_read_frames:format=duration",
+            "-of",
+            "json",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    probe = json.loads(res.stdout)
+    video = next(s for s in probe["streams"] if s.get("codec_type") == "video")
+    audio = next(s for s in probe["streams"] if s.get("codec_type") == "audio")
+    if (video["codec_name"], video["width"], video["height"], video["r_frame_rate"]) != ("vp9", 1920, 1080, "30/1"):
+        raise RuntimeError(f"unexpected webm video: {probe}")
+    if audio["codec_name"] != "opus":
+        raise RuntimeError(f"unexpected webm audio: {probe}")
+    if abs(float(probe["format"]["duration"]) - seconds) > 0.2:
+        raise RuntimeError(f"wrong webm export duration: {probe}")
+    return probe
+
+
+def measure_export(cli: Path, plugins: Path, home: Path, project: Path, out_file: Path, run_idx: int, fmt: str = "mp4") -> dict:
     env = dict(os.environ)
     env["HOME"] = str(home)
     env["ANIMATHIO_PLUGIN_DIR"] = str(plugins)
@@ -525,7 +554,7 @@ def measure_export(cli: Path, plugins: Path, home: Path, project: Path, out_mp4:
     env.pop("DISPLAY", None)
     t0 = time.perf_counter()
     res = subprocess.run(
-        [str(cli), "export", str(project), "-o", str(out_mp4), "--overwrite", "--bench"],
+        [str(cli), "export", str(project), "-o", str(out_file), "--overwrite", "--bench"],
         env=env,
         capture_output=True,
         text=True,
@@ -534,7 +563,10 @@ def measure_export(cli: Path, plugins: Path, home: Path, project: Path, out_mp4:
     elapsed_s = time.perf_counter() - t0
     if res.returncode != 0:
         raise RuntimeError(f"export failed ({res.returncode}):\n{res.stderr[-2000:]}")
-    validate_mp4(out_mp4, 10)
+    if fmt == "webm":
+        validate_webm(out_file, 10)
+    else:
+        validate_mp4(out_file, 10)
     stages = {}
     for line in res.stderr.splitlines():
         m = re.match(r"^export timing (.+?): ([0-9.]+)s$", line.strip())
@@ -542,8 +574,9 @@ def measure_export(cli: Path, plugins: Path, home: Path, project: Path, out_mp4:
             stages[m.group(1)] = float(m.group(2))
     return {
         "run": run_idx,
+        "format": fmt,
         "export_seconds": round(elapsed_s, 3),
-        "output_bytes": out_mp4.stat().st_size,
+        "output_bytes": out_file.stat().st_size,
         "stages_s": stages,
     }
 
@@ -580,6 +613,7 @@ def main() -> None:
     ap.add_argument("--bin", required=True, type=Path, help="Directory with animathio and animathio-cli")
     ap.add_argument("--plugins", required=True, type=Path)
     ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--export-only", action="store_true")
     args = ap.parse_args()
 
     out = args.out.resolve()
@@ -612,14 +646,15 @@ def main() -> None:
         check=True,
         capture_output=True,
     )
-    warm_rt = runtime_base / "xdg-warm"
-    warm_rt.mkdir(mode=0o700, exist_ok=True)
-    warm_sess = EditorSession(editor_bin, plugins, home, warm_rt, logs / "warmup-gui.log", project=math_heavy)
-    try:
-        conn = warm_sess.connect()
-        wait_project_and_ui(warm_sess, conn, min_clips=60)
-    finally:
-        warm_sess.close()
+    if not args.export_only:
+        warm_rt = runtime_base / "xdg-warm"
+        warm_rt.mkdir(mode=0o700, exist_ok=True)
+        warm_sess = EditorSession(editor_bin, plugins, home, warm_rt, logs / "warmup-gui.log", project=math_heavy)
+        try:
+            conn = warm_sess.connect()
+            wait_project_and_ui(warm_sess, conn, min_clips=60)
+        finally:
+            warm_sess.close()
 
     cold_runs = []
     load10_runs = []
@@ -628,21 +663,24 @@ def main() -> None:
     scrub_runs = []
     inspector_runs = []
     export_runs = []
+    export_webm_runs = []
 
     for idx in range(1, args.runs + 1):
         print(f"[ci_bench] === run {idx}/{args.runs} ===", flush=True)
-        cold_runs.append(measure_cold_start(editor_bin, plugins, home, runtime_base, logs / f"cold-{idx}.log", idx))
-        load10_runs.append(measure_project_load(editor_bin, plugins, home, runtime_base, logs / f"load10-{idx}.log", scene10, 5, idx))
-        load60_runs.append(measure_project_load(editor_bin, plugins, home, runtime_base, logs / f"load60-{idx}.log", medium, 60, idx))
-        pb_row, sc_row, in_row = measure_playback_scrub_inspector(
-            editor_bin, plugins, home, runtime_base, logs / f"interactive-{idx}.log", math_heavy, idx
-        )
-        playback_runs.append(pb_row)
-        scrub_runs.append(sc_row)
-        inspector_runs.append(in_row)
-        export_runs.append(measure_export(cli_bin, plugins, home, scene10, exp_dir / f"export-10-run{idx}.mp4", idx))
+        if not args.export_only:
+            cold_runs.append(measure_cold_start(editor_bin, plugins, home, runtime_base, logs / f"cold-{idx}.log", idx))
+            load10_runs.append(measure_project_load(editor_bin, plugins, home, runtime_base, logs / f"load10-{idx}.log", scene10, 5, idx))
+            load60_runs.append(measure_project_load(editor_bin, plugins, home, runtime_base, logs / f"load60-{idx}.log", medium, 60, idx))
+            pb_row, sc_row, in_row = measure_playback_scrub_inspector(
+                editor_bin, plugins, home, runtime_base, logs / f"interactive-{idx}.log", math_heavy, idx
+            )
+            playback_runs.append(pb_row)
+            scrub_runs.append(sc_row)
+            inspector_runs.append(in_row)
+        export_runs.append(measure_export(cli_bin, plugins, home, scene10, exp_dir / f"export-10-run{idx}.mp4", idx, fmt="mp4"))
+        export_webm_runs.append(measure_export(cli_bin, plugins, home, scene10, exp_dir / f"export-10-run{idx}.webm", idx, fmt="webm"))
 
-    backends = sorted({r["backend"] for r in load10_runs + playback_runs})
+    backends = sorted({r["backend"] for r in load10_runs + playback_runs}) if not args.export_only else ["headless-cli"]
     summary_stats = {
         "cold_start_usable_s": median_range([r["usable_window_s"] for r in cold_runs]),
         "cold_start_automation_s": median_range([r["automation_ready_s"] for r in cold_runs]),
@@ -665,6 +703,18 @@ def main() -> None:
         "inspector_p95_ms": median_range([r["p95_ms"] for r in inspector_runs]),
         "inspector_max_ms": median_range([r["max_ms"] for r in inspector_runs]),
         "export_10_s": median_range([r["export_seconds"] for r in export_runs]),
+        "export_10_webm_s": median_range([r["export_seconds"] for r in export_webm_runs]),
+        "export_10_webm_bytes": median_range([float(r["output_bytes"]) for r in export_webm_runs]),
+    }
+    webm_stage_names = sorted({k for r in export_webm_runs for k in r["stages_s"]})
+    webm_stages_summary = {
+        k: median_range([r["stages_s"].get(k) for r in export_webm_runs])
+        for k in webm_stage_names
+    }
+    mp4_stage_names = sorted({k for r in export_runs for k in r["stages_s"]})
+    mp4_stages_summary = {
+        k: median_range([r["stages_s"].get(k) for r in export_runs])
+        for k in mp4_stage_names
     }
 
     git_sha = os.environ.get("GITHUB_SHA") or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -674,6 +724,8 @@ def main() -> None:
         "backends_observed": backends,
         "machine": machine_info(),
         "summary": summary_stats,
+        "webm_stages": webm_stages_summary,
+        "mp4_stages": mp4_stages_summary,
         "raw": {
             "cold_start": cold_runs,
             "project_load_10": load10_runs,
@@ -682,6 +734,7 @@ def main() -> None:
             "scrubbing": scrub_runs,
             "inspector_input": inspector_runs,
             "export_10": export_runs,
+            "export_10_webm": export_webm_runs,
         },
     }
     (out / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
@@ -712,7 +765,21 @@ def main() -> None:
         f"| Scrubbing (30 seeks) | Seek → presented p95 | {fmt_mr(summary_stats['scrub_p95_ms'], 'ms')} |",
         f"| Inspector input (15 edits) | Edit → presented p50 | {fmt_mr(summary_stats['inspector_p50_ms'], 'ms')} |",
         f"| Inspector input (15 edits) | Edit → presented p95 | {fmt_mr(summary_stats['inspector_p95_ms'], 'ms')} |",
-        f"| Export (10 s 1080p30) | Wall time | {fmt_mr(summary_stats['export_10_s'], 's')} |",
+        f"| Export (10 s 1080p30) | Wall time (MP4) | {fmt_mr(summary_stats['export_10_s'], 's')} |",
+        f"| Export (10 s 1080p30) | Wall time (WebM) | {fmt_mr(summary_stats['export_10_webm_s'], 's')} |",
+        f"| Export (10 s 1080p30) | Output size (WebM) | {fmt_mr(summary_stats['export_10_webm_bytes'], 'B')} |",
+        "",
+        "## WebM Export Stage Timings",
+        "",
+        "| Stage | Median (min–max) |",
+        "| --- | --- |",
+        *[f"| `{k}` | {fmt_mr(v, 's')} |" for k, v in webm_stages_summary.items()],
+        "",
+        "## MP4 Export Stage Timings",
+        "",
+        "| Stage | Median (min–max) |",
+        "| --- | --- |",
+        *[f"| `{k}` | {fmt_mr(v, 's')} |" for k, v in mp4_stages_summary.items()],
         "",
     ]
     summary_text = "\n".join(lines)

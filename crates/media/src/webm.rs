@@ -200,10 +200,11 @@ impl WebmEncoder {
 
     /// Encode one already converted frame: VP9 in presentation order, then mux queuing.
     fn encode_yuv_planes(&mut self, planes: &YuvPlanes) -> Result<()> {
-        let _vp9 = animathio_core::timing::Timer::new("encode-vp9");
+        let vp9_timer = animathio_core::timing::Timer::new("encode-vp9");
         let frame = self
             .vp9
             .encode_frame(&planes.y, &planes.u, &planes.v, false);
+        drop(vp9_timer);
         let pts_ns = frame_ns(self.frame_index, self.frame_rate.0, self.frame_rate.1)?;
         self.account(frame.data.len())?;
         self.video_queue.push_back(Packet {
@@ -271,6 +272,7 @@ impl WebmEncoder {
             }
         }
         self.drain(true)?;
+        let _mux = animathio_core::timing::Timer::new("encode-mux");
         let cursor = self
             .mux
             .finish()
@@ -279,6 +281,7 @@ impl WebmEncoder {
     }
 
     fn encode_opus_packet(&mut self, chunk: &[f32]) -> Result<()> {
+        let _opus = animathio_core::timing::Timer::new("encode-opus");
         let samples: Vec<f32> = chunk.iter().map(|s| s.clamp(-1.0, 1.0)).collect();
         let encoder = self.opus.as_mut().ok_or(MediaError::NoStream("audio"))?;
         let data = encoder.encode_float(&samples);
@@ -312,6 +315,7 @@ impl WebmEncoder {
     /// Write queued packets in presentation order. While both streams are live a packet is only
     /// written once the other stream has a later one waiting; `all` writes everything left.
     fn drain(&mut self, all: bool) -> Result<()> {
+        let _mux = animathio_core::timing::Timer::new("encode-mux");
         loop {
             let video_first = match (self.video_queue.front(), self.audio_queue.front()) {
                 (Some(v), Some(a)) => v.pts_ns <= a.pts_ns,

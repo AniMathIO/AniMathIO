@@ -74,7 +74,7 @@ jobs:
         run: ./scripts/build-plugins.sh
 
       - name: Build release binaries
-        run: cargo build --release --locked -p animathio -p animathio-cli
+        run: cargo build --release --locked -p animathio-cli
 
       - name: Run benchmarks under Xvfb
         env:
@@ -85,7 +85,8 @@ jobs:
             --out target/bench-out \
             --bin target/release \
             --plugins target/plugins \
-            --runs "$RUNS"
+            --runs "$RUNS" \
+            --export-only
 
       - name: Write step summary
         if: always() && hashFiles('target/bench-out/summary.md') != ''
