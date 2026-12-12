@@ -143,7 +143,9 @@ jobs:
       # docs/dependency-advisories.md.
       - name: Windows lockfile windows-refs
         if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
-        run: python3 scripts/check-windows-lock.py
+        run: |
+          python3 scripts/test_check_windows_lock.py
+          python3 scripts/check-windows-lock.py
       - name: Install Linux development headers
         if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
         run: |

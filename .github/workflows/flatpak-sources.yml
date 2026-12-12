@@ -1,10 +1,13 @@
 name: Flatpak sources
 
-# Keeps packaging/flatpak/cargo-sources.json in step with the lockfiles on bot
-# branches. ci.yml fails any PR whose lockfiles and that file disagree
-# (scripts/check-flatpak-sources.py), which would otherwise block every
-# Renovate lockfile PR (and its auto-merge). This workflow regenerates the file
-# with the pinned generator and pushes a github-actions[bot] commit.
+# Keeps Cargo.lock windows-family refs and packaging/flatpak/cargo-sources.json
+# coherent on bot branches. ci.yml fails any PR whose Cargo.lock demotes
+# windows-family refs (scripts/check-windows-lock.py) or whose lockfiles and
+# cargo-sources.json disagree (scripts/check-flatpak-sources.py), which would
+# otherwise block Renovate lockfile PRs (and auto-merge). This workflow runs
+# check-windows-lock.py --fix first (validating any lockfile edit with
+# `cargo metadata --locked`), regenerates cargo-sources.json when needed, and
+# pushes both repairs in a single github-actions[bot] commit.
 #
 # Only same-repository branches run: fork PRs never get a write token and
 # their branch names are never trusted. A push with the default GITHUB_TOKEN
@@ -20,6 +23,7 @@ on:
       - "**/Cargo.lock"
       - "packaging/flatpak/**"
       - "scripts/check-flatpak-sources.py"
+      - "scripts/check-windows-lock.py"
       - ".github/workflows/flatpak-sources.yml"
 
 permissions:
@@ -49,7 +53,18 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           token: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
-      - name: Skip when already in sync
+      - name: Repair demoted windows-family refs in Cargo.lock
+        id: fix_windows_lock
+        run: |
+          set -euo pipefail
+          python3 scripts/check-windows-lock.py --fix
+          if git diff --quiet -- Cargo.lock; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            cargo metadata --locked --format-version=1 >/dev/null
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check Flatpak cargo sources
         id: check
         run: |
           if python3 scripts/check-flatpak-sources.py; then
@@ -67,18 +82,25 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" packaging/flatpak/generate-sources.py
           python3 scripts/check-flatpak-sources.py
       - name: Commit and push
-        if: steps.check.outputs.needed == 'true'
+        if: steps.fix_windows_lock.outputs.changed == 'true' || steps.check.outputs.needed == 'true'
         run: |
           set -euo pipefail
           git check-ref-format --branch "$PR_BRANCH" >/dev/null
-          if git diff --quiet -- packaging/flatpak/cargo-sources.json; then
-            echo "cargo-sources.json unchanged after regeneration"
+          if git diff --quiet -- Cargo.lock packaging/flatpak/cargo-sources.json; then
+            echo "Cargo.lock and cargo-sources.json unchanged after repair"
             exit 0
           fi
-          git add -- packaging/flatpak/cargo-sources.json
+          git add -- Cargo.lock packaging/flatpak/cargo-sources.json
+          if [[ "${{ steps.fix_windows_lock.outputs.changed }}" == 'true' && "${{ steps.check.outputs.needed }}" == 'true' ]]; then
+            msg='chore(package): repair Cargo.lock windows refs and Flatpak cargo sources'
+          elif [[ "${{ steps.fix_windows_lock.outputs.changed }}" == 'true' ]]; then
+            msg='chore(package): repair Cargo.lock windows refs'
+          else
+            msg='chore(package): regenerate Flatpak cargo sources'
+          fi
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit -m 'chore(package): regenerate Flatpak cargo sources'
+              commit -m "$msg"
           git push origin "HEAD:refs/heads/$PR_BRANCH"
           if [[ "$HAS_PAT" != true ]]; then
             # GITHUB_TOKEN pushes start no workflows: run CI on the new head.
