@@ -242,6 +242,46 @@ fn controls_drive_per_object_fields_expressions_ranges_and_vectors() {
 }
 
 #[test]
+fn translucent_surfaces_blend_by_depth_whatever_the_list_order() {
+    let mut host = test_support::host();
+    let size = (96, 64);
+    // Looking straight down: the red cube is above the blue one.
+    let camera = json!({ "phi": 0.0, "theta": -90.0, "axes": false });
+    let cube = |z: f64, color: &str| {
+        json!({ "object": "cube", "size": 2.0, "center_z": z, "opacity": 0.5, "mesh": false,
+                "color": color, "checkerboard": false })
+    };
+    let (top, bottom) = (cube(2.0, "#ff0000"), cube(-2.0, "#0000ff"));
+    let listed = frame(
+        &mut host,
+        with_objects(&camera, &json!([top, bottom])),
+        0,
+        size,
+    );
+    let reversed = frame(
+        &mut host,
+        with_objects(&camera, &json!([bottom, top])),
+        0,
+        size,
+    );
+    assert_eq!(listed, reversed);
+    // The lower cube shows through the upper one, and the upper one dominates.
+    let [r, _, b, a] = center_pixel(&listed, size);
+    assert!(b > 0 && r > b && a > 200, "{r} {b} {a}");
+    // An opaque surface still hides a translucent one behind it.
+    let mut solid = top.clone();
+    solid["opacity"] = json!(1.0);
+    let hidden = frame(
+        &mut host,
+        with_objects(&camera, &json!([bottom, solid])),
+        0,
+        size,
+    );
+    let alone = frame(&mut host, with_objects(&camera, &json!([solid])), 0, size);
+    assert_eq!(center_pixel(&hidden, size), center_pixel(&alone, size));
+}
+
+#[test]
 fn bad_parameters_are_diagnostics_and_error_clips() {
     let mut host = test_support::host();
     for (value, needle) in [
