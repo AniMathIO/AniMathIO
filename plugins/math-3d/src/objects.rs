@@ -3,9 +3,9 @@
 //! `objects` is a string parameter holding a JSON array; each entry carries the same
 //! per-object parameters as the flat schema (`object`, `size`, `center_x`, `color`, ...),
 //! with the same defaults. Numbers may be given as expressions of `t` (seconds) and the
-//! controls `k1` to `k4`, like the
-//! range and vector parameters. An absent or empty `objects` keeps the single-object
-//! parameters, so projects saved before the list existed render unchanged.
+//! controls `k1` to `k4`, like the range and vector parameters. An absent or empty
+//! `objects` keeps the single-object parameters, so projects saved before the list existed
+//! render unchanged.
 
 use crate::expr::{self, Expr, Vars};
 use crate::raster::{vec3, Rgba, Vec3};
@@ -162,8 +162,8 @@ fn spec(json: &Json, vars: Vars, i: usize) -> Result<ObjectSpec, Diagnostic> {
     })
 }
 
-/// A number parameter: a JSON number, or a string expression of `t`, clamped to the
-/// schema range like the flat parameter would be.
+/// A number parameter: a JSON number, or a string expression of `t` and the controls,
+/// clamped to the schema range like the flat parameter would be.
 fn number_field(json: &Json, field: &NumberField, vars: Vars, id: &str) -> Result<f32, Diagnostic> {
     let value = match json.get(field.id) {
         None | Some(Json::Null) => field.default,

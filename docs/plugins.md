@@ -937,7 +937,7 @@ functions `sin cos tan asin acos atan exp ln log sqrt abs floor`; names must be 
 
 Text parameters and the fields inside `objects` have no keyframe diamonds of their own. Write
 `k1`, `k2`, `k3` or `k4` where the moving number goes, then keyframe that control like any other
-number (its diamond in the inspector, or the MCP and CLI keyframe commands), with the same
+number (its diamond in the inspector, or the MCP `add_keyframe` tool), with the same
 interpolation choices. For example `"center_x": "k1"` slides one object of an `objects` list,
 `"z_expr": "k2 sin(u)"` grows a surface, `u_range = "0, k3"` draws it on and `vectors =
 "k1, 1, 0"` moves a vector's tip. One control can drive several places (`"rotate_z": "90 k4"`
