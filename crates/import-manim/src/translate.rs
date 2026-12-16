@@ -4,8 +4,8 @@
 //! coordinates; the timeline is rebuilt sequentially from `self.play`/`self.wait`.
 
 use crate::ast::{
-    self, Anim, AnimKind, AxisRange, DeclKind, Method, MobjectDecl, MobjectExpr, MobjectExprKind,
-    Stmt, StmtKind,
+    self, Anim, AnimKind, AxisRange, BLUE_D, BLUE_E, DeclKind, Method, MobjectDecl, MobjectExpr,
+    MobjectExprKind, Stmt, StmtKind, Style3d,
 };
 use crate::{Asset, ImportError, ManimOptions, Report, Rgba};
 use animathio_core::{
@@ -68,6 +68,8 @@ struct Mobject {
     normalized_scale: (f64, f64),
     /// Base opacity.
     opacity: f64,
+    /// Fill of a 3D shape.
+    style: Option<Box<Style3d>>,
 }
 
 /// One timed camera change in scene seconds.
@@ -1161,6 +1163,14 @@ fn build_expr(expr: &MobjectExpr, state: &mut State, report: &mut Report) -> Res
             .map(Built::Mob)
             .ok_or_else(|| format!("unknown mobject `{name}`")),
         MobjectExprKind::Factory(decl) => {
+            for note in decl.style.iter().flat_map(|style| &style.notes) {
+                report.warn(
+                    expr.line,
+                    expr.column,
+                    format!("3D mobject: {note}"),
+                    expr.snippet.clone(),
+                );
+            }
             if let DeclKind::Unsupported3D { name, reason } = &decl.kind {
                 report.warn(
                     expr.line,
@@ -1298,6 +1308,7 @@ fn build_mobject(_name: &str, decl: &MobjectDecl) -> Mobject {
         size,
         normalized_scale,
         opacity: 1.0,
+        style: decl.style.clone(),
     }
 }
 
@@ -2682,12 +2693,68 @@ fn three_d_params(geom: &ThreeDGeom, mob: &Mobject, camera: &CameraState) -> ser
     params
 }
 
-#[allow(clippy::too_many_lines)] // One arm per 3D primitive keeps the mapping together.
 fn three_d_entries(
     geom: &ThreeDGeom,
     mob: &Mobject,
 ) -> Vec<serde_json::Map<String, serde_json::Value>> {
     let center = (mob.center.0, mob.center.1, mob.center_z);
+    let mut entries = geometry_entries(geom, mob, center);
+    if let Some(style) = &mob.style {
+        for entry in &mut entries {
+            apply_style(entry, geom, style);
+        }
+    }
+    entries
+}
+
+/// Put a shape's fill on its entry, leaving out what `math-3d` already defaults to (its
+/// defaults are Manim's `Surface` checkerboard). Opacity travels in the colours' alpha,
+/// so the entry's `opacity` stays free for fades and on-screen windows.
+fn apply_style(
+    entry: &mut serde_json::Map<String, serde_json::Value>,
+    geom: &ThreeDGeom,
+    style: &Style3d,
+) {
+    let (first, second) = style.colors;
+    if style.opacity < 1.0 || (first, second) != (BLUE_D, BLUE_E) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..=255
+        let rgba = |[r, g, b, a]: Rgba| {
+            let alpha = (f64::from(a) * style.opacity).round() as u8;
+            serde_json::json!([r, g, b, alpha])
+        };
+        entry.insert("color".to_owned(), rgba(first));
+        if first == second {
+            entry.insert("checkerboard".to_owned(), serde_json::json!(false));
+        } else {
+            entry.insert("color2".to_owned(), rgba(second));
+        }
+    }
+    let Some((u, v)) = style.resolution else {
+        return;
+    };
+    // Manim counts faces along u and v; `math-3d` has one number, which it doubles
+    // around spheres, tori, cylinders and cones.
+    let parametric = entry.get("object").and_then(|o| o.as_str()) == Some("parametric");
+    let resolution = match geom {
+        ThreeDGeom::Sphere { .. } | ThreeDGeom::Torus { .. } => (u / 2.0).ceil().max(v),
+        ThreeDGeom::Surface { .. } => u.max(v),
+        // Manim's `v` runs around these.
+        ThreeDGeom::Cylinder { .. } | ThreeDGeom::Cone { .. } if parametric => v,
+        ThreeDGeom::Cylinder { .. } | ThreeDGeom::Cone { .. } => (v / 2.0).ceil(),
+        _ => return,
+    };
+    entry.insert(
+        "resolution".to_owned(),
+        serde_json::json!(resolution.clamp(2.0, 96.0).round()),
+    );
+}
+
+#[allow(clippy::too_many_lines)] // One arm per 3D primitive keeps the mapping together.
+fn geometry_entries(
+    geom: &ThreeDGeom,
+    mob: &Mobject,
+    center: (f64, f64, f64),
+) -> Vec<serde_json::Map<String, serde_json::Value>> {
     match geom {
         ThreeDGeom::Axes { .. } => vec![object_entry("none", center)],
         ThreeDGeom::Sphere { radius } => {

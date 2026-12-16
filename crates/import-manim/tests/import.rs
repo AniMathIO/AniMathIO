@@ -819,6 +819,138 @@ fn group_objects(params: &serde_json::Value) -> Vec<serde_json::Value> {
         .expect("valid objects JSON")
 }
 
+/// One `ThreeDScene` mobject per clip, shown one after another.
+fn one_at_a_time(declarations: &[(&str, &str)]) -> String {
+    let mut body = String::new();
+    for (name, constructor) in declarations {
+        body.push_str(&format!(
+            "        {name} = {constructor}\n        self.add({name})\n        self.wait(1)\n        self.remove({name})\n"
+        ));
+    }
+    format!("\nclass S(ThreeDScene):\n    def construct(self):\n{body}")
+}
+
+#[test]
+fn three_d_shapes_import_with_the_fill_manim_draws() {
+    let source = one_at_a_time(&[
+        ("ball", "Sphere()"),
+        ("box", "Cube()"),
+        ("tip", "Cone()"),
+        ("dot", "Dot3D()"),
+    ]);
+    let (project, _, report) =
+        import_manim_with_options(&source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    project.validate().unwrap();
+
+    // Manim's Surface checkerboard is math-3d's own default, so nothing is set.
+    let (_, ball) = plugin_params(&project, "ball");
+    for key in ["color", "color2", "checkerboard", "resolution"] {
+        assert!(ball.get(key).is_none(), "{key}: {ball}");
+    }
+    // A Cube is solid BLUE at 0.75, a Cone solid BLUE_D, a Dot3D white.
+    for (name, color) in [
+        ("box", [88, 196, 221, 191]),
+        ("tip", [41, 171, 202, 255]),
+        ("dot", [255, 255, 255, 255]),
+    ] {
+        let (_, params) = plugin_params(&project, name);
+        assert_eq!(params["color"], serde_json::json!(color), "{name}");
+        assert_eq!(params["checkerboard"], false, "{name}");
+    }
+}
+
+#[test]
+fn three_d_colour_opacity_and_resolution_kwargs_are_applied() {
+    let source = one_at_a_time(&[
+        (
+            "ball",
+            "Sphere(checkerboard_colors=[RED_D, RED_E], fill_opacity=0.5, resolution=(40, 12))",
+        ),
+        ("ring", "Torus(checkerboard_colors=False, fill_color=GREEN)"),
+        ("box", "Cube(fill_color=\"#ff0000\", fill_opacity=1)"),
+        ("beam", "Line3D(color=YELLOW)"),
+        (
+            "sheet",
+            "Surface(lambda u, v: (u, v, 0), resolution=16, checkerboard_colors=[TEAL_A, TEAL_E, BLUE])",
+        ),
+    ]);
+    let (project, _, report) =
+        import_manim_with_options(&source, &ManimOptions::default()).unwrap();
+    project.validate().unwrap();
+
+    let (_, ball) = plugin_params(&project, "ball");
+    assert_eq!(ball["color"], serde_json::json!([230, 90, 76, 128]));
+    assert_eq!(ball["color2"], serde_json::json!([207, 80, 68, 128]));
+    assert_eq!(ball["resolution"], 20.0);
+    let (_, ring) = plugin_params(&project, "ring");
+    assert_eq!(ring["color"], serde_json::json!([131, 193, 103, 255]));
+    assert_eq!(ring["checkerboard"], false);
+    let (_, cube) = plugin_params(&project, "box");
+    assert_eq!(cube["color"], serde_json::json!([255, 0, 0, 255]));
+    let (_, beam) = plugin_params(&project, "beam");
+    assert_eq!(beam["color"], serde_json::json!([255, 255, 0, 255]));
+    assert_eq!(beam["checkerboard"], false);
+    let (_, sheet) = plugin_params(&project, "sheet");
+    assert_eq!(sheet["color"], serde_json::json!([172, 234, 215, 255]));
+    assert_eq!(sheet["color2"], serde_json::json!([73, 168, 143, 255]));
+    assert_eq!(sheet["resolution"], 16.0);
+
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].message.contains("first two"),
+        "{}",
+        warnings[0].message
+    );
+}
+
+#[test]
+fn three_d_fill_arguments_manim_would_not_show_are_reported() {
+    let source = one_at_a_time(&[
+        ("ball", "Sphere(color=RED)"),
+        ("ring", "Torus(fill_color=RED)"),
+    ]);
+    let (project, _, report) =
+        import_manim_with_options(&source, &ManimOptions::default()).unwrap();
+    for name in ["ball", "ring"] {
+        let (_, params) = plugin_params(&project, name);
+        assert!(params.get("color").is_none(), "{name}: {params}");
+    }
+    let messages: Vec<_> = report
+        .warnings()
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("use `fill_color`"), "{messages:?}");
+    assert!(
+        messages[1].contains("checkerboard_colors=False"),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn shared_depth_entries_keep_fill_opacity_beside_the_fade() {
+    let source = r"
+class S(ThreeDScene):
+    def construct(self):
+        ball = Sphere(fill_opacity=0.5)
+        box = Cube()
+        self.add(ball)
+        self.play(FadeIn(box), rate_func=linear)
+";
+    let (project, _, report) = import_manim_with_options(source, &ManimOptions::default()).unwrap();
+    assert!(report.is_empty(), "{:?}", report.warnings());
+    let (_, params) = plugin_params(&project, "ball + box");
+    let objects = group_objects(&params);
+    assert_eq!(objects[0]["color"], serde_json::json!([41, 171, 202, 128]));
+    assert_eq!(objects[0]["color2"], serde_json::json!([35, 107, 142, 128]));
+    assert!(objects[0].get("opacity").is_none());
+    assert_eq!(objects[1]["color"], serde_json::json!([88, 196, 221, 191]));
+    assert_eq!(objects[1]["opacity"], "(t - 0) / 1");
+}
+
 /// Evaluate an entry `opacity` expression the importer emits, at clip-local
 /// `t`, the way `plugins/math-3d` would: its expression grammar for the
 /// subset the importer emits (numbers, `t`, `+ - * /`, parentheses, unary

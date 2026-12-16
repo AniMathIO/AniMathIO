@@ -10,6 +10,10 @@ use crate::{Rgba, Warning};
 
 /// The default Manim mobject colour.
 const WHITE: Rgba = [255, 255, 255, 255];
+/// Manim's `BLUE`, `BLUE_D` and `BLUE_E`.
+const BLUE: Rgba = [0x58, 0xC4, 0xDD, 255];
+pub(crate) const BLUE_D: Rgba = [0x29, 0xAB, 0xCA, 255];
+pub(crate) const BLUE_E: Rgba = [0x23, 0x6B, 0x8E, 255];
 
 /// A parsed scene: one class plus its ordered `construct` statements.
 #[derive(Debug)]
@@ -143,6 +147,21 @@ pub(crate) struct MobjectDecl {
     pub kind: DeclKind,
     /// Constructor-provided centre (`Dot(point=...)`, `Dot3D(point=...)`), if any.
     pub center: Option<(f64, f64, f64)>,
+    /// How a 3D shape is filled; `None` for everything else.
+    pub style: Option<Box<Style3d>>,
+}
+
+/// The fill of a 3D shape, resolved to what Manim would draw.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Style3d {
+    /// The two checkerboard colours; equal for a solid fill.
+    pub colors: (Rgba, Rgba),
+    /// `fill_opacity`.
+    pub opacity: f64,
+    /// `resolution` as `(u, v)`, when the script gave one.
+    pub resolution: Option<(f64, f64)>,
+    /// Constructor arguments that could not be honoured, one warning each.
+    pub notes: Vec<String>,
 }
 
 /// A mobject expression with its source position: a named reference, an inline
@@ -517,8 +536,134 @@ fn parse_assignment(node: &Node<'_>, source: &str) -> StmtKind {
     }
 }
 
+fn parse_factory(call: &Node<'_>, name: &str, source: &str) -> Option<MobjectDecl> {
+    let mut decl = parse_factory_kind(call, name, source)?;
+    // A shape that was already rejected keeps no style: it has its own warning.
+    if !matches!(decl.kind, DeclKind::Unsupported3D { .. }) {
+        let function = call.child_by_field_name("function")?;
+        decl.style = style_3d(&eval::text_of(&function, source), call, source).map(Box::new);
+    }
+    Some(decl)
+}
+
+/// Manim's fill rules per 3D class. `Surface` and its subclasses paint a `BLUE_D` / `BLUE_E`
+/// checkerboard over `fill_color` unless `checkerboard_colors` is falsy (`Cone` starts
+/// that way); `Cube` and `Prism` are solid and translucent; `Dot3D` and `Arrow3D` take
+/// `color` (white). `color` changes no fill elsewhere, except on `Line3D`.
+fn style_3d(factory: &str, call: &Node<'_>, source: &str) -> Option<Style3d> {
+    let (checkered, default_fill, default_opacity) = match factory {
+        "Sphere" | "Torus" | "Surface" | "Cylinder" | "Line3D" => (true, BLUE_D, 1.0),
+        "Cone" => (false, BLUE_D, 1.0),
+        "Cube" | "Prism" => (false, BLUE, 0.75),
+        "Dot3D" | "Arrow3D" => (false, WHITE, 1.0),
+        _ => return None,
+    };
+    let mut notes = Vec::new();
+    let color_arg = |name: &str, notes: &mut Vec<String>| {
+        let node = kwarg_node(call, name, source)?;
+        if eval::text_of(&node, source) == "None" {
+            return None;
+        }
+        let color = eval::as_color(&eval::eval(&node, source));
+        if color.is_none() {
+            notes.push(format!(
+                "`{name}` is not a colour constant or hex string; using Manim's default"
+            ));
+        }
+        color
+    };
+    let color = color_arg("color", &mut notes);
+    let takes_color = matches!(factory, "Dot3D" | "Arrow3D")
+        || (factory == "Line3D" && kwarg_node(call, "color", source).is_some());
+    let colors = if takes_color {
+        let color = color.unwrap_or(default_fill);
+        (color, color)
+    } else {
+        if color.is_some() {
+            notes.push(format!(
+                "`color` does not change the fill of a Manim `{factory}`; use `fill_color`"
+            ));
+        }
+        let given_fill = color_arg("fill_color", &mut notes);
+        let fill = given_fill.unwrap_or(default_fill);
+        let board = match kwarg_node(call, "checkerboard_colors", source) {
+            // Not a parameter of the solid boxes.
+            _ if matches!(factory, "Cube" | "Prism") => None,
+            None => checkered.then_some((BLUE_D, BLUE_E)),
+            Some(node) => checkerboard(&node, source, &mut notes),
+        };
+        if given_fill.is_some() && board.is_some() {
+            notes.push(
+                "`fill_color` is hidden by the checkerboard; pass `checkerboard_colors=False`"
+                    .to_owned(),
+            );
+        }
+        board.unwrap_or((fill, fill))
+    };
+    let opacity = match kwarg_node(call, "fill_opacity", source) {
+        None => default_opacity,
+        Some(node) => match eval::as_number(&eval::eval(&node, source)) {
+            Some(value) if value.is_finite() => value.clamp(0.0, 1.0),
+            _ => {
+                notes.push("`fill_opacity` is not a number; using Manim's default".to_owned());
+                default_opacity
+            }
+        },
+    };
+    let resolution = kwarg_node(call, "resolution", source).and_then(|node| {
+        let pair = match eval::as_number(&eval::eval(&node, source)) {
+            Some(n) => Some((n, n)),
+            None => match number_list(&node, source).as_deref() {
+                Some([u, v]) => Some((*u, *v)),
+                _ => None,
+            },
+        };
+        if pair.is_none() {
+            notes.push("`resolution` is not a number or a pair; using the default".to_owned());
+        }
+        pair
+    });
+    Some(Style3d {
+        colors,
+        opacity,
+        resolution,
+        notes,
+    })
+}
+
+/// `checkerboard_colors`: `False` / `None` for a solid fill, else a list of colours.
+/// `math-3d` alternates two, so further ones are dropped with a note.
+fn checkerboard(node: &Node<'_>, source: &str, notes: &mut Vec<String>) -> Option<(Rgba, Rgba)> {
+    if matches!(eval::text_of(node, source).as_str(), "False" | "None") {
+        return None;
+    }
+    let mut colors = Vec::new();
+    if matches!(node.kind(), "list" | "tuple") {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            colors.push(eval::as_color(&eval::eval(&child, source)));
+        }
+    }
+    match colors.as_slice() {
+        [Some(one)] => return Some((*one, *one)),
+        [Some(first), Some(second), rest @ ..] => {
+            if !rest.is_empty() {
+                notes.push("only the first two `checkerboard_colors` are used".to_owned());
+            }
+            return Some((*first, *second));
+        }
+        _ => {}
+    }
+    notes.push(
+        "`checkerboard_colors` is not a list of colour constants or hex strings; \
+         using Manim's default"
+            .to_owned(),
+    );
+    Some((BLUE_D, BLUE_E))
+}
+
 #[allow(clippy::too_many_lines)] // One arm per supported mobject factory keeps the mapping together.
-fn parse_factory(call: &Node<'_>, _name: &str, source: &str) -> Option<MobjectDecl> {
+fn parse_factory_kind(call: &Node<'_>, _name: &str, source: &str) -> Option<MobjectDecl> {
     let function = call.child_by_field_name("function")?;
     if function.kind() != "identifier" {
         return None;
@@ -657,7 +802,11 @@ fn parse_factory(call: &Node<'_>, _name: &str, source: &str) -> Option<MobjectDe
         },
         _ => return None,
     };
-    Some(MobjectDecl { kind, center })
+    Some(MobjectDecl {
+        kind,
+        center,
+        style: None,
+    })
 }
 
 fn unsupported_3d(name: &str, reason: impl Into<String>) -> MobjectDecl {
@@ -667,6 +816,7 @@ fn unsupported_3d(name: &str, reason: impl Into<String>) -> MobjectDecl {
             reason: reason.into(),
         },
         center: None,
+        style: None,
     }
 }
 
@@ -746,6 +896,7 @@ fn cylinder_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDec
             direction,
         },
         center: None,
+        style: None,
     }
 }
 
@@ -770,6 +921,7 @@ fn cone_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
             direction,
         },
         center: None,
+        style: None,
     }
 }
 
@@ -794,6 +946,7 @@ fn prism_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
     MobjectDecl {
         kind: DeclKind::Prism { dimensions },
         center: None,
+        style: None,
     }
 }
 
@@ -809,6 +962,7 @@ fn dot3d_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl {
     MobjectDecl {
         kind: DeclKind::Dot3D { radius },
         center: Some(point),
+        style: None,
     }
 }
 
@@ -837,6 +991,7 @@ fn line3d_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl 
             thickness,
         },
         center: None,
+        style: None,
     }
 }
 
@@ -878,6 +1033,7 @@ fn arrow3d_decl(positional: &[Value], kwargs: &[(String, Value)]) -> MobjectDecl
             base_radius,
         },
         center: None,
+        style: None,
     }
 }
 
@@ -898,6 +1054,7 @@ fn axes_decl(call: &Node<'_>, source: &str) -> Option<MobjectDecl> {
                 reason,
             },
             center: None,
+            style: None,
         })
     };
     let range = |name: &str| -> Option<AxisRange> {
@@ -935,6 +1092,7 @@ fn axes_decl(call: &Node<'_>, source: &str) -> Option<MobjectDecl> {
             z_range,
         },
         center: None,
+        style: None,
     })
 }
 
@@ -950,6 +1108,7 @@ fn surface_decl(call: &Node<'_>, source: &str) -> Option<MobjectDecl> {
                 reason,
             },
             center: None,
+            style: None,
         })
     };
     let lambda = argument_nodes(call)
@@ -997,6 +1156,7 @@ fn surface_decl(call: &Node<'_>, source: &str) -> Option<MobjectDecl> {
             v_range,
         },
         center: None,
+        style: None,
     })
 }
 
