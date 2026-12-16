@@ -969,9 +969,10 @@ For example, axes plus a sphere inside a torus in one clip:
 ]
 ```
 
-Translucent surfaces are still drawn without sorting: overlapping `opacity < 1` surfaces blend
-in draw order, not depth order, so their layering can look wrong (an opaque nearest surface
-always wins, and depth-tested lines and vectors blend correctly against it). Per-object fields
+Translucent surfaces (`opacity < 1`, or a colour with alpha) are drawn after everything opaque
+and blended back to front, so every layer behind another shows through, whatever order the list
+holds them in. Triangles sort whole: where translucent surfaces cut through each other the
+blending near the cut can be off by one layer. Per-object fields
 do not appear in the inspector keyframe column; animate them through `t` expressions or the
 controls above.
 The single-object parameters are ignored while `objects` is non-empty (the inspector hides

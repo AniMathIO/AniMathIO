@@ -61,6 +61,9 @@ const MESH: Rgba = Rgba {
     a: 0.45,
 };
 
+/// How far grid lines are pulled towards the camera, so their surface does not hide them.
+const MESH_BIAS: f32 = 0.004;
+
 const OBJECTS: [&str; 7] = [
     "none",
     "sphere",
@@ -473,6 +476,10 @@ impl Scene {
         }
         let index = |i: usize, j: usize| j * (nu + 1) + i;
         let projected: Vec<_> = points.iter().map(|p| self.camera.project(*p)).collect();
+        // A translucent patch is queued and blended back to front; `cells` keeps the
+        // nearest depth of each cell, which its grid lines must not sort behind.
+        let translucent = patch.colors.iter().any(|c| c.a < 1.0);
+        let mut cells = Vec::new();
         for j in 0..nv {
             for i in 0..nu {
                 let color = patch.colors[(i + j) % 2];
@@ -482,31 +489,63 @@ impl Scene {
                     index(i + 1, j + 1),
                     index(i, j + 1),
                 ];
+                let mut nearest = 0.0_f32;
                 for tri in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
-                    self.lit_triangle(&points, &normals, &projected, tri, color, patch.lit);
+                    let key = self.lit_triangle(
+                        &points,
+                        &normals,
+                        &projected,
+                        tri,
+                        color,
+                        patch.lit,
+                        translucent,
+                    );
+                    nearest = nearest.max(key.unwrap_or(0.0));
+                }
+                if translucent {
+                    cells.push(nearest);
                 }
             }
         }
         if patch.mesh {
             let width = self.px;
-            let mut edge = |a: usize, b: usize| {
+            // 0 (farthest) outside the grid and for opaque patches, which keep no cells.
+            let cell = |i: usize, j: usize| {
+                if i < nu && j < nv {
+                    cells.get(j * nu + i).copied().unwrap_or(0.0)
+                } else {
+                    0.0
+                }
+            };
+            let mut edge = |a: usize, b: usize, beside: f32| {
                 if let (Some(pa), Some(pb)) = (projected[a], projected[b]) {
-                    self.canvas.line(pa, pb, width, MESH, 0.004);
+                    if translucent {
+                        let middle = (pa.key + pb.key) * 0.5 * (1.0 + MESH_BIAS);
+                        let key = beside.max(middle);
+                        self.canvas
+                            .translucent_line(pa, pb, width, MESH, MESH_BIAS, key);
+                    } else {
+                        self.canvas.line(pa, pb, width, MESH, MESH_BIAS);
+                    }
                 }
             };
             for j in 0..=nv {
                 for i in 0..nu {
-                    edge(index(i, j), index(i + 1, j));
+                    let above = if j > 0 { cell(i, j - 1) } else { 0.0 };
+                    edge(index(i, j), index(i + 1, j), cell(i, j).max(above));
                 }
             }
             for i in 0..=nu {
                 for j in 0..nv {
-                    edge(index(i, j), index(i, j + 1));
+                    let left = if i > 0 { cell(i - 1, j) } else { 0.0 };
+                    edge(index(i, j), index(i, j + 1), cell(i, j).max(left));
                 }
             }
         }
     }
 
+    /// Draw (or queue) one triangle of a patch; returns its depth key when it has one.
+    #[allow(clippy::too_many_arguments)]
     fn lit_triangle(
         &mut self,
         points: &[Vec3],
@@ -515,16 +554,17 @@ impl Scene {
         tri: [usize; 3],
         color: Rgba,
         lit: bool,
-    ) {
+        translucent: bool,
+    ) -> Option<f32> {
         let (Some(pa), Some(pb), Some(pc)) =
             (projected[tri[0]], projected[tri[1]], projected[tri[2]])
         else {
-            return;
+            return None;
         };
         let (a, b, c) = (points[tri[0]], points[tri[1]], points[tri[2]]);
         let face = (b - a).cross(c - a);
         if !(face.length() > 1e-12) {
-            return;
+            return None;
         }
         // Light the side the camera sees: two-sided surfaces.
         let centroid = (a + b + c) * (1.0 / 3.0);
@@ -553,7 +593,13 @@ impl Scene {
             p: pc,
             color: shade(c, normals[tri[2]]),
         };
-        self.canvas.triangle(va, vb, vc, 0.0);
+        let key = (pa.key + pb.key + pc.key) / 3.0;
+        if translucent {
+            self.canvas.translucent_triangle([va, vb, vc], key);
+        } else {
+            self.canvas.triangle(va, vb, vc, 0.0);
+        }
+        Some(key)
     }
 
     /// A depth-tested 3D segment `width` output pixels wide.
@@ -1300,6 +1346,7 @@ impl RasterSource for Math3d {
         for (v, c) in parse_vectors(params.text("vectors", ""), vars, vector_color)? {
             scene.arrow(Vec3::default(), v * grow, 3.0, 0.25, rgba(c, 1.0));
         }
+        scene.canvas.blend_layers();
 
         Ok(RasterFrame {
             width,
