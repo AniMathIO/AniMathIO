@@ -823,9 +823,10 @@ fn group_objects(params: &serde_json::Value) -> Vec<serde_json::Value> {
 fn one_at_a_time(declarations: &[(&str, &str)]) -> String {
     let mut body = String::new();
     for (name, constructor) in declarations {
-        body.push_str(&format!(
+        let _ = write!(
+            body,
             "        {name} = {constructor}\n        self.add({name})\n        self.wait(1)\n        self.remove({name})\n"
-        ));
+        );
     }
     format!("\nclass S(ThreeDScene):\n    def construct(self):\n{body}")
 }
