@@ -131,6 +131,9 @@ value instead. Undo (Ctrl/Cmd+Z) also reverts any unwanted key.
 - **Clip and plugin parameters** whose values interpolate: numbers, colours and points (for
   example a graph coefficient, a fill colour, a math 3D camera angle). Text, choices and
   switches get no keyframe controls.
+- **Math 3D text fields** (expressions, ranges, vectors and the per-object fields of the
+  **Objects (JSON)** list): write **k1**–**k4** where the moving number goes and keyframe the
+  **Control k1**–**Control k4** rows. For example `"center_x": "k1"` slides one object.
 - **Effect parameters** of a clip's video effects and clip audio effects, addressed per effect
   instance. Track-level audio effects cannot carry keyframes.
 - **Animation presets** (inspector **Animations** or **Effects → Animations**) write ordinary
