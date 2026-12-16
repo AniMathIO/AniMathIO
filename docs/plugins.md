@@ -1024,8 +1024,24 @@ an `objects` list (see below), others one clip each, timed exactly like the 2D m
 
 Other 3D mobjects (`ParametricFunction`, ...) and camera options (`gamma` roll,
 `focal_distance`, focus position, `move_camera`) are skipped with one clear warning naming the
-mobject or option; constructor `color` and `opacity` kwargs and `.rotate(...)` on 3D mobjects
-(`rotate_x`/`rotate_y`/`rotate_z`) are not mapped yet.
+mobject or option; `.rotate(...)` on 3D mobjects (`rotate_x`/`rotate_y`/`rotate_z`) is not
+mapped yet.
+
+Shapes are filled as Manim draws them:
+
+- `Sphere`, `Torus`, `Surface`, `Cylinder` and `Line3D` keep Manim's BLUE_D / BLUE_E checkerboard.
+  `checkerboard_colors=[a, b]` changes it (the first two colours are used) and
+  `checkerboard_colors=False` gives a solid `fill_color`. `Cone` is solid unless it is given
+  `checkerboard_colors`.
+- `Cube` and `Prism` are a solid `fill_color` (BLUE) at `fill_opacity` 0.75.
+- `Dot3D` and `Arrow3D` take `color` (white), as does `Line3D` when it is given one. On the
+  other classes Manim's `color` does not change the fill, so it only warns.
+- `fill_opacity` goes into the colours' alpha, which leaves an entry's `opacity` for fades.
+- `resolution` sets the plugin's single `resolution`: the finer of Manim's two counts (halved
+  around spheres, tori, cylinders and cones, which the plugin doubles).
+
+Stroke arguments and colour method calls (`set_color`, `set_fill`, `set_opacity`) are not
+mapped.
 `GrowFromCenter` on a 3D mobject approximates to an opacity fade (a transform scale would zoom
 the whole canvas-sized frame).
 
@@ -1537,8 +1553,8 @@ component's imports on the major version, so a plain source plugin built with th
 still declares the older minor and keeps loading on a 1.2 host. LaTeX selects
 `colored-source-plugin` and text `text-layout-source-plugin`; other source plugins retain
 `source-plugin`. Plugin versions: animations 1.2.0, audio-basic 1.2.0, effects-basic 1.1.0
-(the clipped slide), graph 1.5.0, import-manim 1.1.0 (on-screen 3D mobjects grouped into one
-shared-depth clip), latex 1.3.0 (per-path inline color,
+(the clipped slide), graph 1.5.0, import-manim 1.2.0 (on-screen 3D mobjects grouped into one
+shared-depth clip, 3D fill colours, opacity and resolution), latex 1.3.0 (per-path inline color,
 normalized sizing, strict validation and preserved glyph holes), math-3d 1.4.0 (several objects
 in one shared depth buffer, opt-in axis tick labels, per-object `rotate_x`/`rotate_y`/`rotate_z`,
 keyframeable `k1`..`k4` controls), shapes 1.1.0, text 1.4.1
