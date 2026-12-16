@@ -71,7 +71,7 @@ fn math_3d_is_a_shipped_raster_source_with_the_documented_schema() {
     assert!(host.is_raster_source(MATH_3D));
     let plugin = host.get_plugin(MATH_3D).unwrap();
     assert_eq!(plugin.manifest.api_version, "1.4.0");
-    assert_eq!(plugin.manifest.version, "1.3.0");
+    assert_eq!(plugin.manifest.version, "1.4.0");
     assert_eq!(plugin.manifest.kinds, [PluginKind::RasterSource]);
     let schema = host.get_inspector_schema(MATH_3D).unwrap();
     let ids: Vec<_> = schema.params.iter().map(|p| p.id.as_str()).collect();
@@ -116,6 +116,10 @@ fn math_3d_is_a_shipped_raster_source_with_the_documented_schema() {
             "rotate_x",
             "rotate_y",
             "rotate_z",
+            "k1",
+            "k2",
+            "k3",
+            "k4",
         ]
     );
     let keyframeable: Vec<_> = schema
@@ -135,6 +139,8 @@ fn math_3d_is_a_shipped_raster_source_with_the_documented_schema() {
         "rotate_x",
         "rotate_y",
         "rotate_z",
+        "k1",
+        "k4",
     ] {
         assert!(keyframeable.contains(&id), "{id} should be keyframeable");
     }
@@ -205,6 +211,34 @@ fn spin_over_time_equals_theta_at_time_zero() {
         size,
     );
     assert_eq!(full, spun);
+}
+
+#[test]
+fn controls_drive_per_object_fields_expressions_ranges_and_vectors() {
+    let mut host = test_support::host();
+    let size = (96, 64);
+    let camera = json!({ "phi": 30.0, "theta": -90.0 });
+    let scene = |x: &str, height: &str, u_max: &str| {
+        let mut value = with_objects(
+            &camera,
+            &json!([
+                { "object": "cube", "size": 1.0, "center_x": x },
+                { "object": "parametric", "z_expr": height, "u_range": format!("0, {u_max}") },
+            ]),
+        );
+        value["vectors"] = json!(format!("{x}, 1, 1"));
+        value
+    };
+    let mut driven = scene("k1", "k2 sin(u)", "k3");
+    driven["k1"] = json!(-2.0);
+    driven["k2"] = json!(0.5);
+    driven["k3"] = json!(3.0);
+    let literal = scene("-2", "0.5 sin(u)", "3");
+    let pixels = frame(&mut host, driven.clone(), 0, size);
+    assert_eq!(pixels, frame(&mut host, literal, 0, size));
+    // Another control value is another frame: what a keyframe on `k1` animates.
+    driven["k1"] = json!(2.0);
+    assert_ne!(pixels, frame(&mut host, driven, 0, size));
 }
 
 #[test]

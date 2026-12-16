@@ -2,11 +2,12 @@
 //!
 //! `objects` is a string parameter holding a JSON array; each entry carries the same
 //! per-object parameters as the flat schema (`object`, `size`, `center_x`, `color`, ...),
-//! with the same defaults. Numbers may be given as expressions of `t` (seconds), like the
+//! with the same defaults. Numbers may be given as expressions of `t` (seconds) and the
+//! controls `k1` to `k4`, like the
 //! range and vector parameters. An absent or empty `objects` keeps the single-object
 //! parameters, so projects saved before the list existed render unchanged.
 
-use crate::expr::{self, Expr};
+use crate::expr::{self, Expr, Vars};
 use crate::raster::{vec3, Rgba, Vec3};
 use crate::{
     fail, parse_hex_color, parse_range, rgba, Color, Diagnostic, NumberField, ParamValue, Params,
@@ -44,7 +45,7 @@ pub(crate) struct ObjectSpec {
 }
 
 /// The objects of one clip. An absent or empty list means "use the flat parameters".
-pub(crate) fn parse_objects(params: &Params, t: f64) -> Result<Vec<ObjectSpec>, Diagnostic> {
+pub(crate) fn parse_objects(params: &Params, vars: Vars) -> Result<Vec<ObjectSpec>, Diagnostic> {
     let text = match params.get("objects") {
         Some(ParamValue::String(s)) | Some(ParamValue::EnumChoice(s)) => s.trim(),
         _ => "",
@@ -74,12 +75,12 @@ pub(crate) fn parse_objects(params: &Params, t: f64) -> Result<Vec<ObjectSpec>, 
     items
         .iter()
         .enumerate()
-        .map(|(i, item)| spec(item, t, i))
+        .map(|(i, item)| spec(item, vars, i))
         .collect()
 }
 
 /// One `objects[i]` entry: every field is optional and defaults like the flat schema.
-fn spec(json: &Json, t: f64, i: usize) -> Result<ObjectSpec, Diagnostic> {
+fn spec(json: &Json, vars: Vars, i: usize) -> Result<ObjectSpec, Diagnostic> {
     let Json::Obj(_) = json else {
         return Err(fail(
             "invalid-input",
@@ -105,11 +106,11 @@ fn spec(json: &Json, t: f64, i: usize) -> Result<ObjectSpec, Diagnostic> {
             )
         })?;
     let center = vec3(
-        number_field(json, field("center_x"), t, &id("center_x"))?,
-        number_field(json, field("center_y"), t, &id("center_y"))?,
-        number_field(json, field("center_z"), t, &id("center_z"))?,
+        number_field(json, field("center_x"), vars, &id("center_x"))?,
+        number_field(json, field("center_y"), vars, &id("center_y"))?,
+        number_field(json, field("center_z"), vars, &id("center_z"))?,
     );
-    let opacity = number_field(json, field("opacity"), t, &id("opacity"))?;
+    let opacity = number_field(json, field("opacity"), vars, &id("opacity"))?;
     let color = rgba(color_field(json, "color", COLOR, &id("color"))?, opacity);
     let color2 = if bool_field(json, "checkerboard", true) {
         rgba(color_field(json, "color2", COLOR2, &id("color2"))?, opacity)
@@ -118,7 +119,7 @@ fn spec(json: &Json, t: f64, i: usize) -> Result<ObjectSpec, Diagnostic> {
     };
     let (exprs, u_range, v_range) = if kind == "parametric" {
         let parse_expr = |key: &str, default: &str| -> Result<Expr, Diagnostic> {
-            expr::parse(string_field(json, key, default))
+            expr::parse(string_field(json, key, default), &vars.k)
                 .map_err(|e| fail("invalid-input", format!("{}: {e}", id(key))))
         };
         let exprs = [
@@ -126,8 +127,8 @@ fn spec(json: &Json, t: f64, i: usize) -> Result<ObjectSpec, Diagnostic> {
             parse_expr("y_expr", "v")?,
             parse_expr("z_expr", "0.5 sin(u) cos(v)")?,
         ];
-        let u_range = parse_range(string_field(json, "u_range", "-3, 3"), t, &id("u_range"))?;
-        let v_range = parse_range(string_field(json, "v_range", "-3, 3"), t, &id("v_range"))?;
+        let u_range = parse_range(string_field(json, "u_range", "-3, 3"), vars, &id("u_range"))?;
+        let v_range = parse_range(string_field(json, "v_range", "-3, 3"), vars, &id("v_range"))?;
         (
             Some(exprs),
             [u_range[0], u_range[1]],
@@ -137,18 +138,18 @@ fn spec(json: &Json, t: f64, i: usize) -> Result<ObjectSpec, Diagnostic> {
         (None, [0.0; 2], [0.0; 2])
     };
     let resolution =
-        number_field(json, field("resolution"), t, &id("resolution"))?.round() as usize;
+        number_field(json, field("resolution"), vars, &id("resolution"))?.round() as usize;
     let rotate = [
-        number_field(json, field("rotate_x"), t, &id("rotate_x"))?,
-        number_field(json, field("rotate_y"), t, &id("rotate_y"))?,
-        number_field(json, field("rotate_z"), t, &id("rotate_z"))?,
+        number_field(json, field("rotate_x"), vars, &id("rotate_x"))?,
+        number_field(json, field("rotate_y"), vars, &id("rotate_y"))?,
+        number_field(json, field("rotate_z"), vars, &id("rotate_z"))?,
     ];
     Ok(ObjectSpec {
         kind,
         center,
-        size: number_field(json, field("size"), t, &id("size"))?,
-        height: number_field(json, field("height"), t, &id("height"))?,
-        tube: number_field(json, field("tube_radius"), t, &id("tube_radius"))?,
+        size: number_field(json, field("size"), vars, &id("size"))?,
+        height: number_field(json, field("height"), vars, &id("height"))?,
+        tube: number_field(json, field("tube_radius"), vars, &id("tube_radius"))?,
         color,
         color2,
         opacity,
@@ -163,13 +164,13 @@ fn spec(json: &Json, t: f64, i: usize) -> Result<ObjectSpec, Diagnostic> {
 
 /// A number parameter: a JSON number, or a string expression of `t`, clamped to the
 /// schema range like the flat parameter would be.
-fn number_field(json: &Json, field: &NumberField, t: f64, id: &str) -> Result<f32, Diagnostic> {
+fn number_field(json: &Json, field: &NumberField, vars: Vars, id: &str) -> Result<f32, Diagnostic> {
     let value = match json.get(field.id) {
         None | Some(Json::Null) => field.default,
         Some(Json::Num(n)) => *n,
-        Some(Json::Str(text)) => expr::parse(text)
+        Some(Json::Str(text)) => expr::parse(text, &vars.k)
             .map_err(|e| fail("invalid-input", format!("{id}: {e}")))?
-            .eval(0.0, 0.0, t),
+            .eval(0.0, 0.0, vars.t),
         Some(_) => field.default,
     };
     if !value.is_finite() {
@@ -497,7 +498,7 @@ mod tests {
             id: "objects".into(),
             value: ParamValue::String(text.into()),
         }];
-        parse_objects(&Params(&entries), t)
+        parse_objects(&Params(&entries), Vars { t, k: [0.0; 4] })
     }
 
     fn one(text: &str) -> ObjectSpec {
@@ -571,6 +572,30 @@ mod tests {
         assert_eq!(spec.center, vec3(0.0, 0.0, 2.0));
         assert_eq!(spec.opacity, 0.2);
         assert_eq!(spec.rotate, [30.0, 30.0, 90.0]);
+    }
+
+    #[test]
+    fn numbers_and_expressions_read_the_controls() {
+        let entries = [crate::ParamEntry {
+            id: "objects".into(),
+            value: ParamValue::String(
+                r#"[{ "object": "parametric", "center_x": "k1", "size": "1 + k2",
+                     "z_expr": "k3 u", "u_range": "0, k4" }]"#
+                    .into(),
+            ),
+        }];
+        let vars = Vars {
+            t: 0.0,
+            k: [-2.0, 0.5, 3.0, 6.0],
+        };
+        let spec = parse_objects(&Params(&entries), vars)
+            .expect("parses")
+            .remove(0);
+        assert_eq!(spec.center, vec3(-2.0, 0.0, 0.0));
+        assert_eq!(spec.size, 1.5);
+        let [_, _, z] = spec.exprs.as_ref().expect("parametric");
+        assert_eq!(z.eval(2.0, 0.0, 0.0), 6.0);
+        assert_eq!(spec.u_range, [0.0, 6.0]);
     }
 
     #[test]

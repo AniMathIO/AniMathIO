@@ -886,7 +886,7 @@ Two examples use it. Neither is shipped as a bundle:
 
 ## First-party 3D: `plugins/math-3d`
 
-`org.animathio.math-3d` (1.3.0, `api_version = "1.4.0"`) is the shipped raster-source plugin for
+`org.animathio.math-3d` (1.4.0, `api_version = "1.4.0"`) is the shipped raster-source plugin for
 3D math scenes: one or several solids or parametric surfaces sharing one depth buffer, 3D axes
 and vectors from the origin, seen through a keyframeable orbit camera. It rasterizes z-buffered
 triangles in the sandbox (Gouraud lighting with manim's default light position, two-sided
@@ -924,13 +924,25 @@ manim's conventions: z is up and the frame is 8 units tall at `zoom = 1` (like m
 | `vector_scale` | number 0..1 (1) | Scales every vector, so keyframing it 0 to 1 grows the arrows. |
 | `quality` | enum (`standard`) | `draft` (no supersampling), `standard` (2x2) or `high` (3x3 up to 1 Mpx, else 2x2). |
 | `rotate_x`, `rotate_y`, `rotate_z` | number, deg (0) | Per-object rotation about its own centre, applied X then Y then Z before translating to `center_x/y/z` (appended after `quality` in the schema; axes and vectors do not rotate). |
+| `k1`, `k2`, `k3`, `k4` | number (0) | Free controls with no effect of their own: expressions read them by name, so keyframing one animates whatever uses it. See below. |
 
 All number, colour and bool parameters are keyframeable. Expressions accept `+ - * / ^`,
-parentheses, implicit multiplication (`2u`, `0.5 sin(u)`), the constants `pi` and `e` and the
+parentheses, implicit multiplication (`2u`, `0.5 sin(u)`), the controls `k1` to `k4`, the constants `pi` and `e` and the
 functions `sin cos tan asin acos atan exp ln log sqrt abs floor`; names must be separated
 (`u*v` or `u v`, not `uv`). Range and vector components are expressions too, so `0, 2pi` and
 `cos(t), sin(t), 1` work. A syntax error, a wrong component count or an unknown colour returns an
 `invalid-input` diagnostic naming the parameter, and the clip shows as an error clip.
+
+### Keyframing through the controls
+
+Text parameters and the fields inside `objects` have no keyframe diamonds of their own. Write
+`k1`, `k2`, `k3` or `k4` where the moving number goes, then keyframe that control like any other
+number (its diamond in the inspector, or the MCP and CLI keyframe commands), with the same
+interpolation choices. For example `"center_x": "k1"` slides one object of an `objects` list,
+`"z_expr": "k2 sin(u)"` grows a surface, `u_range = "0, k3"` draws it on and `vectors =
+"k1, 1, 0"` moves a vector's tip. One control can drive several places (`"rotate_z": "90 k4"`
+on two objects turns both). A control is 0 until it is set, so dividing by one needs a value
+first.
 
 ### Several objects in one clip
 
@@ -940,8 +952,9 @@ entries carry the same per-object parameters (`object`, `size`, `height`, `tube_
 `mesh`, `rotate_x`, `rotate_y`, `rotate_z`, `x_expr`, `y_expr`, `z_expr`, `u_range`,
 `v_range`) with the same defaults, and every
 entry is optional per field. Colours are `[r, g, b, a]` byte arrays or `#rrggbb` strings, and
-numbers may be given as expressions of `t` (seconds), so `"center_z": "2 sin(t)"` moves without
-keyframes. All listed objects rasterize into one z-buffer with the clip's one camera, its axes
+numbers may be given as expressions of `t` (seconds) and the controls, so
+`"center_z": "2 sin(t)"` moves without keyframes and `"center_z": "k1"` follows keyframes on
+`k1`. All listed objects rasterize into one z-buffer with the clip's one camera, its axes
 and its vectors, so nearer surfaces occlude farther ones however the list orders them — a sphere
 inside a torus finally shows through the hole, and axis lines stop crossing objects they pass
 behind. Errors are diagnostics naming the entry: `objects[1].z_expr: ...`. At most 16 objects
@@ -959,7 +972,8 @@ For example, axes plus a sphere inside a torus in one clip:
 Translucent surfaces are still drawn without sorting: overlapping `opacity < 1` surfaces blend
 in draw order, not depth order, so their layering can look wrong (an opaque nearest surface
 always wins, and depth-tested lines and vectors blend correctly against it). Per-object fields
-do not appear in the inspector keyframe column; animate them through `t` expressions instead.
+do not appear in the inspector keyframe column; animate them through `t` expressions or the
+controls above.
 The single-object parameters are ignored while `objects` is non-empty (the inspector hides
 them); deleting the list brings them back.
 
@@ -1524,8 +1538,9 @@ still declares the older minor and keeps loading on a 1.2 host. LaTeX selects
 `source-plugin`. Plugin versions: animations 1.2.0, audio-basic 1.2.0, effects-basic 1.1.0
 (the clipped slide), graph 1.5.0, import-manim 1.1.0 (on-screen 3D mobjects grouped into one
 shared-depth clip), latex 1.3.0 (per-path inline color,
-normalized sizing, strict validation and preserved glyph holes), math-3d 1.3.0 (several objects
-in one shared depth buffer, opt-in axis tick labels, per-object `rotate_x`/`rotate_y`/`rotate_z`), shapes 1.1.0, text 1.4.1
+normalized sizing, strict validation and preserved glyph holes), math-3d 1.4.0 (several objects
+in one shared depth buffer, opt-in axis tick labels, per-object `rotate_x`/`rotate_y`/`rotate_z`,
+keyframeable `k1`..`k4` controls), shapes 1.1.0, text 1.4.1
 (per-character slide, weighted and Inter text, word highlight that keeps the spaces), trap 1.0.0
 and the examples 1.0.0. The frozen 1.0
 fixture and the explicit 0.2.x adapter retain older binaries; 0.1 packages are rejected.

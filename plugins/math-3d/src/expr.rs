@@ -1,6 +1,18 @@
 //! Expressions for parametric surfaces: `+ - * / ^`, parentheses, the variables
-//! `u`, `v` and `t` (seconds), the constants `pi` and `e`, and the functions
-//! `sin cos tan asin acos atan exp ln log sqrt abs floor`.
+//! `u`, `v` and `t` (seconds), the keyframeable controls `k1` to `k4`, the constants `pi`
+//! and `e`, and the functions `sin cos tan asin acos atan exp ln log sqrt abs floor`.
+
+/// How many `k` controls expressions can read.
+pub const CONTROLS: usize = 4;
+
+/// What one frame gives every expression besides the surface coordinates.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Vars {
+    /// Clip time in seconds.
+    pub t: f64,
+    /// The values of `k1` to `k4` at this frame.
+    pub k: [f64; CONTROLS],
+}
 
 /// Deepest nesting the parser accepts, so hostile input cannot exhaust the stack.
 const MAX_DEPTH: usize = 64;
@@ -85,7 +97,8 @@ enum Token {
     RParen,
 }
 
-fn tokenize(input: &str) -> Result<Vec<Token>, String> {
+/// The controls are constant within a frame, so they become numbers right here.
+fn tokenize(input: &str, controls: &[f64; CONTROLS]) -> Result<Vec<Token>, String> {
     let bytes = input.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -115,6 +128,13 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                     .parse::<f64>()
                     .map_err(|_| format!("invalid number `{text}`"))?;
                 tokens.push(Token::Num(value));
+            }
+            b'k' | b'K'
+                if matches!(bytes.get(i + 1), Some(b'1'..=b'4'))
+                    && !matches!(bytes.get(i + 2), Some(b'0'..=b'9' | b'.')) =>
+            {
+                tokens.push(Token::Num(controls[usize::from(bytes[i + 1] - b'1')]));
+                i += 2;
             }
             b'a'..=b'z' | b'A'..=b'Z' => {
                 let start = i;
@@ -272,12 +292,13 @@ impl Parser {
     }
 }
 
-pub fn parse(input: &str) -> Result<Expr, String> {
+/// Parse one expression for a frame whose `k1` to `k4` are `controls`.
+pub fn parse(input: &str, controls: &[f64; CONTROLS]) -> Result<Expr, String> {
     if input.len() > MAX_LEN {
         return Err(format!("expression is longer than {MAX_LEN} bytes"));
     }
     let mut parser = Parser {
-        tokens: tokenize(input)?,
+        tokens: tokenize(input, controls)?,
         pos: 0,
         depth: 0,
     };
@@ -292,8 +313,28 @@ pub fn parse(input: &str) -> Result<Expr, String> {
 mod tests {
     use super::*;
 
+    const K: [f64; CONTROLS] = [-2.0, 3.0, 0.5, 10.0];
+
+    fn parse(text: &str) -> Result<Expr, String> {
+        super::parse(text, &K)
+    }
+
     fn eval(text: &str, u: f64, v: f64) -> f64 {
         parse(text).unwrap().eval(u, v, 0.5)
+    }
+
+    #[test]
+    fn controls_read_their_values_like_variables() {
+        assert_eq!(eval("k1", 0.0, 0.0), -2.0);
+        assert_eq!(eval("K2 + k3 + k4", 0.0, 0.0), 13.5);
+        // A negative control is one value, not a textual minus sign.
+        assert_eq!(eval("k1^2", 0.0, 0.0), 4.0);
+        assert_eq!(eval("-k1", 0.0, 0.0), 2.0);
+        assert_eq!(eval("2k2 u", 2.0, 0.0), 12.0);
+        assert_eq!(eval("u k1", 3.0, 0.0), -6.0);
+        for bad in ["k", "k0", "k5", "k12", "k1.5", "uk1", "kk1"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

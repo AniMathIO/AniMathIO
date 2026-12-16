@@ -22,7 +22,7 @@ use std::f32::consts::{PI, TAU};
 use animathio::plugin::host;
 use animathio::plugin::types::*;
 use exports::animathio::plugin::raster_source::{Guest as RasterSource, RasterFrame};
-use expr::Expr;
+use expr::{Expr, Vars};
 use objects::ObjectSpec;
 use raster::{vec3, Camera, Canvas, Edge, Projected, Rgba, Vec3, Vertex};
 
@@ -71,6 +71,11 @@ const OBJECTS: [&str; 7] = [
     "parametric",
 ];
 const QUALITIES: [&str; 3] = ["draft", "standard", "high"];
+
+/// The free keyframeable numbers expressions read as `k1` to `k4`: they give timeline
+/// keyframes to anything written as an expression (per-object fields, ranges, vectors).
+const CONTROL_IDS: [&str; expr::CONTROLS] = ["k1", "k2", "k3", "k4"];
+const CONTROL_LIMIT: f64 = 10_000.0;
 
 /// A per-object number parameter: one definition shared by the manifest schema and the
 /// `objects` JSON parsing, so both clamp and default the same way.
@@ -190,6 +195,18 @@ fn number(id: &str, label: &str, min: f64, max: f64, default: f64, step: f64) ->
     }
 }
 
+fn control(index: usize) -> ParamSpec {
+    let id = CONTROL_IDS[index];
+    number(
+        id,
+        &format!("Control {id}"),
+        -CONTROL_LIMIT,
+        CONTROL_LIMIT,
+        0.0,
+        0.1,
+    )
+}
+
 fn color(id: &str, label: &str, default: Color) -> ParamSpec {
     ParamSpec {
         id: id.into(),
@@ -240,7 +257,7 @@ impl Guest for Math3d {
         let unit = |id: &str, unit: &str| (format!("param.{id}.unit"), unit.to_owned());
         Manifest {
             name: "Math 3D".into(),
-            version: "1.3.0".into(),
+            version: "1.4.0".into(),
             description: "3D math scenes: parametric surfaces and solids, 3D axes and vectors, \
                           keyframeable orbit camera"
                 .into(),
@@ -300,6 +317,11 @@ impl Guest for Math3d {
                 object_number("rotate_x"),
                 object_number("rotate_y"),
                 object_number("rotate_z"),
+                // Free controls for expressions, appended for the same reason.
+                control(0),
+                control(1),
+                control(2),
+                control(3),
             ],
         }
     }
@@ -308,11 +330,11 @@ impl Guest for Math3d {
 // ---------------------------------------------------------------------------
 // Parsing helpers for the string parameters
 
-/// `"a, b"` or `"a, b, step"`, each an expression of `t`.
-fn parse_range(text: &str, t: f64, id: &str) -> Result<Vec<f64>, Diagnostic> {
+/// `"a, b"` or `"a, b, step"`, each an expression of `t` and the controls.
+fn parse_range(text: &str, vars: Vars, id: &str) -> Result<Vec<f64>, Diagnostic> {
     let values = text
         .split(',')
-        .map(|part| expr::parse(part.trim()).map(|e| e.eval(0.0, 0.0, t)))
+        .map(|part| expr::parse(part.trim(), &vars.k).map(|e| e.eval(0.0, 0.0, vars.t)))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| fail("invalid-input", format!("{id}: {e}")))?;
     if !(2..=3).contains(&values.len()) || values.iter().any(|v| !v.is_finite()) {
@@ -339,8 +361,8 @@ fn parse_hex_color(text: &str) -> Option<Color> {
     }
 }
 
-/// `"x, y, z [#rrggbb]; ..."`: components are expressions of `t`.
-fn parse_vectors(text: &str, t: f64, default: Color) -> Result<Vec<(Vec3, Color)>, Diagnostic> {
+/// `"x, y, z [#rrggbb]; ..."`: components are expressions of `t` and the controls.
+fn parse_vectors(text: &str, vars: Vars, default: Color) -> Result<Vec<(Vec3, Color)>, Diagnostic> {
     let mut vectors = Vec::new();
     for item in text.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         if vectors.len() == MAX_VECTORS {
@@ -360,7 +382,7 @@ fn parse_vectors(text: &str, t: f64, default: Color) -> Result<Vec<(Vec3, Color)
         };
         let c = coords
             .split(',')
-            .map(|part| expr::parse(part.trim()).map(|e| e.eval(0.0, 0.0, t) as f32))
+            .map(|part| expr::parse(part.trim(), &vars.k).map(|e| e.eval(0.0, 0.0, vars.t) as f32))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| fail("invalid-input", format!("vectors: {e}")))?;
         let [x, y, z] = c[..] else {
@@ -828,7 +850,7 @@ fn object_patches<'a>(spec: &'a ObjectSpec, t: f64) -> Vec<Patch<'a>> {
 /// exactly this way.
 fn legacy_object_spec(
     params: &Params,
-    t: f64,
+    vars: Vars,
     colors: [Rgba; 2],
     resolution: usize,
     mesh: bool,
@@ -848,8 +870,8 @@ fn legacy_object_spec(
         .find(|o| *o == name)
         .ok_or_else(|| fail("invalid-input", format!("object: unknown `{name}`")))?;
     let (exprs, u_range, v_range) = if kind == "parametric" {
-        let u_range = parse_range(params.text("u_range", "-3, 3"), t, "u_range")?;
-        let v_range = parse_range(params.text("v_range", "-3, 3"), t, "v_range")?;
+        let u_range = parse_range(params.text("u_range", "-3, 3"), vars, "u_range")?;
+        let v_range = parse_range(params.text("v_range", "-3, 3"), vars, "v_range")?;
         (
             exprs.clone(),
             [u_range[0], u_range[1]],
@@ -1053,7 +1075,7 @@ fn flatten_paths(paths: &[Vec<PathVerb>], tol: f32) -> LabelGlyph {
 }
 
 /// Draws the three axes with their ticks; returns how many ticks it drew.
-fn draw_axes(scene: &mut Scene, params: &Params, t: f64) -> Result<usize, Diagnostic> {
+fn draw_axes(scene: &mut Scene, params: &Params, vars: Vars) -> Result<usize, Diagnostic> {
     let color = rgba(params.color("axis_color", AXIS_COLOR), 1.0);
     let show_labels = params.flag("axis_labels", false) && color.a > 0.0;
     let mut labels = show_labels.then(LabelCache::default);
@@ -1087,7 +1109,7 @@ fn draw_axes(scene: &mut Scene, params: &Params, t: f64) -> Result<usize, Diagno
         ),
     ];
     for (id, default, dir, across, perp_sign) in axes {
-        let range = parse_range(params.text(id, default), t, id)?;
+        let range = parse_range(params.text(id, default), vars, id)?;
         let (min, max) = (range[0].min(range[1]), range[0].max(range[1]));
         let step = range.get(2).copied().unwrap_or(1.0).abs();
         scene.arrow(dir * min as f32, dir * max as f32, 2.0, 0.25, color);
@@ -1176,6 +1198,10 @@ impl RasterSource for Math3d {
             });
         }
         let t = time_ticks as f64 / TICKS_PER_SECOND;
+        let vars = Vars {
+            t,
+            k: CONTROL_IDS.map(|id| params.number(id, 0.0, -CONTROL_LIMIT, CONTROL_LIMIT)),
+        };
         let pixels = u64::from(width) * u64::from(height);
         // Supersampling is bounded by the sandbox's per-pixel memory allowance.
         let samples = match params.text("quality", "standard") {
@@ -1186,10 +1212,10 @@ impl RasterSource for Math3d {
 
         // Parse the object descriptions first, so a typo is a clean diagnostic before
         // anything draws: the optional `objects` list, else the flat parameters.
-        let specs = objects::parse_objects(&params, t)?;
+        let specs = objects::parse_objects(&params, vars)?;
         let legacy_exprs = if specs.is_empty() && params.text("object", "sphere") == "parametric" {
             let parse = |id: &str, default: &str| {
-                expr::parse(params.text(id, default))
+                expr::parse(params.text(id, default), &vars.k)
                     .map_err(|e| fail("invalid-input", format!("{id}: {e}")))
             };
             Some([
@@ -1229,7 +1255,7 @@ impl RasterSource for Math3d {
         };
 
         if params.flag("axes", true) {
-            draw_axes(&mut scene, &params, t)?;
+            draw_axes(&mut scene, &params, vars)?;
         }
         let opacity = params.number("opacity", 1.0, 0.0, 1.0) as f32;
         let checker = params.flag("checkerboard", true);
@@ -1246,7 +1272,7 @@ impl RasterSource for Math3d {
             // `objects` existed still renders.
             let spec = legacy_object_spec(
                 &params,
-                t,
+                vars,
                 [first, second],
                 resolution,
                 mesh,
@@ -1271,7 +1297,7 @@ impl RasterSource for Math3d {
         }
         let grow = params.number("vector_scale", 1.0, 0.0, 1.0) as f32;
         let vector_color = params.color("vector_color", VECTOR_COLOR);
-        for (v, c) in parse_vectors(params.text("vectors", ""), t, vector_color)? {
+        for (v, c) in parse_vectors(params.text("vectors", ""), vars, vector_color)? {
             scene.arrow(Vec3::default(), v * grow, 3.0, 0.25, rgba(c, 1.0));
         }
 
@@ -1345,7 +1371,7 @@ mod tests {
         let start = std::time::Instant::now();
         let params = axis_ranges("-1000000000, 1, 1", "-0.5, 0.5, 1", "-0.5, 0.5, 1");
         let mut scene = axes_scene();
-        let drawn = draw_axes(&mut scene, &Params(&params), 0.0).expect("axes draw");
+        let drawn = draw_axes(&mut scene, &Params(&params), Vars::default()).expect("axes draw");
         assert!(drawn > 0, "huge range drew no ticks");
         assert!(
             drawn <= MAX_TICKS_VISITS,
@@ -1370,7 +1396,7 @@ mod tests {
             "-0.5, 0.5, 1",
         );
         let mut scene = axes_scene();
-        let drawn = draw_axes(&mut scene, &Params(&params), 0.0).expect("axes draw");
+        let drawn = draw_axes(&mut scene, &Params(&params), Vars::default()).expect("axes draw");
         assert!(
             drawn <= MAX_TICKS_VISITS,
             "degenerate range drew {drawn} ticks, limit is {MAX_TICKS_VISITS}"
@@ -1381,7 +1407,7 @@ mod tests {
     fn default_axis_range_tick_count_is_unchanged() {
         let params = axis_ranges("-4, 4, 1", "-4, 4, 1", "-3, 3, 1");
         let mut scene = axes_scene();
-        let drawn = draw_axes(&mut scene, &Params(&params), 0.0).expect("axes draw");
+        let drawn = draw_axes(&mut scene, &Params(&params), Vars::default()).expect("axes draw");
         // 7 x-ticks + 7 y-ticks + 5 z-ticks: origins and arrow tips get none.
         assert_eq!(drawn, 19);
     }
