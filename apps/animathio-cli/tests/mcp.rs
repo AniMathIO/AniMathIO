@@ -5,6 +5,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::OnceLock,
 };
 
 use serde_json::{Value, json};
@@ -271,7 +272,14 @@ fn empty_project(dir: &Path) -> std::path::PathBuf {
     path
 }
 
+/// Builds the first-party plugins once for this test binary: tests run in parallel, and a second build would rewrite the
+/// packages while another test loads them.
 fn build_plugins() -> Option<std::path::PathBuf> {
+    static PLUGINS: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    PLUGINS.get_or_init(build_plugins_now).clone()
+}
+
+fn build_plugins_now() -> Option<std::path::PathBuf> {
     let targets = Command::new("rustup")
         .args(["target", "list", "--installed"])
         .output();
