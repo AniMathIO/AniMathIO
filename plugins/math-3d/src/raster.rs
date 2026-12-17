@@ -581,8 +581,14 @@ fn over(src: Rgba, dst: [u8; 4]) -> [u8; 4] {
     ]
 }
 
+/// Same as `(value * 255.0).round().clamp(0.0, 255.0) as u8`. WebAssembly has no
+/// instruction for `round`, and this runs four times per drawn pixel, where a function call
+/// uses up the sandbox's work limit.
 fn to_byte(value: f32) -> u8 {
-    (value * 255.0).round().clamp(0.0, 255.0) as u8
+    let value = value * 255.0;
+    let whole = (value as u32).min(255);
+    let up = value - whole as f32 >= 0.5;
+    (whole + u32::from(up)).min(255) as u8
 }
 
 #[cfg(test)]
@@ -668,6 +674,24 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn to_byte_rounds_like_f32_round() {
+        let reference = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
+        // Every 97th bit pattern covers all exponents, both signs, infinities and NaN.
+        for bits in (0..=u32::MAX).step_by(97) {
+            let value = f32::from_bits(bits);
+            assert_eq!(to_byte(value), reference(value), "{value:e}");
+        }
+        // And every value near the 255 places where the rounding changes.
+        for step in 0..255 {
+            let middle = ((step as f32 + 0.5) / 255.0).to_bits();
+            for bits in middle - 64..=middle + 64 {
+                let value = f32::from_bits(bits);
+                assert_eq!(to_byte(value), reference(value), "{value:e}");
+            }
+        }
     }
 
     #[test]
