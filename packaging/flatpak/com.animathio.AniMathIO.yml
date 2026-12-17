@@ -23,14 +23,14 @@ modules:
       append-path: /usr/lib/sdk/rust-stable/bin
     build-commands:
       # The SDK is read-only. Overlay its sysroot with writable WASI libraries.
-      - test "$(rustc --version | cut -d' ' -f2)" = 1.98.0
+      - test "$(rustc --version | cut -d' ' -f2)" = 1.100.1
       - mkdir -p /app/rust/lib/rustlib
       - ln -s /usr/lib/sdk/rust-stable/lib/rustlib/$(rustc -vV | sed -n 's/^host. //p') /app/rust/lib/rustlib/
       - ./install.sh --prefix=/app/rust --disable-ldconfig
     sources:
       - type: archive
-        url: https://static.rust-lang.org/dist/2026-08-20/rust-std-1.98.0-wasm32-wasip2.tar.xz
-        sha256: c54e91aa066465963064ea69edc0bebb243eea357e36d4488bcfa2686f8cc538
+        url: https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-wasm32-wasip2.tar.xz
+        sha256: 02c3a3669db66716b1b0eb2b2c713f3e120cd606b3132b156dc5e3159030b1b8
     cleanup: ['*']
   - name: animathio
     buildsystem: simple
@@ -60,7 +60,3 @@ modules:
         path: ../..
         skip: [.git, target, .flatpak-builder, build-dir]
       - cargo-sources.json
-      # GPUI Kit 0.13 pins GPUI 0.3.16, which uses DropGuard and trim_prefix (stable in Rust 1.100).
-      # Apply after extracting the checked registry archives. Remove when the SDK reaches Rust 1.100.
-      - type: patch
-        path: gpui-0.3.16-rust-1.98.patch
