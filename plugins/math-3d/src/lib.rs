@@ -447,15 +447,134 @@ fn rgba(c: Color, opacity: f32) -> Rgba {
     }
 }
 
+/// The sampled grid of one patch. Triangles and grid lines are numbered from 0 in drawing
+/// order (both triangles of each cell, then the lines along u, then those along v), so a
+/// waiting translucent piece is only a number, not a copy of its vertices.
+struct Sheet {
+    nu: usize,
+    nv: usize,
+    colors: [Rgba; 2],
+    lit: bool,
+    points: Vec<Vec3>,
+    normals: Vec<Vec3>,
+    projected: Vec<Option<Projected>>,
+    /// Number of this sheet's first piece among all queued sheets.
+    first: u32,
+}
+
+/// One piece of a [`Sheet`], as indices into its grid.
+enum Piece {
+    Triangle([usize; 3], Rgba),
+    Line(usize, usize),
+}
+
+impl Sheet {
+    fn index(&self, i: usize, j: usize) -> usize {
+        j * (self.nu + 1) + i
+    }
+
+    /// The first number of the lines along u, the first of those along v, and the total.
+    fn counts(&self) -> [usize; 3] {
+        let triangles = self.nu * self.nv * 2;
+        let along_u = triangles + self.nu * (self.nv + 1);
+        [triangles, along_u, along_u + self.nv * (self.nu + 1)]
+    }
+
+    fn piece(&self, number: usize) -> Piece {
+        let [triangles, along_u, _] = self.counts();
+        if number < triangles {
+            let (i, j) = (number / 2 % self.nu, number / 2 / self.nu);
+            let (a, c) = (self.index(i, j), self.index(i + 1, j + 1));
+            let tri = if number.is_multiple_of(2) {
+                [a, self.index(i + 1, j), c]
+            } else {
+                [a, c, self.index(i, j + 1)]
+            };
+            Piece::Triangle(tri, self.colors[(i + j) % 2])
+        } else if number < along_u {
+            let k = number - triangles;
+            let a = self.index(k % self.nu, k / self.nu);
+            Piece::Line(a, a + 1)
+        } else {
+            let k = number - along_u;
+            let (i, j) = (k / self.nv, k % self.nv);
+            Piece::Line(self.index(i, j), self.index(i, j + 1))
+        }
+    }
+
+    /// Where a triangle sorts among translucent pieces (larger is nearer), or `None` for
+    /// one that is not drawn: behind the camera or without an area.
+    fn triangle_key(&self, tri: [usize; 3]) -> Option<f32> {
+        let [pa, pb, pc] = tri.map(|k| self.projected[k]);
+        let [a, b, c] = tri.map(|k| self.points[k]);
+        if !((b - a).cross(c - a).length() > 1e-12) {
+            return None;
+        }
+        Some((pa?.key + pb?.key + pc?.key) / 3.0)
+    }
+
+    /// The lit vertices of a triangle, or `None` for one that is not drawn.
+    fn triangle(&self, tri: [usize; 3], color: Rgba, light: &Light) -> Option<[Vertex; 3]> {
+        self.triangle_key(tri)?;
+        let [a, b, c] = tri.map(|k| self.points[k]);
+        let face = (b - a).cross(c - a);
+        // Light the side the camera sees: two-sided surfaces.
+        let centroid = (a + b + c) * (1.0 / 3.0);
+        let facing = if face.dot(light.eye - centroid) >= 0.0 {
+            face.normalized()
+        } else {
+            face.normalized() * -1.0
+        };
+        let vertex = |k: usize| {
+            let color = if self.lit {
+                let n = self.normals[k];
+                let n = if n.dot(facing) < 0.0 { n * -1.0 } else { n };
+                let n = if n.length() > 0.5 { n } else { facing };
+                light.shade(self.points[k], n, color)
+            } else {
+                color
+            };
+            Some(Vertex {
+                p: self.projected[k]?,
+                color,
+            })
+        };
+        Some([vertex(tri[0])?, vertex(tri[1])?, vertex(tri[2])?])
+    }
+}
+
+/// A translucent piece waiting for [`Scene::blend_layers`].
+struct Layer {
+    /// Where it sorts; larger is nearer.
+    key: f32,
+    /// Its number over all `Scene::sheets`.
+    number: u32,
+}
+
 struct Scene {
     canvas: Canvas,
     camera: Camera,
     light: Light,
     /// One output pixel in supersampled pixels.
     px: f32,
+    /// Patches with translucent pieces, and those pieces in queueing order. A clip may
+    /// queue over a million pieces in a small frame's memory, so each stays tiny.
+    sheets: Vec<Sheet>,
+    layers: Vec<Layer>,
 }
 
 impl Scene {
+    fn new(canvas: Canvas, camera: Camera, light: Light, px: f32) -> Scene {
+        Scene {
+            canvas,
+            camera,
+            light,
+            px,
+            sheets: Vec::new(),
+            layers: Vec::new(),
+        }
+    }
+
     fn patch(&mut self, patch: &Patch) {
         let (nu, nv) = (patch.nu, patch.nv);
         let du = (patch.u.1 - patch.u.0) / nu as f32;
@@ -474,132 +593,108 @@ impl Scene {
                 });
             }
         }
-        let index = |i: usize, j: usize| j * (nu + 1) + i;
-        let projected: Vec<_> = points.iter().map(|p| self.camera.project(*p)).collect();
-        // A translucent patch is queued and blended back to front; `cells` keeps the
-        // nearest depth of each cell, which its grid lines must not sort behind.
-        let translucent = patch.colors.iter().any(|c| c.a < 1.0);
-        let mut cells = Vec::new();
-        for j in 0..nv {
-            for i in 0..nu {
-                let color = patch.colors[(i + j) % 2];
-                let quad = [
-                    index(i, j),
-                    index(i + 1, j),
-                    index(i + 1, j + 1),
-                    index(i, j + 1),
-                ];
-                let mut nearest = 0.0_f32;
-                for tri in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
-                    let key = self.lit_triangle(
-                        &points,
-                        &normals,
-                        &projected,
-                        tri,
-                        color,
-                        patch.lit,
-                        translucent,
-                    );
-                    nearest = nearest.max(key.unwrap_or(0.0));
+        let projected = points.iter().map(|p| self.camera.project(*p)).collect();
+        let sheet = Sheet {
+            nu,
+            nv,
+            colors: patch.colors,
+            lit: patch.lit,
+            points,
+            normals,
+            projected,
+            first: self
+                .sheets
+                .last()
+                .map_or(0, |s| s.first + s.counts()[2] as u32),
+        };
+        if patch.colors.iter().any(|c| c.a < 1.0) {
+            self.queue(sheet, patch.mesh);
+            return;
+        }
+        let [triangles, _, all] = sheet.counts();
+        for number in 0..if patch.mesh { all } else { triangles } {
+            self.draw(&sheet, number, false);
+        }
+    }
+
+    /// Hold back the pieces of a translucent patch until everything opaque is drawn.
+    fn queue(&mut self, sheet: Sheet, mesh: bool) {
+        let (nu, nv) = (sheet.nu, sheet.nv);
+        let [triangles, along_u, all] = sheet.counts();
+        self.layers.reserve(if mesh { all } else { triangles });
+        // The nearest depth of each cell, which its grid lines must not sort behind.
+        let mut cells = vec![0.0_f32; nu * nv];
+        for number in 0..if mesh { all } else { triangles } {
+            let key = match sheet.piece(number) {
+                Piece::Triangle(tri, _) => {
+                    let key = sheet.triangle_key(tri);
+                    let nearest = &mut cells[number / 2];
+                    *nearest = nearest.max(key.unwrap_or(0.0));
+                    key
                 }
-                if translucent {
-                    cells.push(nearest);
+                Piece::Line(a, b) => {
+                    let (i, j) = (a % (nu + 1), a / (nu + 1));
+                    // 0 (farthest) outside the grid.
+                    let cell = |i: usize, j: usize| {
+                        if i < nu && j < nv {
+                            cells[j * nu + i]
+                        } else {
+                            0.0
+                        }
+                    };
+                    let other = if number < along_u {
+                        j.checked_sub(1).map(|j| cell(i, j))
+                    } else {
+                        i.checked_sub(1).map(|i| cell(i, j))
+                    };
+                    let beside = cell(i, j).max(other.unwrap_or(0.0));
+                    sheet.projected[a]
+                        .zip(sheet.projected[b])
+                        .map(|(a, b)| beside.max((a.key + b.key) * 0.5 * (1.0 + MESH_BIAS)))
                 }
+            };
+            if let Some(key) = key {
+                self.layers.push(Layer {
+                    key,
+                    number: sheet.first + number as u32,
+                });
             }
         }
-        if patch.mesh {
-            let width = self.px;
-            // 0 (farthest) outside the grid and for opaque patches, which keep no cells.
-            let cell = |i: usize, j: usize| {
-                if i < nu && j < nv {
-                    cells.get(j * nu + i).copied().unwrap_or(0.0)
-                } else {
-                    0.0
-                }
-            };
-            let mut edge = |a: usize, b: usize, beside: f32| {
-                if let (Some(pa), Some(pb)) = (projected[a], projected[b]) {
+        self.sheets.push(sheet);
+    }
+
+    /// Draw one piece of a patch. Translucent surfaces do not write depth, but grid lines
+    /// do, so two lines over one pixel blend once.
+    fn draw(&mut self, sheet: &Sheet, number: usize, translucent: bool) {
+        match sheet.piece(number) {
+            Piece::Triangle(tri, color) => {
+                if let Some([a, b, c]) = sheet.triangle(tri, color, &self.light) {
                     if translucent {
-                        let middle = (pa.key + pb.key) * 0.5 * (1.0 + MESH_BIAS);
-                        let key = beside.max(middle);
-                        self.canvas
-                            .translucent_line(pa, pb, width, MESH, MESH_BIAS, key);
+                        self.canvas.translucent_triangle([a, b, c]);
                     } else {
-                        self.canvas.line(pa, pb, width, MESH, MESH_BIAS);
+                        self.canvas.triangle(a, b, c, 0.0);
                     }
                 }
-            };
-            for j in 0..=nv {
-                for i in 0..nu {
-                    let above = if j > 0 { cell(i, j - 1) } else { 0.0 };
-                    edge(index(i, j), index(i + 1, j), cell(i, j).max(above));
-                }
             }
-            for i in 0..=nu {
-                for j in 0..nv {
-                    let left = if i > 0 { cell(i - 1, j) } else { 0.0 };
-                    edge(index(i, j), index(i, j + 1), cell(i, j).max(left));
+            Piece::Line(a, b) => {
+                if let (Some(a), Some(b)) = (sheet.projected[a], sheet.projected[b]) {
+                    self.canvas.line(a, b, self.px, MESH, MESH_BIAS);
                 }
             }
         }
     }
 
-    /// Draw (or queue) one triangle of a patch; returns its depth key when it has one.
-    #[allow(clippy::too_many_arguments)]
-    fn lit_triangle(
-        &mut self,
-        points: &[Vec3],
-        normals: &[Vec3],
-        projected: &[Option<Projected>],
-        tri: [usize; 3],
-        color: Rgba,
-        lit: bool,
-        translucent: bool,
-    ) -> Option<f32> {
-        let (Some(pa), Some(pb), Some(pc)) =
-            (projected[tri[0]], projected[tri[1]], projected[tri[2]])
-        else {
-            return None;
-        };
-        let (a, b, c) = (points[tri[0]], points[tri[1]], points[tri[2]]);
-        let face = (b - a).cross(c - a);
-        if !(face.length() > 1e-12) {
-            return None;
+    /// Draw the queued translucent pieces back to front (equal keys in queueing order)
+    /// over everything opaque, so the result does not depend on the order objects were
+    /// given in. Triangles sort as a whole: intersecting ones are not split.
+    fn blend_layers(&mut self) {
+        let sheets = std::mem::take(&mut self.sheets);
+        let mut layers = std::mem::take(&mut self.layers);
+        layers.sort_unstable_by(|a, b| a.key.total_cmp(&b.key).then(a.number.cmp(&b.number)));
+        for layer in layers {
+            let sheet = &sheets[sheets.partition_point(|s| s.first <= layer.number) - 1];
+            self.draw(sheet, (layer.number - sheet.first) as usize, true);
         }
-        // Light the side the camera sees: two-sided surfaces.
-        let centroid = (a + b + c) * (1.0 / 3.0);
-        let facing = if face.dot(self.light.eye - centroid) >= 0.0 {
-            face.normalized()
-        } else {
-            face.normalized() * -1.0
-        };
-        let shade = |p: Vec3, n: Vec3| {
-            if !lit {
-                return color;
-            }
-            let n = if n.dot(facing) < 0.0 { n * -1.0 } else { n };
-            let n = if n.length() > 0.5 { n } else { facing };
-            self.light.shade(p, n, color)
-        };
-        let va = Vertex {
-            p: pa,
-            color: shade(a, normals[tri[0]]),
-        };
-        let vb = Vertex {
-            p: pb,
-            color: shade(b, normals[tri[1]]),
-        };
-        let vc = Vertex {
-            p: pc,
-            color: shade(c, normals[tri[2]]),
-        };
-        let key = (pa.key + pb.key + pc.key) / 3.0;
-        if translucent {
-            self.canvas.translucent_triangle([va, vb, vc], key);
-        } else {
-            self.canvas.triangle(va, vb, vc, 0.0);
-        }
-        Some(key)
     }
 
     /// A depth-tested 3D segment `width` output pixels wide.
@@ -1293,12 +1388,7 @@ impl RasterSource for Math3d {
             dir: vec3(-7.0, -9.0, 10.0).normalized(),
             eye: camera.toward() * focal,
         };
-        let mut scene = Scene {
-            canvas,
-            camera,
-            light,
-            px: samples as f32,
-        };
+        let mut scene = Scene::new(canvas, camera, light, samples as f32);
 
         if params.flag("axes", true) {
             draw_axes(&mut scene, &params, vars)?;
@@ -1346,7 +1436,7 @@ impl RasterSource for Math3d {
         for (v, c) in parse_vectors(params.text("vectors", ""), vars, vector_color)? {
             scene.arrow(Vec3::default(), v * grow, 3.0, 0.25, rgba(c, 1.0));
         }
-        scene.canvas.blend_layers();
+        scene.blend_layers();
 
         Ok(RasterFrame {
             width,
@@ -1389,12 +1479,7 @@ mod tests {
             dir: vec3(-7.0, -9.0, 10.0).normalized(),
             eye: camera.toward() * 20.0,
         };
-        Scene {
-            canvas,
-            camera,
-            light,
-            px: 1.0,
-        }
+        Scene::new(canvas, camera, light, 1.0)
     }
 
     /// Axis ranges for a `Params`; note the expression language has no `1e9`

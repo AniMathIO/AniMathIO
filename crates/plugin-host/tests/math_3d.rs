@@ -282,6 +282,21 @@ fn translucent_surfaces_blend_by_depth_whatever_the_list_order() {
 }
 
 #[test]
+fn many_translucent_objects_fit_the_memory_of_a_small_frame() {
+    let mut host = test_support::host();
+    // Over 500,000 translucent triangles and grid lines wait to be sorted.
+    let sphere = json!({ "object": "sphere", "opacity": 0.5, "resolution": 96 });
+    let size = (640, 480);
+    let pixels = frame(
+        &mut host,
+        with_objects(&json!({ "axes": false }), &json!(vec![sphere; 5])),
+        0,
+        size,
+    );
+    assert!(center_pixel(&pixels, size)[3] > 200);
+}
+
+#[test]
 fn bad_parameters_are_diagnostics_and_error_clips() {
     let mut host = test_support::host();
     for (value, needle) in [

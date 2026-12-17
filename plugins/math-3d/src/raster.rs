@@ -1,6 +1,6 @@
 //! A small deterministic software rasterizer: perspective orbit camera, z-buffered
-//! triangles with Gouraud lighting, depth-tested lines, translucent layers blended back to
-//! front, supersampled and resolved to straight-alpha RGBA8. Everything is `f32` arithmetic inside the sandbox, so the
+//! triangles with Gouraud lighting, depth-tested lines, supersampled and resolved to
+//! straight-alpha RGBA8. Everything is `f32` arithmetic inside the sandbox, so the
 //! same parameters give the same bytes on every host.
 
 use std::ops::{Add, Mul, Sub};
@@ -178,19 +178,6 @@ pub struct Canvas {
     depth: Vec<f32>,
     /// Inclusive-exclusive `[min_x, min_y, max_x, max_y]` bounding box of written subpixels.
     dirty: [usize; 4],
-    /// Translucent triangles waiting for [`Canvas::blend_layers`].
-    layers: Vec<Layer>,
-}
-
-/// A translucent triangle held back until everything opaque is drawn.
-struct Layer {
-    vertices: [Vertex; 3],
-    bias: f32,
-    /// Where it sorts among the layers; larger is nearer.
-    key: f32,
-    /// Grid lines write depth, so two lines over one pixel blend once. Surfaces do not,
-    /// so a surface behind another always shows through.
-    write_depth: bool,
 }
 
 /// A directed line segment in reference glyph coordinates (y down).
@@ -219,7 +206,6 @@ impl Canvas {
             color: vec![[0; 4]; w * h],
             depth: vec![0.0; w * h],
             dirty: [w, h, 0, 0],
-            layers: Vec::new(),
         }
     }
 
@@ -245,53 +231,10 @@ impl Canvas {
         self.fill(a, b, c, bias, true);
     }
 
-    /// Queue a translucent surface triangle, sorted among the layers at `key`.
-    pub fn translucent_triangle(&mut self, vertices: [Vertex; 3], key: f32) {
-        self.layers.push(Layer {
-            vertices,
-            bias: 0.0,
-            key,
-            write_depth: false,
-        });
-    }
-
-    /// Queue a line lying on a translucent surface; `key` must not be farther than the
-    /// triangles it borders, so it blends on top of them.
-    pub fn translucent_line(
-        &mut self,
-        a: Projected,
-        b: Projected,
-        width: f32,
-        color: Rgba,
-        bias: f32,
-        key: f32,
-    ) {
-        for vertices in line_quad(a, b, width, color).into_iter().flatten() {
-            self.layers.push(Layer {
-                vertices,
-                bias,
-                key,
-                write_depth: true,
-            });
-        }
-    }
-
-    /// Draw the queued translucent layers back to front (equal keys in queueing order)
-    /// over everything opaque, so the result does not depend on the order objects were
-    /// given in. Triangles sort as a whole: intersecting ones are not split.
-    pub fn blend_layers(&mut self) {
-        let layers = std::mem::take(&mut self.layers);
-        let mut order: Vec<(f32, usize)> = layers
-            .iter()
-            .enumerate()
-            .map(|(i, layer)| (layer.key, i))
-            .collect();
-        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        for (_, i) in order {
-            let layer = &layers[i];
-            let [a, b, c] = layer.vertices;
-            self.fill(a, b, c, layer.bias, layer.write_depth);
-        }
+    /// Blend a translucent surface triangle without writing depth, so a surface behind
+    /// another always shows through. Call back to front, after everything opaque.
+    pub fn translucent_triangle(&mut self, [a, b, c]: [Vertex; 3]) {
+        self.fill(a, b, c, 0.0, false);
     }
 
     fn fill(&mut self, a: Vertex, b: Vertex, c: Vertex, bias: f32, write_depth: bool) {
@@ -407,9 +350,28 @@ impl Canvas {
 
     /// A depth-tested line `width` supersampled pixels wide, as a screen-aligned quad.
     pub fn line(&mut self, a: Projected, b: Projected, width: f32, color: Rgba, bias: f32) {
-        for [p, q, r] in line_quad(a, b, width, color).into_iter().flatten() {
-            self.triangle(p, q, r, bias);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len = (dx * dx + dy * dy).sqrt();
+        if !(len > 1e-3) {
+            return;
         }
+        let (nx, ny) = (-dy / len * width / 2.0, dx / len * width / 2.0);
+        let at = |p: Projected, sx: f32, sy: f32| Vertex {
+            p: Projected {
+                x: p.x + sx,
+                y: p.y + sy,
+                key: p.key,
+            },
+            color,
+        };
+        let (a0, a1, b0, b1) = (
+            at(a, nx, ny),
+            at(a, -nx, -ny),
+            at(b, nx, ny),
+            at(b, -nx, -ny),
+        );
+        self.triangle(a0, a1, b1, bias);
+        self.triangle(a0, b1, b0, bias);
     }
 
     /// Fill closed contours using the non-zero winding rule, scaled and translated in
@@ -588,31 +550,6 @@ impl Canvas {
         }
         out
     }
-}
-
-/// The two triangles of a line, or `None` for one too short to have a direction.
-fn line_quad(a: Projected, b: Projected, width: f32, color: Rgba) -> Option<[[Vertex; 3]; 2]> {
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let len = (dx * dx + dy * dy).sqrt();
-    if !(len > 1e-3) {
-        return None;
-    }
-    let (nx, ny) = (-dy / len * width / 2.0, dx / len * width / 2.0);
-    let at = |p: Projected, sx: f32, sy: f32| Vertex {
-        p: Projected {
-            x: p.x + sx,
-            y: p.y + sy,
-            key: p.key,
-        },
-        color,
-    };
-    let (a0, a1, b0, b1) = (
-        at(a, nx, ny),
-        at(a, -nx, -ny),
-        at(b, nx, ny),
-        at(b, -nx, -ny),
-    );
-    Some([[a0, a1, b1], [a0, b1, b0]])
 }
 
 fn edge(a: Projected, b: Projected, x: f32, y: f32) -> f32 {
