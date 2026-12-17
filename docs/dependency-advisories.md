@@ -40,7 +40,7 @@ Taffy's `grid = "0.18.0"` constraint cannot resolve grid 1.0.1. Its sole grid
 consumer, `cell_occupancy.rs`, creates storage with `Grid::new` and
 `Grid::from_vec`; `expand_to_fit_range` builds a new vector rather than calling
 `Grid::expand_rows`. No application code in the spike directly uses grid.
-The shipped workspace uses gpui-pre and has no grid package in its lockfile.
+The shipped workspace uses standalone GPUI 0.3 and has no grid package in its lockfile.
 
 The XML exceptions concern citationberg 0.7's quick-xml 0.38 dependency;
 updating citationberg within the current constraint yields no newer release.
