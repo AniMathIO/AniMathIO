@@ -18,18 +18,12 @@ flatpak-builder --user --install --force-clean build-dir packaging/flatpak/com.a
 ```
 
 Freedesktop 26.08 supplies native libraries and the Rust SDK extension. The
-extension does not include the WASI target: a checksum-pinned Rust 1.98.0
+extension does not include the WASI target: a checksum-pinned Rust 1.100.1
 `wasm32-wasip2` standard-library archive is installed into a temporary writable
 sysroot. The manifest checks the compiler version before using it; update both
 when the SDK Rust version changes. `ANIMATHIO_SKIP_RUSTUP=1` tells
 `scripts/build-plugins.sh` to use this offline target. The build sandbox has no
 network access; Flatpak downloads the declared sources before building.
-
-GPUI Kit 0.13 pins the GPUI 0.3.16 crates, which use `std::mem::DropGuard`
-and `str::trim_prefix` (stable in Rust 1.100). Until the SDK ships Rust 1.100
-or later, the manifest applies a compatibility patch after extracting the
-checksum-pinned archives. The patch preserves the order of GPUI's entity
-lease cleanup and removes the same optional prefixes as upstream.
 
 The installed app keeps `--share=network` for community plugin Browse/downloads and the
 optional AI assist in the Math dialog (explicit user actions only). The assist API key is kept
