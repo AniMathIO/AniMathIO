@@ -6138,14 +6138,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/kurbo/kurbo-0.13.1.crate",
-        "sha256": "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2",
-        "dest": "cargo/vendor/kurbo-0.13.1"
+        "url": "https://static.crates.io/crates/kurbo/kurbo-0.13.2.crate",
+        "sha256": "d81955189231c3ba88324091588384f55ff31b2b651958892675a852cc0237ed",
+        "dest": "cargo/vendor/kurbo-0.13.2"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2\", \"files\": {}}",
-        "dest": "cargo/vendor/kurbo-0.13.1",
+        "contents": "{\"package\": \"d81955189231c3ba88324091588384f55ff31b2b651958892675a852cc0237ed\", \"files\": {}}",
+        "dest": "cargo/vendor/kurbo-0.13.2",
         "dest-filename": ".cargo-checksum.json"
     },
     {
