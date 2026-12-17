@@ -45,6 +45,6 @@ they are triaged in follow-up issues.
 
 ## CI
 
-`.github/workflows/fuzz.yml` runs every fuzz target for 60 seconds. It is
-`workflow_dispatch` only, so the nightly + cargo-fuzz setup is exercised manually before it is
-scheduled.
+`.github/workflows/fuzz.yml` runs every fuzz target for 10 minutes each Monday. Start it by hand
+(`workflow_dispatch`) to choose another duration. An input that crashes a parser, or keeps it
+busy for more than 30 seconds, fails the job and is attached to the run as `fuzz-<target>`.
