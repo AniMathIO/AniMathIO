@@ -4,6 +4,21 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.14.0](https://github.com/AniMathIO/AniMathIO/compare/v2.13.1...v2.14.0) - 2026-12-17
+
+
+### Added
+
+- *(math-3d)* Keyframeable k1..k4 controls for expressions ([#527](https://github.com/AniMathIO/AniMathIO/pull/527))
+- *(import-manim)* Fill 3D shapes with Manim styling ([#529](https://github.com/AniMathIO/AniMathIO/pull/529))
+
+### Fixed
+
+- *(math-3d)* Blend translucent surfaces back to front ([#528](https://github.com/AniMathIO/AniMathIO/pull/528))
+- *(math-3d)* Keep translucent scenes within the frame's memory ([#531](https://github.com/AniMathIO/AniMathIO/pull/531))
+- *(plugins)* Allow raster plugins more work per pixel ([#533](https://github.com/AniMathIO/AniMathIO/pull/533))
+
+
 ## [2.13.1](https://github.com/AniMathIO/AniMathIO/compare/v2.13.0...v2.13.1) - 2026-12-12
 
 
