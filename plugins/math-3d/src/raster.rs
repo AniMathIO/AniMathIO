@@ -196,6 +196,9 @@ pub struct Vertex {
     pub color: Rgba,
 }
 
+/// Boxes up to this many subpixels wide are filled without narrowing each row first.
+const NARROW: usize = 6;
+
 impl Canvas {
     pub fn new(width: u32, height: u32, samples: u32) -> Canvas {
         let (w, h) = ((width * samples) as usize, (height * samples) as usize);
@@ -292,7 +295,8 @@ impl Canvas {
                 (sb, cb.0, cb.1, c.p, bias_b),
                 (sc, cc.0, cc.1, a.p, bias_c),
             ] {
-                if slope.abs() > 1e-12 {
+                // In a narrow box, testing every pixel is less work than this.
+                if max_x - min_x > NARROW && slope.abs() > 1e-12 {
                     let row_const = (dx * (sy - p.y) + dy * p.x) * inv + edge_bias;
                     let x_cross = -row_const / slope;
                     if x_cross.is_finite() {
