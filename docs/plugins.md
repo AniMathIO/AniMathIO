@@ -1164,7 +1164,7 @@ Raster-source calls (API 1.4) use a canvas-scaled budget (`SandboxLimits`):
 | --- | --- |
 | Canvas size | 32 Mpx (`max_raster_pixels`); larger canvases are rejected before any plugin code runs |
 | Memory | 64 MiB + 48 bytes per requested pixel, capped at 1 GiB (`raster_memory_bytes`) |
-| Fuel | `fuel_per_call` + 4,096 per requested pixel (`raster_fuel_per_pixel`) |
+| Fuel | `fuel_per_call` + 8,192 per requested pixel (`raster_fuel_per_pixel`) |
 | Epoch deadline | 1,000 ticks → ~10 s backstop (`raster_epoch_deadline_ticks`) |
 | `read-asset` (1.5) | 64 MiB per asset (`max_asset_read_bytes`), 128 MiB in total (`max_asset_read_total_bytes`), 16 reads (`max_asset_reads`) per call; each byte read adds 1,024 fuel (`asset_read_fuel_per_byte`) and 2 bytes of memory headroom |
 

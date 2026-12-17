@@ -293,7 +293,8 @@ pub struct SandboxLimits {
     /// applied is 64 MiB plus 48 bytes per requested pixel, capped here.
     pub raster_memory_bytes: usize,
     /// Extra fuel per requested pixel for raster-source calls, added to `fuel_per_call`
-    /// (default: 4,096, the pixel-effect allowance).
+    /// (default: 8,192, twice the pixel-effect allowance: stacked translucent 3D surfaces
+    /// draw each pixel many times).
     pub raster_fuel_per_pixel: u64,
     /// Epoch deadline ticks for raster-source calls (default: 1,000, a ~10 s backstop).
     pub raster_epoch_deadline_ticks: u64,
@@ -336,7 +337,7 @@ impl Default for SandboxLimits {
             max_preset_keys: 1_000,
             max_raster_pixels: 32 * 1024 * 1024,
             raster_memory_bytes: 1024 * 1024 * 1024,
-            raster_fuel_per_pixel: 4096,
+            raster_fuel_per_pixel: 8192,
             raster_epoch_deadline_ticks: 1000,
             max_asset_read_bytes: 64 * 1024 * 1024,
             max_asset_read_total_bytes: 128 * 1024 * 1024,

@@ -299,6 +299,22 @@ fn many_translucent_objects_fit_the_memory_of_a_small_frame() {
 }
 
 #[test]
+fn stacked_detailed_translucent_objects_fit_the_work_limit() {
+    let mut host = test_support::host();
+    // Every sphere is drawn in full, front and back, so the work grows with each one.
+    let sphere = json!({ "object": "sphere", "opacity": 0.5, "resolution": 96, "mesh": false,
+                         "size": 2.0 });
+    let size = (320, 240);
+    let pixels = frame(
+        &mut host,
+        with_objects(&json!({ "axes": false }), &json!(vec![sphere; 2])),
+        0,
+        size,
+    );
+    assert!(center_pixel(&pixels, size)[3] > 200);
+}
+
+#[test]
 fn bad_parameters_are_diagnostics_and_error_clips() {
     let mut host = test_support::host();
     for (value, needle) in [
