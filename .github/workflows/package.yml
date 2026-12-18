@@ -142,7 +142,25 @@ jobs:
           # glibc libraries (`.relr.dyn` sections) and aborts the AppImage build
           # when it tries. Harmless on the other platforms.
           NO_STRIP: 1
-        run: cargo packager --release --packages animathio --formats ${{ matrix.formats }}
+          FORMATS: ${{ matrix.formats }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/packager.log"
+          for attempt in 1 2 3; do
+            if cargo packager --release --packages animathio --formats "$FORMATS" 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            # On macOS, hdiutil now and then fails with "Resource busy" while the
+            # system still holds the new disk image. Only that is tried again;
+            # the compiled programs are reused.
+            if [ "$RUNNER_OS" != macOS ] || [ "$attempt" = 3 ] || ! grep -q 'hdiutil: .*Resource busy' "$log"; then
+              exit 1
+            fi
+            echo "::warning::hdiutil was busy; packaging again"
+            rm -f target/packages/rw.*.dmg
+            sleep 15
+          done
       - name: Smoke test installers (Linux)
         if: runner.os == 'Linux'
         shell: bash
