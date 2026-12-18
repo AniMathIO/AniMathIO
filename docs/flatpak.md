@@ -2,11 +2,10 @@
 
 ## Install
 
-Flatpak packaging is available for local builds and CI artifacts; AniMathIO is not
-published on Flathub yet. Install the `AniMathIO.flatpak` artifact from the Flatpak
-workflow with `flatpak install --user AniMathIO.flatpak`, then run
-`flatpak run com.animathio.AniMathIO`. Updates will come through Flatpak once a
-store remote is configured.
+AniMathIO is not on Flathub, and no submission is planned. Build the Flatpak locally (see below), or
+install the `AniMathIO.flatpak` artifact from the Flatpak workflow with
+`flatpak install --user AniMathIO.flatpak`. Then run `flatpak run com.animathio.AniMathIO`. A Flatpak
+installed this way does not update itself.
 
 ## Build
 
@@ -45,7 +44,7 @@ checksum, and also flags crates no lockfile references any more. The `Flatpak ca
 sources` step of the Rust CI workflow runs it on every pull request and push that is
 not docs-only, so a stale file fails there with the regeneration command rather
 than at the next Flatpak build. On Renovate and release-plz pull requests `.github/workflows/flatpak-sources.yml` regenerates the file automatically and pushes a bot commit. The source directory is the current
-checkout; Flathub submission must replace it with a pinned release source.
+checkout.
 
 The build installs both binaries and nine plugin bundles under
 `/app/lib/animathio/plugins`, which executable-relative discovery already trusts.
@@ -60,22 +59,16 @@ Documents or Videos permission is granted. A working desktop portal implementati
 is required. Select media through the portal; drag-and-drop and sibling-file
 imports may require granting the containing directory explicitly. Test project
 save/reopen, media import, export and Manim sibling reads on the target desktop
-before submission. No GUI or sound is needed to build the package.
+before you rely on it. No GUI or sound is needed to build the package.
 
 Network access is allowed for user-initiated community plugin Browse and downloads.
-`ANIMATHIO_NO_UPDATE_CHECK=1` disables the GitHub update check because Flatpak
-updates manage this package. Network permission applies to the whole application;
+`ANIMATHIO_NO_UPDATE_CHECK=1` disables the GitHub update check: its installers do
+not update a Flatpak. Network permission applies to the whole application;
 Flatpak does not restrict it to individual actions.
 
 Community plugins use `$XDG_DATA_HOME/animathio/plugins` inside the sandbox,
 which maps to `~/.var/app/com.animathio.AniMathIO/data/animathio/plugins` on the
 host. This writable application directory needs no home filesystem permission.
 
-AppStream lists the tagged 2.0.0 and 2.1.0 releases. Add a 2.2.0 entry at release
-time once its release tag exists.
-
-The maintainer must submit the manifest to Flathub, demonstrate control of
-animathio.com for the `com.animathio.AniMathIO` ID, replace the local directory
-source with a pinned release commit/archive, confirm metadata and screenshot
-URLs, complete Flathub review and perform portal/GPU/audio smoke tests. CI builds
-a bundle but does not submit or publish it. Part of #283.
+The release entries in `packaging/flatpak/com.animathio.AniMathIO.metainfo.xml` are added by hand and
+do not list every release. CI builds a bundle but does not publish it.

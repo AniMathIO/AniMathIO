@@ -87,4 +87,4 @@ Report vulnerabilities privately following [SECURITY.md](SECURITY.md).
 
 [MIT](LICENSE)
 
-Linux Flatpak build and installation instructions: [Flatpak](docs/flatpak.md) (Flathub submission pending).
+Linux Flatpak build and installation instructions: [Flatpak](docs/flatpak.md) (a local build; AniMathIO is not on Flathub).
