@@ -55,9 +55,9 @@
       "labels": ["needs-human"]
     },
     {
-      "description": "The GPUI crates are exact-pinned pre-releases that move together: one reviewed PR.",
+      "description": "The GPUI crates move together: one reviewed PR.",
       "matchManagers": ["cargo"],
-      "matchPackageNames": ["gpui-pre", "gpui-pre-platform", "gpui-component", "gpui-kit-assets"],
+      "matchPackageNames": ["gpui", "gpui_platform", "gpui-pre", "gpui-pre-platform", "gpui-component", "gpui-base", "gpui-kit-assets"],
       "groupName": "GPUI stack",
       "automerge": false,
       "labels": ["needs-human"]
