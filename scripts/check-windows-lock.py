@@ -18,9 +18,10 @@ satisfies every requirement), so `cargo metadata --locked` and `cargo update
 repair is to edit the refs back (see docs/dependency-advisories.md).
 
 What is checked (root Cargo.lock only; pure stdlib, well under a second):
-  1. gpu-allocator and wgpu-hal must reference the *same* `windows` version.
-     Both accept the same wide range in practice, so a split means a partial
-     re-resolution bug and broken Windows builds.
+  1. Every wgpu-hal must reference the *same* `windows` version as the
+     gpu-allocator it uses. Both accept the same wide range in practice, so a
+     split means a partial re-resolution bug and broken Windows builds. The
+     lock can carry several wgpu-hal versions that share one gpu-allocator.
   2. Every crate listed in MINIMUMS must reference a windows-family slot at
      least as new as the pin recorded here (main's values at the time of
      #463) — but only while the lock still contains a slot that new. When the
@@ -173,6 +174,25 @@ def family_of(ref: str):
     return None
 
 
+def allocator_groups(packages) -> list[list[int]]:
+    """Group each gpu-allocator with the wgpu-hal packages that use it.
+
+    Returns lists of indices into `packages`, the gpu-allocator first. With one
+    gpu-allocator in the lock every wgpu-hal uses it; with more, Cargo writes
+    the version into the ref ("gpu-allocator 0.28.0").
+    """
+    groups = []
+    single = sum(name == "gpu-allocator" for name, _version, _deps in packages) == 1
+    for a_idx, (name, version, _deps) in enumerate(packages):
+        if name != "gpu-allocator":
+            continue
+        groups.append([a_idx] + [
+            idx for idx, (other, _version, deps) in enumerate(packages)
+            if other == "wgpu-hal" and (single or f"{name} {version}" in deps)
+        ])
+    return groups
+
+
 def find_problems(packages) -> list[str]:
     """Return human-readable descriptions of any demoted windows-family refs."""
     problems = []
@@ -185,21 +205,22 @@ def find_problems(packages) -> list[str]:
             newest[family] = max(newest.get(family, "0"), version,
                                  key=version_tuple)
 
-    # Rule 1: gpu-allocator and wgpu-hal must agree on their `windows` slot.
-    windows_refs = {}
-    for name, _version, deps in packages:
-        if name in ("gpu-allocator", "wgpu-hal"):
+    # Rule 1: gpu-allocator and its wgpu-hal users must agree on `windows`.
+    for group in allocator_groups(packages):
+        slots = {}
+        for idx in group:
+            name, version, deps = packages[idx]
             for ref in deps:
                 parsed = family_of(ref)
                 if parsed and parsed[0] == "windows":
-                    windows_refs[name] = parsed[1]
-    if len(windows_refs) == 2 and windows_refs["gpu-allocator"] != windows_refs["wgpu-hal"]:
-        problems.append(
-            "gpu-allocator and wgpu-hal reference different windows slots "
-            f"({windows_refs['gpu-allocator']} vs {windows_refs['wgpu-hal']}); "
-            "they share types through that crate, so Windows builds break in "
-            "wgpu-hal's dx12 backend. Edit both refs to the same (higher) "
-            "version in Cargo.lock.")
+                    slots[f"{name} {version}"] = parsed[1]
+        if len(set(slots.values())) > 1:
+            listed = ", ".join(f"{label}: {slot}" for label, slot in slots.items())
+            problems.append(
+                f"gpu-allocator and wgpu-hal reference different windows slots ({listed}); "
+                "they share types through that crate, so Windows builds break in "
+                "wgpu-hal's dx12 backend. Edit the refs to the same (highest) "
+                "version in Cargo.lock.")
 
     # Rule 2: minimum pins, ignored once the lock genuinely moved past them.
     for name, version, deps in packages:
@@ -291,44 +312,38 @@ def apply_fixes(lines: list[str], lock: Path) -> tuple[list[str], list[str]]:
         line_idx, orig_ver = family_deps[0]
         line_edits[line_idx] = (family, orig_ver, target, f"{blk.name} {blk.version}")
 
-    # Rule 1 fixes: gpu-allocator and wgpu-hal must agree on `windows`.
-    pair_refs: dict[str, tuple[int, str, str, str]] = {}
-    for blk in blocks:
-        if blk.name not in ("gpu-allocator", "wgpu-hal"):
+    # Rule 1 fixes: gpu-allocator and its wgpu-hal users must agree on `windows`.
+    packages = [(b.name, b.version, [r for _, r in b.deps]) for b in blocks]
+    for group in allocator_groups(packages):
+        members: list[tuple[int, str, str, str]] = []  # (line, orig, effective, label)
+        for blk in (blocks[idx] for idx in group):
+            win_deps = [
+                (line_idx, parsed[1])
+                for line_idx, ref in blk.deps
+                if (parsed := family_of(ref)) and parsed[0] == "windows"
+            ]
+            if not win_deps:
+                continue
+            if len(win_deps) > 1:
+                raise FixError(
+                    f"cannot align {blk.name} {blk.version}: multiple windows "
+                    "references make the repair ambiguous")
+            line_idx, orig_ver = win_deps[0]
+            eff_ver = line_edits[line_idx][2] if line_idx in line_edits else orig_ver
+            members.append((line_idx, orig_ver, eff_ver, f"{blk.name} {blk.version}"))
+        if len({eff for _, _, eff, _ in members}) < 2:
             continue
-        win_deps = [
-            (line_idx, parsed[1])
-            for line_idx, ref in blk.deps
-            if (parsed := family_of(ref)) and parsed[0] == "windows"
-        ]
-        if not win_deps:
-            continue
-        if blk.name in pair_refs or len(win_deps) > 1:
+        higher = max((eff for _, _, eff, _ in members), key=version_tuple)
+        matches = slots_by_family.get("windows", []).count(higher)
+        if matches != 1:
+            state = "slot does not exist" if matches == 0 else "slot is ambiguous"
+            listed = ", ".join(f"{label}: {eff}" for _, _, eff, label in members)
             raise FixError(
-                f"cannot align {blk.name}: multiple windows references make "
-                "the repair ambiguous")
-        line_idx, orig_ver = win_deps[0]
-        eff_ver = line_edits[line_idx][2] if line_idx in line_edits else orig_ver
-        pair_refs[blk.name] = (line_idx, orig_ver, eff_ver, f"{blk.name} {blk.version}")
-
-    if len(pair_refs) == 2:
-        g_idx, g_orig, g_eff, g_label = pair_refs["gpu-allocator"]
-        w_idx, w_orig, w_eff, w_label = pair_refs["wgpu-hal"]
-        if g_eff != w_eff:
-            higher = max(g_eff, w_eff, key=version_tuple)
-            matches = [v for v in slots_by_family.get("windows", []) if v == higher]
-            if not matches:
-                raise FixError(
-                    f"cannot align gpu-allocator ({g_eff}) and wgpu-hal ({w_eff}): "
-                    f"windows {higher} slot does not exist in {lock}")
-            if len(matches) > 1:
-                raise FixError(
-                    f"cannot align gpu-allocator and wgpu-hal: ambiguous "
-                    f"windows {higher} slots in {lock}")
-            if g_eff != higher:
-                line_edits[g_idx] = ("windows", g_orig, higher, g_label)
-            if w_eff != higher:
-                line_edits[w_idx] = ("windows", w_orig, higher, w_label)
+                f"cannot align gpu-allocator and wgpu-hal ({listed}): "
+                f"windows {higher} {state} in {lock}")
+        for line_idx, orig_ver, eff_ver, label in members:
+            if eff_ver != higher:
+                line_edits[line_idx] = ("windows", orig_ver, higher, label)
 
     # Drop any no-op edits where final version equals original version.
     line_edits = {

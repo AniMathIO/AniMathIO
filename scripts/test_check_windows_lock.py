@@ -363,6 +363,49 @@ version = "0.63.0"
         self.assertEqual(packages[("gpu-allocator", "0.28.0")], ["windows 0.63.0"])
         self.assertNotIn(("windows", "0.62.2"), packages)
 
+    def two_wgpu_hal_lock(self, allocator: str, hal_30: str, hal_31: str) -> str:
+        def package(name, version, *deps):
+            refs = "".join(f' "{dep}",\n' for dep in deps)
+            listed = f"dependencies = [\n{refs}]\n" if deps else ""
+            return (f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+                    f'source = "registry+x"\n{listed}\n')
+
+        return "version = 4\n\n" + "".join([
+            package("gpu-allocator", "0.28.0", f"windows {allocator}"),
+            package("other", "1.0.0", "windows 0.57.0"),
+            package("wgpu-hal", "30.0.2", "gpu-allocator", f"windows {hal_30}"),
+            package("wgpu-hal", "31.0.1", "gpu-allocator", f"windows {hal_31}"),
+            package("windows", "0.57.0"),
+            package("windows", "0.62.2"),
+            package("windows", "0.63.0"),
+        ])
+
+    def test_two_wgpu_hal_versions_share_one_gpu_allocator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "Cargo.lock"
+            coherent = self.two_wgpu_hal_lock("0.62.2", "0.62.2", "0.62.2")
+            lock.write_text(coherent, encoding="utf-8")
+            for args in ([str(lock)], ["--fix", str(lock)]):
+                rc, _, err = run_cli(args)
+                self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(lock.read_text(encoding="utf-8"), coherent)
+
+            # Each member can be the odd one out, not only the last in the lock.
+            for slots in (("0.63.0", "0.62.2", "0.62.2"),
+                          ("0.62.2", "0.63.0", "0.62.2"),
+                          ("0.62.2", "0.62.2", "0.63.0")):
+                with self.subTest(slots=slots):
+                    lock.write_text(self.two_wgpu_hal_lock(*slots), encoding="utf-8")
+                    rc, _, err = run_cli([str(lock)])
+                    self.assertEqual(rc, 1)
+                    self.assertIn("different windows slots", err)
+                    rc, _, err = run_cli(["--fix", str(lock)])
+                    self.assertEqual((rc, err), (0, ""))
+                    refs = [ref for name, _, deps in check_windows_lock.parse_lock(lock)
+                            if name in ("gpu-allocator", "wgpu-hal")
+                            for ref in deps if ref.startswith("windows ")]
+                    self.assertEqual(refs, ["windows 0.63.0"] * 3)
+
     def test_prunes_orphaned_old_slot_and_transitive_dep(self):
         lock = self.write_lock("""\
 version = 4
