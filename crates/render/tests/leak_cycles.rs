@@ -23,7 +23,6 @@ const IMAGE_CHURN_COUNT: usize = 256;
 /// RSS climbs by ~16 MiB per pass.
 const IMAGE_CHURN_PASSES: usize = 3;
 
-#[cfg(target_os = "linux")]
 const MAX_RSS_GROWTH_BYTES: usize = 4 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
@@ -39,6 +38,12 @@ fn rss_anon_bytes() -> usize {
     };
     let resident = field("RssAnon:").expect("RssAnon missing from /proc/self/status");
     (resident + field("VmSwap:").unwrap_or(0)) * 1024
+}
+
+/// Only Linux reports this; elsewhere the memory check compares two zeros.
+#[cfg(not(target_os = "linux"))]
+fn rss_anon_bytes() -> usize {
+    0
 }
 
 fn text_and_vector_clip(step: usize) -> SceneClip {
@@ -134,7 +139,11 @@ fn image_scene(id: AssetId) -> Scene {
     }
 }
 
-fn run_image_churn_pass(ctx: &mut RenderCtx, pass: u16) {
+/// Renders and drops `IMAGE_CHURN_COUNT` images. Returns the anonymous memory while all of them
+/// are still held. After the `gc`, glibc sometimes gives the freed pages back to
+/// the system and sometimes keeps them, so a reading taken there differs by about 18 MiB between
+/// runs that retain nothing. At this point the pages are in use either way.
+fn run_image_churn_pass(ctx: &mut RenderCtx, pass: u16) -> usize {
     let size = (128_u32, 128_u32);
     let mut weaks: Vec<Weak<Frame>> = Vec::with_capacity(IMAGE_CHURN_COUNT);
     for i in 0..IMAGE_CHURN_COUNT {
@@ -144,6 +153,7 @@ fn run_image_churn_pass(ctx: &mut RenderCtx, pass: u16) {
         let frame = ctx.resources.image(&id).expect("decoded image present");
         weaks.push(Arc::downgrade(&frame));
     }
+    let held_rss = rss_anon_bytes();
     ctx.resources.gc(&Project::default());
     render(&Scene::default(), ctx, size).expect("render after gc");
 
@@ -153,6 +163,7 @@ fn run_image_churn_pass(ctx: &mut RenderCtx, pass: u16) {
         weaks.iter().all(|w| w.strong_count() == 0),
         "backend image cache retained a strong Frame reference after gc"
     );
+    held_rss
 }
 
 #[test]
@@ -164,15 +175,16 @@ fn repeated_render_and_image_gc_cycles_keep_heap_flat() {
     let frame_ticks = |index: usize| Time(i64::try_from(index).unwrap() * total_ticks / 12);
 
     // Warm up text/glyph atlas, frame-sized buffers, and two image-churn+GC passes
-    // so both the render buffers and glibc's malloc/mmap arenas reach steady state
-    // before taking the RSS baseline.
+    // so both the render buffers and glibc's malloc/mmap arenas reach steady state.
+    // The last of these passes gives the RSS baseline.
     for index in 0..FRAMES_PER_CYCLE {
         let mut scene = evaluate(&sample.project, frame_ticks(index));
         scene.clips.push(text_and_vector_clip(index));
         render(&scene, &mut ctx, size).expect("warm-up render");
     }
+    let mut baseline_rss = 0;
     for pass in 0..2_u16 {
-        run_image_churn_pass(&mut ctx, pass);
+        baseline_rss = run_image_churn_pass(&mut ctx, pass);
     }
     for (id, bytes) in &sample.assets {
         ctx.resources
@@ -184,8 +196,6 @@ fn repeated_render_and_image_gc_cycles_keep_heap_flat() {
 
     let baseline_images = ctx.resources.decoded_images();
     let baseline_assets = ctx.resources.len();
-    #[cfg(target_os = "linux")]
-    let baseline_rss = rss_anon_bytes();
 
     for cycle in 0..RENDER_CYCLES {
         for index in 0..FRAMES_PER_CYCLE {
@@ -210,19 +220,16 @@ fn repeated_render_and_image_gc_cycles_keep_heap_flat() {
         "encoded asset registry must not grow across cycles"
     );
 
+    let mut final_rss = baseline_rss;
     for pass in 1..=IMAGE_CHURN_PASSES {
-        run_image_churn_pass(&mut ctx, u16::try_from(pass).expect("small"));
+        final_rss = run_image_churn_pass(&mut ctx, u16::try_from(pass).expect("small"));
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        let final_rss = rss_anon_bytes();
-        let growth = final_rss.saturating_sub(baseline_rss);
-        assert!(
-            growth <= MAX_RSS_GROWTH_BYTES,
-            "anonymous RSS grew by {growth} B over {RENDER_CYCLES} render cycles and \
-             {IMAGE_CHURN_PASSES} image-churn/gc passes \
-             (baseline {baseline_rss} B, final {final_rss} B, cap {MAX_RSS_GROWTH_BYTES} B)"
-        );
-    }
+    let growth = final_rss.saturating_sub(baseline_rss);
+    assert!(
+        growth <= MAX_RSS_GROWTH_BYTES,
+        "anonymous RSS grew by {growth} B over {RENDER_CYCLES} render cycles and \
+         {IMAGE_CHURN_PASSES} image-churn/gc passes \
+         (baseline {baseline_rss} B, final {final_rss} B, cap {MAX_RSS_GROWTH_BYTES} B)"
+    );
 }
