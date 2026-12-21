@@ -12,7 +12,7 @@ animathio-core = { workspace = true }
 animathio-plugin-api = { path = "../plugin-api" }
 animathio-typeset = { path = "../typeset" }
 wasmtime = { version = "52.0.0", features = ["component-model"] }
-wasmtime-wasi = "51.0.0"
+wasmtime-wasi = "52.0.0"
 skrifa = "0.50.0"
 animathio-text-layout = { path = "../text-layout" }
 kurbo = "0.13.1"
