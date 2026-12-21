@@ -194,7 +194,13 @@ impl Ui {
 
     /// Press keys through the real keymap (`"m"`, `"secondary-z"`).
     pub(super) fn press(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(keys);
+        let os = self.cx.update(|_, cx| cx.platform_info().os);
+        for key in keys.split_whitespace() {
+            self.cx.simulate_keystrokes(key);
+            // A focused control activates when the key is released.
+            let keystroke = gpui::Keystroke::parse_with_os(key, os).unwrap();
+            self.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        }
         self.cx.run_until_parked();
     }
 
