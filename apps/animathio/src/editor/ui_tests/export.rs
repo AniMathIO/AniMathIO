@@ -87,6 +87,9 @@ fn browsed_export_file_keeps_tabs_until_the_field_is_edited(cx: &mut TestAppCont
         if switch_format {
             let format = ui.cx.debug_bounds("export-format-webm").unwrap();
             ui.click(format.center(), gpui::Modifiers::default());
+            // Enter activates a focused format button, so submit from the path field.
+            let output = ui.cx.debug_bounds("export-output").unwrap();
+            ui.click(output.center(), gpui::Modifiers::default());
         }
         if edit_path {
             // This is the same text displayed by the single-line input after Browse.
