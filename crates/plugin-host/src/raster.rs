@@ -127,8 +127,8 @@ impl RasterPlugin {
             .pre
             .instantiate(&mut store)
             .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
-        let export =
-            render_export(&instance, &mut store).map_err(|e| HostError::Trapped(format!("{e:#}")))?;
+        let export = render_export(&instance, &mut store)
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let func = typed_render(&instance, &mut store, &export)
             .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let wit_size = wit_types::Size {
