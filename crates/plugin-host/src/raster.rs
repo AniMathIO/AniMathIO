@@ -126,18 +126,18 @@ impl RasterPlugin {
         let instance = self
             .pre
             .instantiate(&mut store)
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
-        let export =
-            render_export(&instance, &mut store).map_err(|e| HostError::Trapped(e.to_string()))?;
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
+        let export = render_export(&instance, &mut store)
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let func = typed_render(&instance, &mut store, &export)
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let wit_size = wit_types::Size {
             width: size.0,
             height: size.1,
         };
         let (result,) = func
             .call(&mut store, (params, time_ticks, wit_size))
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let frame =
             result.map_err(|e| HostError::InvalidOutput(format!("{}: {}", e.code, e.message)))?;
         validate_frame(frame, size)

@@ -686,16 +686,16 @@ impl crate::PluginHost {
         let instance = plugin
             .pre
             .instantiate(&mut store)
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let func = run_import_func(&instance, &mut store)
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let source = wit::ImportSource {
             file_name: crate::truncate_utf8(&request.file_name, 256),
             bytes: request.bytes,
         };
         let (result,) = func
             .call(&mut store, (importer_id.to_owned(), source, params))
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let output =
             result.map_err(|e| HostError::InvalidOutput(format!("{}: {}", e.code, e.message)))?;
         replay(

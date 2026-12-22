@@ -393,7 +393,7 @@ impl EffectRuntime {
                 &params,
                 time.0,
             )
-            .map_err(|e| format!("effect {}/{} trapped: {e}", effect.plugin, effect.effect))?
+            .map_err(|e| format!("effect {}/{} trapped: {e:#}", effect.plugin, effect.effect))?
             .map_err(|e| {
                 format!(
                     "effect {}/{} failed: {}: {}",

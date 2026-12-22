@@ -799,15 +799,15 @@ impl crate::PluginHost {
         let instance = plugin
             .pre
             .instantiate(&mut store)
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let export = instance
             .export(&mut store, "animation-presets", "generate")
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let func = generate_func(&instance, &mut store, &export)
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let (result,) = func
             .call(&mut store, (preset_id.to_owned(), info, length, wit_params))
-            .map_err(|e| HostError::Trapped(e.to_string()))?;
+            .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
         let curves =
             result.map_err(|e| HostError::InvalidOutput(format!("{}: {}", e.code, e.message)))?;
         refuse_styled_caption(clip, &curves).map_err(invalid)?;
