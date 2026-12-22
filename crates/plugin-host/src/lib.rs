@@ -160,7 +160,8 @@ pub enum HostError {
     /// Plugin not registered in the host.
     #[error("plugin not found: {0}")]
     NotFound(String),
-    /// Plugin execution trapped or failed.
+    /// Plugin execution trapped or failed. Built with `{e:#}`: the outer wasmtime error is
+    /// only the backtrace, the reason (out of fuel, interrupted, a guest panic) is its cause.
     #[error("plugin execution trapped: {0}")]
     Trapped(String),
     /// A plugin with this id is already registered.
@@ -1912,7 +1913,7 @@ fn render_vector_source(
 ) -> Result<VectorScene, HostError> {
     let instance = pre
         .instantiate(&mut store)
-        .map_err(|e| HostError::Trapped(e.to_string()))?;
+        .map_err(|e| HostError::Trapped(format!("{e:#}")))?;
     let wit_scene = instance
         .render(
             &mut store,
@@ -1920,7 +1921,7 @@ fn render_vector_source(
             time_ticks,
             wit_types::Size { width, height },
         )
-        .map_err(|e| HostError::Trapped(e.to_string()))?
+        .map_err(|e| HostError::Trapped(format!("{e:#}")))?
         .map_err(|e| HostError::InvalidOutput(format!("{}: {}", e.code, e.message)))?;
     let scene = wit_scene_to_core(wit_scene);
     scene

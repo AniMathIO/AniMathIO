@@ -213,8 +213,16 @@ fn trap_fixture_is_contained() {
     let trap = load_plugin(&mut host, "trap");
 
     // The infinite-loop fixture must trap instead of crashing the host.
-    let result = host.render_clip(&trap, &BTreeMap::new(), &json!({}), 0, (640, 360));
-    assert!(result.is_err(), "trap fixture should fail to render");
+    let error = host
+        .render_clip(&trap, &BTreeMap::new(), &json!({}), 0, (640, 360))
+        .expect_err("trap fixture should fail to render")
+        .to_string();
+    // The message names the backstop that stopped it, not only the backtrace. Which one
+    // fires first depends on the machine.
+    assert!(
+        error.contains("fuel") || error.contains("interrupt"),
+        "{error}"
+    );
 
     let scene = CoreScene {
         canvas: (0, 0),

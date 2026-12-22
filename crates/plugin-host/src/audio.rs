@@ -318,7 +318,7 @@ impl AudioRuntime {
                 &params,
                 wit_state.as_deref(),
             )
-            .map_err(|e| format!("audio effect {label} trapped: {e}"))?
+            .map_err(|e| format!("audio effect {label} trapped: {e:#}"))?
             .map_err(|e| {
                 format!(
                     "audio effect {label} failed: {}: {}",
