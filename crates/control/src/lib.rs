@@ -56,8 +56,8 @@ mod headless;
 mod media_import;
 mod method;
 pub use media_import::{
-    prepare_media_import, prepare_media_import_with_source, prepare_sequence_import,
-    prepare_sequence_import_cached,
+    check_media_room, prepare_media_import, prepare_media_import_with_source,
+    prepare_sequence_import, prepare_sequence_import_cached,
 };
 mod captions;
 mod path;

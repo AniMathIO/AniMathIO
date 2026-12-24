@@ -4,7 +4,7 @@ use crate::{
     read_bounded_canonical, validate_existing_file,
 };
 use animathio_core::{
-    Asset, AssetBytes, AssetId, Clip, ClipId, ClipKind, Command, ParamValue, Project,
+    Asset, AssetBytes, AssetId, AssetMap, Clip, ClipId, ClipKind, Command, ParamValue, Project,
     TICKS_PER_SECOND, Time, TimeRange, Track, TrackId,
 };
 use animathio_format::AssetCache;
@@ -80,6 +80,22 @@ fn next_id_base(project: &Project) -> Result<u64, ControlError> {
         .checked_add(1)
         .filter(|id| *id <= u64::MAX - 3)
         .ok_or_else(|| ControlError::Other("id space exhausted".into()))
+}
+
+/// Refuse media that would make the project too large to open again (see
+/// [`animathio_format::check_media_room`]). Call it before the import's command runs.
+pub fn check_media_room(
+    project: &Project,
+    assets: &AssetMap,
+    id: &AssetId,
+    bytes: &AssetBytes,
+) -> Result<(), ControlError> {
+    Ok(animathio_format::check_media_room(
+        project,
+        assets,
+        [(id, bytes)],
+        animathio_format::Limits::default(),
+    )?)
 }
 
 #[allow(clippy::type_complexity)]
