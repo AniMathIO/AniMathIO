@@ -10,7 +10,8 @@ rebuilds a v2 `Project` exclusively through `animathio_core::Command`s.
 animathio-cli import-v1 project.animathio -o imported.amio
 ```
 
-Warnings go to stderr; the import succeeds as long as the project is structurally
+The command prints warnings to stderr, the editor shows them in a notice after the
+import, and the `import_v1` MCP tool returns them. The import succeeds as long as the project is structurally
 usable. Resource limits guard untrusted input: ≤ 2 GiB inflated JSON, ≤ 1 GiB per
 embedded asset, ≤ 10,000 media entries.
 

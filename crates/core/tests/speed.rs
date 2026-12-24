@@ -375,6 +375,42 @@ fn frame_hold_is_a_single_batch_with_exact_undo_and_continuous_tail() {
 }
 
 #[test]
+fn a_frame_hold_stands_still_until_the_tail_goes_on() {
+    let mut p = project(false, false);
+    for (time, value) in [(0, 0.0), (400, 1.0)] {
+        Command::AddKeyframe {
+            id: ClipId(1),
+            target: Target::Transform(TransformProperty::Opacity),
+            time: Time(time),
+            keyframe: Keyframe {
+                value: value.into(),
+                interpolation: Interpolation::Linear,
+            },
+        }
+        .apply(&mut p)
+        .unwrap();
+    }
+    let value = |clip: &Clip, time: i64| clip.animations[0].keys.sample(Time(time));
+    let at_cut = value(clip(&p, 1), 200);
+    freeze_frame_command(&p, ClipId(1), Time(200), 1)
+        .unwrap()
+        .apply(&mut p)
+        .unwrap();
+    let pieces = p.tracks()[0].clips();
+    let hold = pieces.values().find(|c| c.time_map.hold).unwrap();
+    let length = hold.range.end.0 - hold.range.start.0;
+    for time in [0, length / 2, length - 1] {
+        assert_eq!(value(hold, time), at_cut);
+    }
+    let tail = pieces
+        .values()
+        .find(|c| c.range.start == hold.range.end)
+        .unwrap();
+    assert_eq!(value(tail, 0), at_cut);
+    assert_eq!(value(tail, 200), Some(1.0.into()));
+}
+
+#[test]
 fn extreme_valid_curves_and_invalid_serialized_clocks_are_bounded() {
     let map = ClipTimeMap {
         ramps: vec![

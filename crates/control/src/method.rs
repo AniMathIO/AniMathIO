@@ -337,6 +337,28 @@ pub struct PlaybackStats {
     pub ui_frame_times_ms: Vec<f64>,
 }
 
+/// Result of [`Call::ProjectImportV1`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportV1Result {
+    /// What could not be carried over, in import order.
+    pub warnings: Vec<String>,
+}
+
+impl ImportV1Result {
+    /// Most warnings listed; the last line then says how many more there were.
+    const MAX_WARNINGS: usize = 200;
+
+    /// List the importer's `warnings`.
+    #[must_use]
+    pub fn new(warnings: &[String]) -> Self {
+        let mut listed: Vec<_> = warnings.iter().take(Self::MAX_WARNINGS).cloned().collect();
+        if warnings.len() > listed.len() {
+            listed.push(format!("and {} more", warnings.len() - listed.len()));
+        }
+        Self { warnings: listed }
+    }
+}
+
 /// Every protocol method, tagged with its method name.
 // `command.apply` carries a full `animathio_core::Command` by value; the enum
 // is a serialization shape, not a hot path, so indirection is unnecessary here.
@@ -379,6 +401,9 @@ pub enum Call {
     ProjectSave {
         /// Destination path; `None` overwrites the current path.
         path: Option<PathBuf>,
+        /// Replace an existing file other than the project's own.
+        #[serde(default)]
+        overwrite: bool,
     },
     /// Apply one serialized command through the shared history.
     #[serde(rename = "command.apply")]
@@ -466,7 +491,8 @@ pub enum Call {
     /// Read the timeline summary.
     #[serde(rename = "timeline.list")]
     TimelineList,
-    /// Import a v1 `.animathio` project, replacing the current one.
+    /// Import a v1 `.animathio` project, replacing the current one; returns an
+    /// [`ImportV1Result`].
     #[serde(rename = "project.import_v1")]
     ProjectImportV1 {
         /// v1 project path.

@@ -1739,8 +1739,15 @@ impl Editor {
                         scene: (!scene.is_empty()).then_some(scene),
                         replace: false,
                     };
-                    match this.handle_control_call(Call::ImportManim { params }, cx) {
-                        Ok(_) => true,
+                    let result = this
+                        .handle_control_call(Call::ImportManim { params }, cx)
+                        .and_then(animathio_control::from_value);
+                    match result {
+                        Ok(animathio_control::ImportManimResult { warnings, .. }) => {
+                            this.report_import_warnings(&path, &warnings);
+                            cx.notify();
+                            true
+                        }
                         Err(error) => {
                             this.error = Some(error.to_string());
                             cx.notify();

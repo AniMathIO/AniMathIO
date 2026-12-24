@@ -61,6 +61,10 @@ with `media.add_sequence` (the same limits as `add_media_sequence`: 10,000 frame
 the `.blend` when there is no script) and `blake3:<hex>` of its bytes are stored in
 the clip params as `source_script` and `source_hash`, so a clip records what made it.
 
+The bridge never deletes a render. An import copies the frames into the project, so the
+directory is only needed to look at frames again or to import them once more; delete old
+directories under the render root yourself when they take too much space.
+
 ## How a render runs
 
 - Each render writes into its own empty directory, and the bridge then scans it

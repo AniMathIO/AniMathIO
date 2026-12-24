@@ -489,7 +489,12 @@ pub fn freeze_frame_command(
                 };
                 hold.range = TimeRange::new(at, Time(at.0 + duration))?;
                 hold.link_group = original.link_group.map(|_| hold_group);
+                // The held picture stands still: keep only the values at the cut, where the
+                // tail goes on.
                 hold.animations.clone_from(&tail.animations);
+                for animation in &mut hold.animations {
+                    animation.keys.0.retain(|time, _| *time == Time(0));
+                }
                 let mut pieces = vec![hold, tail];
                 if at > clip.range.start {
                     let mut left = clip.clone();

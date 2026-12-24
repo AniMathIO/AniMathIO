@@ -65,6 +65,13 @@ impl Editor {
                 timecode::format_timecode(end, rate),
             );
         }
+        if t.tool == Tool::RateStretch
+            && let Some(reason) = self
+                .find_clip(t.clip_id)
+                .and_then(editing::rate_stretch_refusal)
+        {
+            return reason.to_owned();
+        }
         let mut candidate = self.project.clone();
         if let Some((cmd, _)) =
             editing::tool_command(&self.project, t.clip_id, t.tool, t.edge, delta)
@@ -943,6 +950,13 @@ impl Editor {
                 };
                 if let Some(command) = command {
                     self.execute(&command, cx);
+                } else if trim.tool == Tool::RateStretch
+                    && let Some(reason) = self
+                        .find_clip(trim.clip_id)
+                        .and_then(editing::rate_stretch_refusal)
+                {
+                    self.notices.push(style::Toast::info(reason));
+                    cx.notify();
                 }
             }
 

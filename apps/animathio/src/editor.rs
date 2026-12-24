@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use animathio_audio::{AudioPool, Pcm, Speed, SymphoniaSource, Waveform};
 use animathio_control::{
     AssetInfo, Call, ControlError, ProjectState, media_type_of, read_bounded,
-    read_bounded_canonical, timeline_of, validate_existing_file, validate_output_file,
+    read_bounded_canonical, timeline_of, validate_existing_file,
 };
 use animathio_core::{
     Asset, AssetId, AudioChain, Clip, ClipId, ClipKind, Command, EffectId, Fit, FrameRate, History,

@@ -290,8 +290,9 @@ and reverse). It is on for new clips; turn it off for pitch-shifting varispeed.
 Older projects (before schema 8) retain their previous sound with the option off. Basic time
 stretching can soften transients or produce artifacts at extreme rates. Optional ripple shifts
 trailing clips on unlocked tracks; without ripple, overlapping results fail.
+The rate stretch tool leaves a clip with ramp keys alone; change those here.
 **Insert frame hold segment…** splits at the playhead and inserts a held picture
-with silent companion audio as one undo step. CLI: `animathio-cli set-clip-speed`
+with silent companion audio as one undo step; the picture's keyframes pause with it. CLI: `animathio-cli set-clip-speed`
 and `animathio-cli freeze-frame`; MCP: `set_clip_speed` and `freeze_frame`.
 CLI speed edits accept `--maintain-pitch true` or `--maintain-pitch false`; MCP
 accepts `maintain_pitch`. Omission keeps the clip setting. Shuttle playback still

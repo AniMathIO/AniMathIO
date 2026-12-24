@@ -881,7 +881,9 @@ Two examples use it. Neither is shipped as a bundle:
   extensions `glb` and `gltf`, options `duration` in seconds and `spin`) packs a `.gltf`, its
   external buffers and its images (read with `read-sibling`) into one self-contained `.glb`.
   It registers that file as a `model/gltf-binary` asset and adds one `gltf-viewer` clip that
-  uses it. A `.glb` without external references is kept byte for byte. The import is checked
+  uses it. The editor, CLI and control protocol cannot run a community importer yet (only the
+  Manim one has an entry point), so this example runs through `PluginHost::import` and its
+  tests. A `.glb` without external references is kept byte for byte. The import is checked
   with the viewer's own loader, so its warnings list what the viewer will skip.
 
 ## First-party 3D: `plugins/math-3d`
@@ -1208,6 +1210,10 @@ Package limits (in `plugin-api`): `plugin.toml` ≤ 1 MiB, `plugin.wasm` ≤ 64 
 ≤ 16 archive entries. Plugin output scenes are validated after each call; an
 invalid scene becomes `ClipKind::Error` instead of crashing the host. Signing is
 not implemented yet — only load packages from trusted sources.
+
+A plugin cannot sleep or wait: `std::thread::sleep` and other blocking
+`wasi:io/poll` calls fail. A vector scene may draw at most 1 MiB of text, and a host keeps at most 512
+rendered scenes or 128 MiB of them, whichever is less.
 
 WASI Preview 2 is linked into every store with **no** filesystem preopens and **no**
 socket permissions, and `CapabilityGrants` (filesystem directories, network, env

@@ -12,10 +12,14 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 
 /// Environment variable overriding the model directory (used by tests and portable setups).
 pub const MODEL_DIR_ENV: &str = "ANIMATHIO_MODEL_DIR";
+
+/// How long a download may stall before it fails. A slow but steady one never does.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A supported multilingual Whisper size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -189,7 +193,7 @@ pub fn download_to(
         offset = 0;
     }
     if offset < info.bytes {
-        fetch(info, &part, offset, cancel, progress)?;
+        fetch(info, &part, offset, IDLE_TIMEOUT, cancel, progress)?;
     }
     verify_file(&part, info)?;
     // Persist before the rename so a crash can never leave a truncated final file.
@@ -203,13 +207,14 @@ fn fetch(
     info: &ModelInfo,
     part: &Path,
     offset: u64,
+    idle_timeout: Duration,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<(), Error> {
     let net = |e: &dyn std::fmt::Display| Error::Download(e.to_string());
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(std::time::Duration::from_secs(20)))
-        .timeout_recv_body(Some(std::time::Duration::from_secs(60)))
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_per_read(Some(idle_timeout))
         .build()
         .into();
     let mut request = agent.get(info.url);
@@ -296,4 +301,58 @@ pub fn verify_file(path: &Path, info: &ModelInfo) -> Result<(), Error> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// Serve one response of `chunks` single bytes, waiting `pause` before each.
+    fn slow_server(chunks: usize, pause: Duration) -> ModelInfo {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model.bin", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {chunks}\r\n\r\n"
+            );
+            for _ in 0..chunks {
+                std::thread::sleep(pause);
+                if stream.write_all(b"x").is_err() {
+                    break;
+                }
+            }
+        });
+        ModelInfo {
+            name: "test",
+            file: "model.bin",
+            url: Box::leak(url.into_boxed_str()),
+            sha256: "",
+            bytes: chunks as u64,
+        }
+    }
+
+    fn fetch_with(info: &ModelInfo, idle_timeout: Duration) -> Result<(), Error> {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("part");
+        let cancel = AtomicBool::new(false);
+        fetch(info, &part, 0, idle_timeout, &cancel, &mut |_| {})
+    }
+
+    #[test]
+    fn a_slow_but_steady_download_is_not_cut() {
+        // Takes about 3 s in all, with a limit of 1.5 s between two reads.
+        let info = slow_server(12, Duration::from_millis(250));
+        fetch_with(&info, Duration::from_millis(1500)).unwrap();
+    }
+
+    #[test]
+    fn a_stalled_download_fails() {
+        let info = slow_server(2, Duration::from_secs(5));
+        fetch_with(&info, Duration::from_millis(300)).unwrap_err();
+    }
 }

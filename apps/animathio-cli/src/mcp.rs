@@ -20,8 +20,8 @@
 use std::{path::PathBuf, sync::Arc};
 
 use animathio_control::{
-    Call, ControlClient, ControlHandler, ExportPreset, GraphAddParams, HeadlessHandler,
-    ImportManimParams, MathAddParams, ProjectState, RenderFrameParams, TitleStyle,
+    Call, ControlHandler, ExportPreset, GraphAddParams, HeadlessHandler, ImportManimParams,
+    MathAddParams, ProjectState, ReconnectingClient, RenderFrameParams, TitleStyle,
     TrimSilenceParams, default_socket_spec,
 };
 use animathio_core::{
@@ -71,7 +71,7 @@ pub(crate) fn build_backend(project: Option<PathBuf>) -> Result<Backend, String>
             HeadlessHandler::load_cached(&path, crate::asset_cache()).map_err(|e| e.to_string())?,
         ));
     }
-    match ControlClient::connect(&default_socket_spec().map_err(|e| e.to_string())?) {
+    match ReconnectingClient::connect(default_socket_spec().map_err(|e| e.to_string())?) {
         Ok(client) => Ok(Box::new(client)),
         Err(error) => Err(format!(
             "no running editor control socket found (pass --project for headless mode): {error}"
@@ -926,6 +926,9 @@ pub(crate) struct SetPlaying {
 pub(crate) struct SaveProject {
     /// Destination path (`.amio` or `project.json`); omit to overwrite the current file.
     pub(crate) path: Option<String>,
+    /// Replace an existing file at `path` instead of failing (default false).
+    #[serde(default)]
+    pub(crate) overwrite: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -3905,7 +3908,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Save the project to a .amio or project.json path, or overwrite the current file when path is omitted."
+        description = "Save the project to a .amio or project.json path, or to its current file when path is omitted. Another existing file is only replaced when overwrite is true."
     )]
     async fn save_project(
         &self,
@@ -3913,7 +3916,7 @@ impl McpServer {
     ) -> Result<CallToolResult, McpError> {
         let mut backend = self.backend.lock().await;
         let path = backend
-            .project_save(p.path.map(PathBuf::from))
+            .project_save(p.path.map(PathBuf::from), p.overwrite)
             .map_err(mcp_error)?;
         tool_text(json!({"path": path}))
     }
@@ -4921,17 +4924,22 @@ impl McpServer {
         tool_text(json!({ "path": path }))
     }
 
-    #[tool(description = "Import a v1 `.animathio` project, replacing the current project.")]
+    #[tool(
+        description = "Import a v1 `.animathio` project, replacing the current project. Returns warnings about anything that could not be carried over."
+    )]
     async fn import_v1(
         &self,
         Parameters(p): Parameters<ImportV1>,
     ) -> Result<CallToolResult, McpError> {
         let mut backend = self.backend.lock().await;
-        backend
+        let imported = backend
             .project_import_v1(PathBuf::from(&p.path))
             .map_err(mcp_error)?;
         let state = backend.project_get().map_err(mcp_error)?;
-        tool_text(json!({"tracks": state.project.tracks().len()}))
+        tool_text(json!({
+            "tracks": state.project.tracks().len(),
+            "warnings": imported.warnings,
+        }))
     }
 
     #[tool(

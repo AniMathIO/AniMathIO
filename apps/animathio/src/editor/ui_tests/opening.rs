@@ -115,7 +115,9 @@ fn control_saves_share_the_save_coordinator(cx: &mut TestAppContext) {
     let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
     let path = config_dir().join("control-save.amio");
     ui.update(|editor, _, cx| {
-        let target = editor.control_save_target(Some(path.clone())).unwrap();
+        let target = editor
+            .control_save_target(Some(path.clone()), true)
+            .unwrap();
         let request = editor.begin_save(target, false).unwrap();
         assert!(editor.save_pending);
         assert!(editor.begin_open(&path).is_err(), "the file being saved");
@@ -132,6 +134,7 @@ fn control_saves_share_the_save_coordinator(cx: &mut TestAppContext) {
             .handle_control_call(
                 animathio_control::Call::ProjectSave {
                     path: Some(config_dir().join(".").join("control-save.amio")),
+                    overwrite: true,
                 },
                 cx,
             )
@@ -146,6 +149,7 @@ fn control_saves_share_the_save_coordinator(cx: &mut TestAppContext) {
             .handle_control_call(
                 animathio_control::Call::ProjectSave {
                     path: Some(path.clone()),
+                    overwrite: true,
                 },
                 cx,
             )

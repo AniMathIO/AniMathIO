@@ -180,7 +180,7 @@ fn replacing_with_manim_resets_session_and_embeds_relative_assets() {
     let mut handler = plugin_handler();
     invoke(&mut handler, "graph.add", &json!({})).unwrap();
     handler
-        .project_save(Some(dir.path().join("old.amio")))
+        .project_save(Some(dir.path().join("old.amio")), false)
         .unwrap();
     handler.playback_seek(Time(TICKS_PER_SECOND)).unwrap();
     handler.playback_play().unwrap();
@@ -206,7 +206,7 @@ fn replacing_with_manim_resets_session_and_embeds_relative_assets() {
         png
     );
     let archive = dir.path().join("imported.amio");
-    handler.project_save(Some(archive.clone())).unwrap();
+    handler.project_save(Some(archive.clone()), false).unwrap();
     let reopened = HeadlessHandler::load(&archive).unwrap();
     assert_eq!(reopened.project(), handler.project());
     assert_eq!(reopened.assets(), handler.assets());

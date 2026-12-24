@@ -67,7 +67,7 @@ fn remove_clip_and_asset_then_save_reopens_and_undo_restores_bytes() {
             ],
         })
         .unwrap();
-    handler.project_save(Some(saved.clone())).unwrap();
+    handler.project_save(Some(saved.clone()), false).unwrap();
     let bundle = load(&saved);
     assert!(
         bundle.project.assets().is_empty(),
@@ -78,7 +78,7 @@ fn remove_clip_and_asset_then_save_reopens_and_undo_restores_bytes() {
     // Undo the batch, save again: the cached bytes and clip must come back.
     assert!(handler.history_undo().unwrap());
     let restored = dir.path().join("after-undo.amio");
-    handler.project_save(Some(restored.clone())).unwrap();
+    handler.project_save(Some(restored.clone()), false).unwrap();
     let bundle = load(&restored);
     assert_eq!(
         bundle
@@ -104,7 +104,7 @@ fn unused_but_listed_asset_is_kept_on_headless_save() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let saved = dir.path().join("unused-asset.amio");
-    handler.project_save(Some(saved.clone())).unwrap();
+    handler.project_save(Some(saved.clone()), false).unwrap();
     let bundle = load(&saved);
     assert!(bundle.project.assets().contains_key(&id));
     assert_eq!(
@@ -172,7 +172,7 @@ fn plugin_asset_references_survive_archive_and_json_save_remove_undo_redo() {
                     .is_err()
             );
             assert_eq!(handler.project(), &before);
-            handler.project_save(Some(path.clone())).unwrap();
+            handler.project_save(Some(path.clone()), false).unwrap();
             assert_eq!(HeadlessHandler::load(&path).unwrap().project(), &before);
 
             // Use a fresh JSON directory so an old sidecar cannot hide dropped bytes.
@@ -187,7 +187,9 @@ fn plugin_asset_references_survive_archive_and_json_save_remove_undo_redo() {
                     ],
                 })
                 .unwrap();
-            handler.project_save(Some(removed_path.clone())).unwrap();
+            handler
+                .project_save(Some(removed_path.clone()), false)
+                .unwrap();
             let reopened = HeadlessHandler::load(&removed_path).unwrap();
             assert!(reopened.project().assets().is_empty());
             if extension == "json" {
@@ -198,7 +200,9 @@ fn plugin_asset_references_survive_archive_and_json_save_remove_undo_redo() {
 
             assert!(handler.history_undo().unwrap());
             assert_eq!(handler.project(), &before);
-            handler.project_save(Some(removed_path.clone())).unwrap();
+            handler
+                .project_save(Some(removed_path.clone()), false)
+                .unwrap();
             assert_eq!(
                 HeadlessHandler::load(&removed_path).unwrap().project(),
                 &before
@@ -213,7 +217,9 @@ fn plugin_asset_references_survive_archive_and_json_save_remove_undo_redo() {
             };
             assert_eq!(bytes, b"video bytes");
             assert!(handler.history_redo().unwrap());
-            handler.project_save(Some(removed_path.clone())).unwrap();
+            handler
+                .project_save(Some(removed_path.clone()), false)
+                .unwrap();
             assert!(
                 HeadlessHandler::load(&removed_path)
                     .unwrap()

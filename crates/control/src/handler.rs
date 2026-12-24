@@ -41,9 +41,14 @@ pub trait ControlHandler {
         Ok(())
     }
 
-    /// Save the project, returning the path it was written to.
-    fn project_save(&mut self, path: Option<std::path::PathBuf>) -> Result<String, ControlError> {
-        from_value(self.handle(Call::ProjectSave { path })?)
+    /// Save the project, returning the path it was written to. A `path` that names an existing
+    /// file other than the project's own needs `overwrite`.
+    fn project_save(
+        &mut self,
+        path: Option<std::path::PathBuf>,
+        overwrite: bool,
+    ) -> Result<String, ControlError> {
+        from_value(self.handle(Call::ProjectSave { path, overwrite })?)
     }
 
     /// Apply a command through the shared history.
@@ -134,9 +139,11 @@ pub trait ControlHandler {
     }
 
     /// Import a v1 `.animathio` project, replacing the current one.
-    fn project_import_v1(&mut self, path: std::path::PathBuf) -> Result<(), ControlError> {
-        let () = from_value(self.handle(Call::ProjectImportV1 { path })?)?;
-        Ok(())
+    fn project_import_v1(
+        &mut self,
+        path: std::path::PathBuf,
+    ) -> Result<crate::ImportV1Result, ControlError> {
+        from_value(self.handle(Call::ProjectImportV1 { path })?)
     }
 
     /// List bundled title compositions and fields.
