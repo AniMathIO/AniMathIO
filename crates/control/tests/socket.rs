@@ -3,7 +3,7 @@
 
 use animathio_control::{
     Call, ControlClient, ControlError, ControlHandler, ControlServer, HeadlessHandler,
-    ProjectState, RenderFrameParams, RenderFrameResult, SocketSpec, from_value,
+    ProjectState, ReconnectingClient, RenderFrameParams, RenderFrameResult, SocketSpec, from_value,
 };
 use animathio_core::{Command, Time, Track, TrackId};
 
@@ -265,6 +265,45 @@ fn editor_closed_error_round_trips_without_changing_the_envelope() {
         Err(ControlError::EditorClosed)
     ));
     drop(client);
+    drop(running);
+}
+
+// On Windows a connection thread only ends with its client, so one process cannot play the
+// editor that went away.
+#[cfg(unix)]
+#[test]
+fn a_client_finds_the_restarted_editor() {
+    let dir = private_dir();
+    let spec = spec(dir.path());
+    let start = || {
+        ControlServer::bind(spec.clone())
+            .unwrap()
+            .spawn(HeadlessHandler::new())
+            .unwrap()
+    };
+    let add = |id| Call::CommandApply {
+        command: Command::AddTrack {
+            track: Track::new(TrackId(id), "track"),
+            index: 0,
+        },
+    };
+    let running = start();
+    let mut client = ReconnectingClient::connect(spec.clone()).unwrap();
+    client.handle(add(1)).unwrap();
+    drop(running);
+
+    // The call that meets the dead connection says so and is never sent twice.
+    let error = client.handle(add(2)).unwrap_err().to_string();
+    assert!(
+        error.contains("connection to the editor was lost"),
+        "{error}"
+    );
+    let error = client.handle(add(3)).unwrap_err().to_string();
+    assert!(error.contains("not running"), "{error}");
+
+    let running = start();
+    assert_eq!(client.project_get().unwrap().project.tracks(), []);
+    client.handle(add(4)).unwrap();
     drop(running);
 }
 

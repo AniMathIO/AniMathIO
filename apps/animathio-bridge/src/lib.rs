@@ -220,7 +220,10 @@ impl Bridge {
             let added = backend.handle(call).map_err(|e| e.to_string())?;
             if save {
                 backend
-                    .handle(Call::ProjectSave { path: None })
+                    .handle(Call::ProjectSave {
+                        path: None,
+                        overwrite: false,
+                    })
                     .map_err(|e| format!("imported, but saving the project failed: {e}"))?;
             }
             Ok(added)

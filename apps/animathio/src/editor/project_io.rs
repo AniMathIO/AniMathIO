@@ -728,18 +728,38 @@ impl Editor {
             .add_filter("AniMathIO v1", &["animathio"])
             .pick_file()
         {
-            match self.import_control_v1(&path) {
-                Ok(()) => {
-                    self.marks = InOut::default();
-                    self.shuttle = Shuttle::default();
-                    self.after_edit(cx);
-                }
-                Err(error) => {
-                    self.error = Some(format!("Could not import {}: {error}", file_name(&path)));
-                    cx.notify();
-                }
+            self.import_legacy_file(&path, cx);
+        }
+    }
+
+    pub(super) fn import_legacy_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        match self.import_control_v1(path) {
+            Ok(result) => {
+                self.report_import_warnings(path, &result.warnings);
+                self.marks = InOut::default();
+                self.shuttle = Shuttle::default();
+                self.after_edit(cx);
+            }
+            Err(error) => {
+                self.error = Some(format!("Could not import {}: {error}", file_name(path)));
+                cx.notify();
             }
         }
+    }
+
+    /// Tell the user what an import left out or changed; the notice stays until it is closed.
+    pub(super) fn report_import_warnings(&mut self, path: &Path, warnings: &[String]) {
+        const LISTED: usize = 6;
+        if warnings.is_empty() {
+            return;
+        }
+        let mut lines = vec![format!("{} was imported with warnings:", file_name(path))];
+        lines.extend(warnings.iter().take(LISTED).cloned());
+        if warnings.len() > LISTED {
+            lines.push(format!("and {} more", warnings.len() - LISTED));
+        }
+        self.notices
+            .push(crate::style::Toast::warning(lines.join("\n")).autohide(false));
     }
 }
 

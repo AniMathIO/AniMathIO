@@ -444,6 +444,7 @@ async fn project_mode_saves_after_import() {
     handler
         .handle(Call::ProjectSave {
             path: Some(project.clone()),
+            overwrite: false,
         })
         .unwrap();
     // `Bridge::project` minus the shared on-disk asset cache, which tests must not touch.

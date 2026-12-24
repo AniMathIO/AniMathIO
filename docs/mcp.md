@@ -29,7 +29,7 @@ animathio-cli --version
 
 `animathio-cli mcp` works in two modes through the exact same `ControlHandler` interface:
 
-- **Live editor mode** (start the editor with `animathio --control` or `ANIMATHIO_CONTROL=1`, then run `animathio-cli mcp`): Connects over a user-only local socket. Edits appear immediately in the timeline and undo stack; if no editor is running, `animathio-cli mcp` exits with an error telling you to pass `--project`.
+- **Live editor mode** (start the editor with `animathio --control` or `ANIMATHIO_CONTROL=1`, then run `animathio-cli mcp`): Connects over a user-only local socket. Edits appear immediately in the timeline and undo stack; if no editor is running, `animathio-cli mcp` exits with an error telling you to pass `--project`. When the editor is closed and started again later, the first call after that reports the lost connection and the next one connects to the new editor.
 - **Headless project-file mode** (`animathio-cli mcp --project /path/to/project.amio`): Opens a `.amio` archive or `project.json` in memory without launching the GUI. Call `save_project` to persist edits back to disk, or `render_frame` / `export_video` to render outputs directly.
 
 Create a starter project if you don't have one yet:
@@ -156,13 +156,13 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 | `seek` | Move the playhead to a timeline time | `time_ms` |
 | `set_playing` | Start or pause timeline playback | `playing` (`bool`) |
 | `set_selection` | Replace the live editor's clip selection and inspector focus | `clips` (clip ids; empty clears), optional `primary` (must be one of `clips`); every id must exist |
-| `save_project` | Save the project to `.amio` or `project.json` | Optional `path` (omitted overwrites current file) |
+| `save_project` | Save the project to `.amio` or `project.json` | Optional `path` (`.amio` or `.json`; omitted overwrites the current file), `overwrite` (replace another existing file) |
 | `open_project` | Load a `.amio` archive or `project.json` file, replacing the project and clearing undo history | `path` (must be an existing regular file) |
 | `render_frame` | Render one frame to PNG (returns inline PNG image block + JSON metadata, or writes `output`) | Optional `frame`, `time_ms`, `width`, `height`, `output` path (`.png`), `overwrite` |
 | `render_status` | Read the live editor's preview render/presentation status and playback statistics | No parameters; requires a connected editor (headless reports an error) |
 | `render_wait_presented` | Wait until the viewer paints at least `generation`, then return the render status | Optional `generation` (default: latest requested) and `timeout_ms` (default 30000, at most 120000); requires a connected editor |
 | `export_video` | Export an offline MP4 (H.264 + AAC) or WebM (VP9 + Opus) snapshot | `path`, optional `format` (`mp4`/`webm`), `overwrite`, `embed_chapters` (MP4 default `true`), `from_ms`/`to_ms` (range bounds in ms; default the whole project; `to_ms` is exclusive and greater than `from_ms`), `fps` (number, `"30000/1001"`, or `{numerator, denominator}`), `crf` (0–51) |
-| `import_v1` | Import a v1 `.animathio` project, replacing the current project | `path` |
+| `import_v1` | Import a v1 `.animathio` project, replacing the current project; returns `tracks` and `warnings` (what could not be carried over) | `path` |
 | `import_manim_scene` | Import a Manim Community scene without executing Python | Exactly one of `path` or `source`; optional `script_dir`, `scene`, `replace` |
 | `cut_at` | Split every clip on every track at each given time (one undo step) | `times_ms` array; splits only clips strictly containing a time |
 | `ripple_delete` | Delete one clip and close the gap on its own track (one undo step) | `id`; linked companions follow; other tracks stay put |
@@ -397,7 +397,7 @@ A closed editor bridge or dropped reply channel returns **-32004** immediately w
 | --- | --- | --- |
 | `project.get` | — | `ProjectState` (project, path, playhead, playing) |
 | `project.open` | `{ path }` | — |
-| `project.save` | `{ path? }` | saved path |
+| `project.save` | `{ path?, overwrite? }` | saved path; without `path` the project's own file is written. Another `path` must end in `.amio` or `.json`, and an existing file there is refused unless `overwrite` is true |
 | `command.apply` | `{ command }` | — (applied through the shared history) |
 | `history.undo` | — | whether an edit was undone |
 | `history.redo` | — | whether an edit was redone |
@@ -413,7 +413,7 @@ A closed editor bridge or dropped reply channel returns **-32004** immediately w
 | `media.add_sequence` | `{ params: { directory, pattern, start_number?, frame_rate?, source_script?, source_hash? } }` | `track_id`, `clip_id`, `asset_id`, `frames`, `duration`, `has_alpha`, `frame_rate`; bounded import of a numbered PNG sequence (`frame_%04d.png`, `frame_####.png`, or `frame_0001.png`) strictly inside `directory` as one `MediaKind::Sequence` video clip, one undo step |
 | `assets.import` | `{ path }` | `AssetInfo` (id, name, media_type) |
 | `timeline.list` | — | `Timeline` (frame rate, duration, tracks, clips) |
-| `project.import_v1` | `{ path }` | — (replaces the current project) |
+| `project.import_v1` | `{ path }` | `{ warnings }`, one text per thing that could not be carried over (replaces the current project) |
 | `math.add` | `{ params: { latex, mode?, size?, color?, x?, y?, start?, duration?, reveal_duration? } }` | `{ track_id, clip_id }` |
 | `graph.add` | `{ params: { x_min?, x_max?, y_min?, y_max?, items?, show_grid?, show_axes?, show_labels?, color?, x?, y?, start?, duration?, draw_duration? } }` | `{ track_id, clip_id }` |
 | `titles.list` | — | Bundled title presets and editable fields |

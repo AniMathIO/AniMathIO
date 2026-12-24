@@ -216,6 +216,38 @@ pub fn validate_png_output(path: &Path, overwrite: bool) -> Result<PathBuf, Cont
     Ok(target)
 }
 
+/// Where `project.save` writes: `path`, else the project's own file (`current`). Another
+/// path must end in `.amio` or `.json`, and an existing file there is refused unless
+/// `overwrite` is set.
+pub fn project_save_target(
+    path: Option<PathBuf>,
+    current: Option<&Path>,
+    overwrite: bool,
+) -> Result<PathBuf, ControlError> {
+    let Some(path) = path.or_else(|| current.map(Path::to_owned)) else {
+        return Err(ControlError::Unsupported(
+            "project has never been saved; supply a path".to_owned(),
+        ));
+    };
+    let target = validate_output_file(&path)?;
+    if current.is_some_and(|current| same_file(&path, current)) {
+        return Ok(target);
+    }
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("amio") || e.eq_ignore_ascii_case("json"))
+    {
+        return Err(ControlError::InvalidPath(format!(
+            "a project is saved as .amio or .json: {}",
+            path.display()
+        )));
+    }
+    if target.exists() && !overwrite {
+        return Err(ControlError::AlreadyExists(target));
+    }
+    Ok(target)
+}
+
 /// Resolve existing prefixes before appending missing components. Re-resolve after
 /// each component so `missing/../link` also follows the existing symlink.
 fn resolve(path: &Path) -> PathBuf {

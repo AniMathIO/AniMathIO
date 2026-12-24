@@ -61,6 +61,7 @@ fn control_sequence_round_trip_source_metadata_and_trim_limits() {
     handler
         .handle(Call::ProjectSave {
             path: Some(amio_path.clone()),
+            overwrite: false,
         })
         .unwrap();
     let bundle = read_amio(std::fs::File::open(&amio_path).unwrap(), Limits::default()).unwrap();
@@ -324,12 +325,18 @@ fn cached_sequences_stay_on_disk_through_save_reload_and_render() {
     handler
         .handle(Call::ProjectSave {
             path: Some(amio.clone()),
+            overwrite: false,
         })
         .unwrap();
     let mut reopened = HeadlessHandler::load_cached(&amio, Some(cache.clone())).unwrap();
     assert!(disk_backed(&reopened));
     // Saving over the open archive, then deleting it, leaves the frames readable.
-    reopened.handle(Call::ProjectSave { path: None }).unwrap();
+    reopened
+        .handle(Call::ProjectSave {
+            path: None,
+            overwrite: false,
+        })
+        .unwrap();
     std::fs::remove_file(&amio).unwrap();
     let frame1 = fps.frame_to_time(1, Rounding::Floor).unwrap();
     assert_eq!(render_pixel(&mut reopened, frame1, &out), colors[1]);

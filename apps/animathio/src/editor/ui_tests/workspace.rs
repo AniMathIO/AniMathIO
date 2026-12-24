@@ -92,6 +92,22 @@ fn empty_project_keeps_status_summary(cx: &mut TestAppContext) {
     std::fs::remove_file(path).ok();
 }
 
+/// A v1 import says what it had to leave out, and stays quiet when nothing was.
+#[gpui::test]
+fn a_v1_import_shows_its_warnings(cx: &mut TestAppContext) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/import-v1/tests/fixtures");
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    ui.update(|editor, _, cx| {
+        let before = editor.notices.len();
+        editor.import_legacy_file(&fixtures.join("empty.animathio"), cx);
+        assert_eq!(editor.notices.len(), before, "nothing to report");
+        editor.import_legacy_file(&fixtures.join("missing-media.animathio"), cx);
+        assert_eq!(editor.notices.len(), before + 1);
+        assert_eq!(editor.error, None);
+    });
+}
+
 #[gpui::test]
 fn empty_manim_import_keeps_status_summary(cx: &mut TestAppContext) {
     if !require_plugins("empty_manim_import_keeps_status_summary") {
