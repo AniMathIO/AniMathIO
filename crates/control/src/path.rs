@@ -187,6 +187,14 @@ pub fn validate_output_file(path: &Path) -> Result<PathBuf, ControlError> {
         target.push(component);
     }
     target.push(file_name);
+    // Links to existing files are resolved by now, so this one leads nowhere: its real
+    // name and type cannot be checked.
+    if target.is_symlink() {
+        return Err(ControlError::InvalidPath(format!(
+            "the link points to a missing file: {}",
+            path.display()
+        )));
+    }
     if target.exists() && !target.is_file() {
         return Err(ControlError::InvalidPath(format!(
             "not a regular file: {}",
@@ -371,6 +379,11 @@ mod tests {
         let project = dir.path().join("link.amio");
         assert!(project_save_target(Some(project), None, true).is_err());
         assert!(validate_png_output(&dir.path().join("link.png"), true).is_err());
+
+        // A link to a file that does not exist yet is refused too.
+        let dangling = dir.path().join("dangling.png");
+        std::os::unix::fs::symlink(dir.path().join("missing.txt"), &dangling).unwrap();
+        assert!(validate_png_output(&dangling, false).is_err());
     }
 
     #[cfg(unix)]
