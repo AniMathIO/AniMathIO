@@ -365,7 +365,8 @@ fn two_tracks() -> Project {
     project
 }
 
-/// A damaged autosave never blocks the saved project.
+/// A damaged autosave never blocks the saved project, and the next autosave does not replace
+/// it: it may hold the only copy of unsaved work.
 #[gpui::test]
 fn an_unreadable_autosave_opens_the_saved_version(cx: &mut TestAppContext) {
     let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
@@ -385,9 +386,17 @@ fn an_unreadable_autosave_opens_the_saved_version(cx: &mut TestAppContext) {
         assert_eq!(editor.project.frame_rate(), fps(24));
         assert!(!editor.dirty);
     });
-    // A save leaves the unreadable file alone.
-    ui.update(|editor, _, cx| editor.save_background(path.clone(), false, cx));
+    // Neither an autosave nor a save touches the unreadable file.
+    let kept = config_dir().join("autosave-damaged.amio.autosave.1");
+    ui.update(|editor, _, cx| {
+        editor.dirty = true;
+        editor.save_background(autosave.clone(), true, cx);
+    });
     assert!(autosave.exists());
+    ui.update(|editor, _, cx| editor.save_background(path.clone(), false, cx));
+    assert!(!autosave.exists());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"not a project");
+    std::fs::remove_file(kept).unwrap();
 
     // With no saved file there is nothing to fall back to.
     std::fs::remove_file(&path).unwrap();

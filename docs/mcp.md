@@ -157,7 +157,7 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 | `set_playing` | Start or pause timeline playback | `playing` (`bool`) |
 | `set_selection` | Replace the live editor's clip selection and inspector focus | `clips` (clip ids; empty clears), optional `primary` (must be one of `clips`); every id must exist |
 | `save_project` | Save the project to `.amio` or `project.json` | Optional `path` (omitted overwrites current file) |
-| `open_project` | Load a `.amio` archive or `project.json` file, replacing the project and clearing undo history | `path` (must be an existing regular file). In the editor, a newer autosave beside the file is recovered |
+| `open_project` | Load a `.amio` archive or `project.json` file, replacing the project and clearing undo history | `path` (must be an existing regular file) |
 | `render_frame` | Render one frame to PNG (returns inline PNG image block + JSON metadata, or writes `output`) | Optional `frame`, `time_ms`, `width`, `height`, `output` path (`.png`), `overwrite` |
 | `render_status` | Read the live editor's preview render/presentation status and playback statistics | No parameters; requires a connected editor (headless reports an error) |
 | `render_wait_presented` | Wait until the viewer paints at least `generation`, then return the render status | Optional `generation` (default: latest requested) and `timeout_ms` (default 30000, at most 120000); requires a connected editor |
@@ -203,6 +203,8 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 `list_element_kinds` returns both the 11 typed `math_objects` (for `add_math_object`) and every loaded `clip-source` / `raster-source` plugin with its `InspectorParam` schema (for `add_plugin_clip` and `set_plugin_param`). For example, use `add_plugin_clip` with `"plugin": "org.animathio.shapes"` and `"params": {"shape": "star", "fill": "#ffd166"}` to add shapes beyond the Math panel's 11 kinds.
 
 `render_frame` returns the JSON metadata (`size`, `path`) in `content[0]` and, when `output` is omitted, the PNG once as an inline `image/png` `ImageContent` block in `content[1]` (the text block carries no base64) so MCP clients can inspect frames directly. Inline frames are limited to 2048 px on the long side and 4 megapixels; pass `output` for larger frames (up to 8192 px and 33 megapixels). `output` must end in `.png` and an existing file is refused unless `overwrite` is `true`.
+
+In the live editor, `open_project` recovers a newer autosave beside the file.
 
 `import_manim_scene` appends imported tracks with remapped identities by default, as one undo step; an import that fails changes nothing. `replace: true` replaces the project, clears its saved path and undo history, and resets playback. The returned report contains track/asset counts and `warnings` and `infos` arrays. File input uses the canonical script parent for relative assets unless `script_dir` is provided; inline input should provide `script_dir` when it references relative assets. The import runs inside the `org.animathio.import-manim` importer plugin (API 1.1), which reads image files only below that directory through the bounded `read-sibling` host import; the call fails with a hint to run `scripts/build-plugins.sh` when the plugin is not loaded. Source size is limited by the importer and the host (`max_import_source_bytes`).
 

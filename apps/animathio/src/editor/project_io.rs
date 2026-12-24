@@ -500,7 +500,7 @@ impl Editor {
                 self.assets = Arc::new(assets.clone());
                 self.path = Some(path.to_path_buf());
                 self.dirty = recovery == Recovery::Recovered;
-                // An unreadable autosave is not ours to delete: a newer version may read it.
+                // An unreadable autosave is not ours to delete (it is set aside below).
                 self.autosave = if matches!(recovery, Recovery::Unreadable(_)) {
                     None
                 } else {
@@ -536,10 +536,16 @@ impl Editor {
                         )));
                     }
                     Recovery::Unreadable(reason) => {
-                        self.notices.push(crate::style::Toast::info(format!(
-                            "Opened the saved version of {}: its autosave could not be read ({reason})",
-                            file_name(path)
-                        )));
+                        let kept = set_autosave_aside(path).map_or_else(String::new, |kept| {
+                            format!(". It was kept as {}", file_name(&kept))
+                        });
+                        self.notices.push(
+                            crate::style::Toast::warning(format!(
+                                "Opened the saved version of {}: its autosave could not be read ({reason}){kept}",
+                                file_name(path)
+                            ))
+                            .autohide(false),
+                        );
                     }
                 }
                 true

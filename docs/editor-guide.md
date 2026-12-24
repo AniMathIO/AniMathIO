@@ -581,8 +581,7 @@ Presets apply to an export snapshot, keeping project settings unchanged. Existin
 files require confirmation. Exports never block the editor: "Add to queue" or "Export"
 snapshots the project into a job, and the Export queue popover (status bar, View menu) runs
 jobs one at a time with progress, ETA, cancel, show-in-folder/open and error text; toasts
-announce completion or failure. Closing the window while an export runs asks first, because
-quitting cancels it.
+announce completion or failure.
 File → Project settings edits the canvas size (choosing a preset fills it in at once), the
 frame rate (a list of common rates, or Custom… for a rational such as 30000/1001) and the
 background. Preferences (Ctrl/Cmd+,) groups its settings under General (autosave
@@ -596,7 +595,9 @@ While a saved project has unsaved changes, autosave writes them to `<project>.am
 beside it, with the permissions of the project. Saving the project or discarding the changes
 deletes that file. When it is still there and newer at the next open (after a crash, for
 example), the editor asks whether to recover the changes or open the saved version. An
-autosave that cannot be read never blocks the saved project.
+autosave that cannot be read never blocks the saved project; it is kept beside it under a
+numbered name (`<project>.amio.autosave.1`). Closing the window while an export runs asks
+first, because quitting cancels it.
 In custom dialogs, Enter runs the primary action and Escape cancels. Invalid values
 keep the form open and show an error inside it. Math source fields accept
 Shift+Enter for a new line.
