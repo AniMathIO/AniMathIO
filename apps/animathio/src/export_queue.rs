@@ -206,6 +206,13 @@ impl ExportQueue {
             _ => {}
         }
     }
+    /// [`Self::cancel`] every unfinished job.
+    pub(crate) fn cancel_all(&mut self) {
+        let ids: Vec<_> = self.jobs.iter().map(|job| job.id).collect();
+        for id in ids {
+            self.cancel(id);
+        }
+    }
     /// Forget one finished job.
     pub(crate) fn remove(&mut self, id: u64) {
         self.jobs.retain(|j| j.id != id || !j.state.is_finished());

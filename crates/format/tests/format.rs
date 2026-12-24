@@ -246,6 +246,46 @@ fn configurable_limits_reject_oversized_archives() {
     }
 }
 
+/// Media accepted by [`check_media_room`] can be saved and read again with the same limits.
+#[test]
+fn accepted_media_round_trips_within_the_same_limits() {
+    let limits = Limits {
+        project_bytes: 4096,
+        total_bytes: 4096 + 100,
+        ..Limits::default()
+    };
+    let mut project = Project::default();
+    let mut assets = AssetMap::new();
+    let mut add = |project: &mut Project, byte: u8, len: usize| {
+        let bytes = AssetBytes::from(vec![byte; len]);
+        let id = bytes.id();
+        check_media_room(project, &assets, [(&id, &bytes)], limits)?;
+        if !project.assets().contains_key(&id) {
+            Command::AddAsset {
+                id: id.clone(),
+                asset: Asset {
+                    name: "media".into(),
+                    media_type: "image/png".into(),
+                },
+            }
+            .apply(project)
+            .unwrap();
+        }
+        assets.insert(id, bytes);
+        let file = write_amio(Cursor::new(Vec::new()), project, &assets).unwrap();
+        let read = read_amio(file, limits).unwrap();
+        assert_eq!(&read.project, project);
+        Ok::<_, animathio_format::Error>(())
+    };
+    add(&mut project, 1, 60).unwrap();
+    let error = add(&mut project, 2, 41).unwrap_err().to_string();
+    assert!(error.contains("limit for one project"), "{error}");
+    // Filling the limit exactly works, and media already in the project can be used again.
+    add(&mut project, 2, 40).unwrap();
+    add(&mut project, 1, 60).unwrap();
+    assert!(add(&mut project, 3, 1).is_err());
+}
+
 proptest! {
     #[test]
     fn json_and_container_roundtrip_with_arbitrary_content(bytes in prop::collection::vec(any::<u8>(), 0..2048), gain in -1e12_f64..1e12_f64) {

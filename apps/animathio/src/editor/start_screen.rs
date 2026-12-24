@@ -141,7 +141,9 @@ impl Editor {
                                     .debug_selector(|| "start-open".into())
                                     .icon(icons::icon(IconName::FolderOpen))
                                     .label("Open project…")
-                                    .on_click(cx.listener(|this, _, _, cx| this.open(cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.open(window, cx)),
+                                    ),
                             )
                             .child(
                                 style::secondary_button("start-import", cx)
@@ -324,9 +326,9 @@ impl Editor {
                         .focusable()
                         .tab_index(0)
                         .focus_visible(|this| this.border_color(style::hex(color::ACCENT)))
-                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                this.open_path(&keyboard_path, cx);
+                                this.open_path(&keyboard_path, window, cx);
                                 cx.stop_propagation();
                             }
                         }))
@@ -370,7 +372,9 @@ impl Editor {
                                 .child(path.display().to_string()),
                         )
                         .child(div().text_role(Role::Caption).child(modified))
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_path(&path, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_path(&path, window, cx);
+                        }))
                 }),
         )
     }

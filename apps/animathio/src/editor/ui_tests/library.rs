@@ -1,6 +1,6 @@
 //! Library tabs, asset import and adding media and elements.
 
-use super::fixtures::{sample, voice_and_music, wav};
+use super::fixtures::{full_of_media, sample, voice_and_music, wav};
 use super::helpers::{bounds_of, clear_error, clip_count, last_error, search_library};
 use super::{
     BTreeMap, Command, LeftTab, Project, TestAppContext, Time, Ui, actions, require_plugins,
@@ -458,6 +458,28 @@ fn import_names_every_refused_file_and_still_imports_the_rest(cx: &mut TestAppCo
         error.starts_with("usability-notes.txt is not a supported"),
         "{error}"
     );
+}
+
+/// A project must never outgrow what can be opened again: the import that would do it is
+/// refused by name, and media the project already has can still be placed.
+#[gpui::test]
+fn import_past_the_project_media_limit_is_refused(cx: &mut TestAppContext) {
+    let (project, assets) = full_of_media();
+    let mut ui = Ui::open(cx, project.clone(), assets);
+    let path = super::config_dir().join("one-too-many.wav");
+    std::fs::write(&path, wav(&[(0.25, 800)])).unwrap();
+    ui.update(|editor, _, cx| editor.import_paths(&[path], None, cx));
+    let error = last_error(&ui);
+    assert!(
+        error.starts_with("one-too-many.wav could not be imported"),
+        "{error}"
+    );
+    assert!(error.contains("limit for one project"), "{error}");
+    ui.read(|editor| {
+        assert_eq!(editor.project, project);
+        assert_eq!(editor.assets.len(), project.assets().len());
+        assert!(!editor.dirty);
+    });
 }
 
 #[gpui::test]

@@ -2094,8 +2094,83 @@ pub(super) fn autosave_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Rename the autosave of `project` that could not be read, and return its new path. The next
+/// autosave would replace it, and it may hold the only copy of unsaved work: a newer version
+/// may read it, or this one once the disk has room again.
+pub(super) fn set_autosave_aside(project: &Path) -> Option<PathBuf> {
+    let autosave = autosave_path(project);
+    let kept = (1..=u32::MAX)
+        .map(|n| {
+            let mut name = autosave.as_os_str().to_owned();
+            name.push(format!(".{n}"));
+            PathBuf::from(name)
+        })
+        .find(|kept| std::fs::symlink_metadata(kept).is_err())?;
+    std::fs::rename(&autosave, &kept).ok()?;
+    Some(kept)
+}
+
+/// One state of an autosave file on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AutosaveFile {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl AutosaveFile {
+    pub(super) fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self {
+            path: path.to_path_buf(),
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+        })
+    }
+
+    /// Delete the file unless something else (another window) has written it since.
+    pub(super) fn remove(&self) {
+        if Self::read(&self.path).as_ref() == Some(self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// What became of the autosave when a project was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Recovery {
+    /// The saved file was read.
+    None,
+    /// The newer autosave was read.
+    Recovered,
+    /// The newer autosave could not be read (for this reason), so the saved file was.
+    Unreadable(String),
+}
+
+/// Whether `path` has an autosave with changes the file lacks: a newer one, or one whose file
+/// is gone.
+pub(crate) fn newer_autosave(path: &Path) -> bool {
+    match (modified(path), modified(&autosave_path(path))) {
+        (Some(main), Some(auto)) => auto > main,
+        (None, Some(_)) => true,
+        _ => false,
+    }
+}
+
 pub(super) fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// The limits for opening a file of `len` bytes. Imports keep a project within the default
+/// total, but one that already grew past it must still open. The editor stores media
+/// uncompressed, so a file never needs more memory than its own size, and a small crafted
+/// file gets no more than the default.
+fn open_limits(len: u64) -> animathio_format::Limits {
+    let limits = animathio_format::Limits::default();
+    animathio_format::Limits {
+        total_bytes: limits.total_bytes.max(len),
+        ..limits
+    }
 }
 
 /// Read a project, streaming image sequences into the asset cache. Setting `cancel` stops a
@@ -2106,8 +2181,8 @@ pub(crate) fn read_project(
     progress: impl FnMut(u64, u64),
 ) -> Result<(Project, AssetMap), String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let limits = open_limits(file.metadata().map_or(0, |metadata| metadata.len()));
     let reader = std::io::BufReader::new(file);
-    let limits = animathio_format::Limits::default();
     let cache = crate::editor_env::asset_cache().map(|cache| match cancel {
         Some(cancel) => cache.with_cancel(Arc::clone(cancel)),
         None => cache,
@@ -2127,7 +2202,8 @@ pub(crate) fn read_project(
 }
 
 /// Read a project, preferring a newer `<file>.amio.autosave` when it exists so a
-/// crash mid-edit can be recovered. Returns the recovered flag alongside the data.
+/// crash mid-edit can be recovered. An autosave that cannot be read never blocks the saved
+/// file. Interactive opens ask first (see [`Editor::open_path`]).
 pub(crate) fn read_project_with_recovery(path: &Path) -> Result<LoadedProject, String> {
     read_project_with_recovery_cancellable(path, None, |_, _| {})
 }
@@ -2136,17 +2212,18 @@ pub(crate) fn read_project_with_recovery(path: &Path) -> Result<LoadedProject, S
 pub(crate) fn read_project_with_recovery_cancellable(
     path: &Path,
     cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
-    progress: impl FnMut(u64, u64),
+    mut progress: impl FnMut(u64, u64),
 ) -> Result<LoadedProject, String> {
-    let autosave = autosave_path(path);
-    let use_autosave = match (modified(path), modified(&autosave)) {
-        (Some(main), Some(auto)) => auto > main,
-        (None, Some(_)) => true,
-        _ => false,
-    };
-    let source = if use_autosave { &autosave } else { path };
-    let (project, assets) = read_project(source, cancel, progress)?;
-    Ok((project, assets, use_autosave))
+    let mut recovery = Recovery::None;
+    if newer_autosave(path) {
+        match read_project(&autosave_path(path), cancel, &mut progress) {
+            Ok((project, assets)) => return Ok((project, assets, Recovery::Recovered)),
+            Err(error) if !path.exists() => return Err(error),
+            Err(error) => recovery = Recovery::Unreadable(error),
+        }
+    }
+    let (project, assets) = read_project(path, cancel, progress)?;
+    Ok((project, assets, recovery))
 }
 
 pub(super) fn write_project(
@@ -2158,6 +2235,16 @@ pub(super) fn write_project(
     // removal cannot leave orphaned entries that fail the manifest check.
     animathio_format::save_amio(path, project, assets).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Write the autosave `path` of the project file `original`, with its permissions.
+pub(super) fn write_autosave(
+    path: &Path,
+    original: &Path,
+    project: &Project,
+    assets: &AssetMap,
+) -> Result<(), String> {
+    animathio_format::save_amio_copy(path, original, project, assets).map_err(|e| e.to_string())
 }
 
 /// Inspector (display) value for a model value: rotation shows in degrees.
@@ -2181,6 +2268,16 @@ pub(super) fn field_model_value(field: &Field, value: f64) -> f64 {
 #[cfg(test)]
 mod ui_units_tests {
     use super::*;
+    #[core::prelude::v1::test]
+    fn a_project_over_the_import_limit_still_opens() {
+        let default = animathio_format::Limits::default();
+        // A small file gets the default total, whatever it claims to hold.
+        assert_eq!(open_limits(1024).total_bytes, default.total_bytes);
+        let large = default.total_bytes * 2;
+        assert_eq!(open_limits(large).total_bytes, large);
+        assert_eq!(open_limits(large).asset_bytes, default.asset_bytes);
+    }
+
     #[core::prelude::v1::test]
     fn rotation_degrees_round_trip() {
         let field = Field::Transform(TransformProperty::Rotation);

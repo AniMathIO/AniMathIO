@@ -137,6 +137,8 @@ impl HeadlessHandler {
             .file_name()
             .map_or_else(|| "asset".to_owned(), |n| n.to_string_lossy().into_owned());
         let media_type = media_type_of(&name).to_owned();
+        let bytes = bytes.into();
+        crate::check_media_room(&self.project, &self.assets, &id, &bytes)?;
         animathio_core::insert_asset(&mut self.assets, id.clone(), bytes);
         Ok(AssetInfo {
             id,
@@ -513,6 +515,7 @@ impl ControlHandler for HeadlessHandler {
                     source_script.as_deref(),
                     source_hash.as_deref(),
                 )?;
+                crate::check_media_room(&self.project, &self.assets, &id, &bytes)?;
                 self.history.execute(&mut self.project, &command)?;
                 animathio_core::insert_asset(&mut self.assets, id, bytes);
                 result
@@ -523,6 +526,7 @@ impl ControlHandler for HeadlessHandler {
                     &params,
                     self.asset_cache.as_ref(),
                 )?;
+                crate::check_media_room(&self.project, &self.assets, &id, &bytes)?;
                 self.history.execute(&mut self.project, &command)?;
                 animathio_core::insert_asset(&mut self.assets, id, bytes);
                 result

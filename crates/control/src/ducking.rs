@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 /// Most voice regions one proposal may contain.
 const MAX_REGIONS: usize = 2000;
 /// Largest nested batch chunk (the core caps one batch at 1024 edits).
-const CHUNK: usize = 1000;
+pub(crate) const CHUNK: usize = 1000;
 const MS: i64 = TICKS_PER_SECOND / 1000;
 
 /// Ducking options. All times are timeline ticks.

@@ -86,7 +86,8 @@ mod workspace;
 use dialogs::ReplaceProject;
 use support::*;
 pub(crate) use support::{
-    color_from_json, load_plugins, point_from_json, read_project_with_recovery,
+    Recovery, color_from_json, load_plugins, newer_autosave, point_from_json,
+    read_project_with_recovery,
 };
 
 /// A marker-name line and a tick-number line, with room between them at either density.
@@ -158,9 +159,8 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[index.min(sorted.len() - 1)]
 }
 
-/// A project loaded from disk together with its asset bytes and the autosave
-/// recovery flag.
-type LoadedProject = (Project, AssetMap, bool);
+/// A project loaded from disk together with its asset bytes and what became of its autosave.
+type LoadedProject = (Project, AssetMap, Recovery);
 
 /// A context-menu action on one clip.
 type ClipAction = fn(&mut Editor, ClipId, &mut Context<Editor>);
@@ -597,6 +597,11 @@ pub(crate) struct Editor {
     cache_notice_shown: bool,
     /// The user was told this project's media is too large to autosave (once per project).
     autosave_skip_noticed: bool,
+    /// The autosave this session wrote, recovered or was told to ignore: the only one a save
+    /// or a discard may delete (another window can have the same project open).
+    autosave: Option<AutosaveFile>,
+    /// The user discarded the changes an autosave still being written holds.
+    autosave_discarded: bool,
     pool: AudioPool,
     audio_ids: BTreeSet<AssetId>,
     path: Option<PathBuf>,
@@ -1089,6 +1094,10 @@ impl Editor {
             save_target: None,
             cache_notice_shown: false,
             autosave_skip_noticed: false,
+            autosave: path
+                .as_deref()
+                .and_then(|path| AutosaveFile::read(&autosave_path(path))),
+            autosave_discarded: false,
             pool,
             audio_ids,
             path,
@@ -1296,10 +1305,13 @@ impl Editor {
                 .update(cx, |this, cx| {
                     this.window_tracker.observe_window(window, cx);
                     this.window_tracker.persist();
-                    if this.dirty || this.take_in_progress() {
+                    // Text still being typed counts as an unsaved change.
+                    this.commit_pending_inspector_inputs(cx);
+                    let ask = this.dirty || this.take_in_progress() || this.export_queue.is_busy();
+                    if ask {
                         this.replace_project(ReplaceProject::CloseWindow, window, cx);
                     }
-                    !this.dirty && !this.take_in_progress()
+                    !ask
                 })
                 .unwrap_or(true)
         });

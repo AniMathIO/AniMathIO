@@ -515,6 +515,12 @@ impl ProjectTemplate {
             command.apply(&mut draft.project)?;
             commands.push(command);
             animathio_core::insert_asset(&mut assets, asset, bytes);
+            animathio_format::check_media_room(
+                &self.project,
+                &self.assets,
+                &assets,
+                animathio_format::Limits::default(),
+            )?;
         }
         if !text.is_empty() {
             commands.push(self.fill_text(text)?);

@@ -73,7 +73,7 @@ pub fn apply_authoring_call(
 ) -> Result<Value, ControlError> {
     let mut candidate = project.clone();
     let mut candidate_history = history.clone();
-    let mut candidate_assets = BTreeMap::new();
+    let mut candidate_assets = assets.clone();
     let mut session = AuthoringSession {
         project: &mut candidate,
         history: &mut candidate_history,
@@ -92,13 +92,7 @@ pub fn apply_authoring_call(
     };
     *project = candidate;
     *history = candidate_history;
-    if matches!(call, Call::ImportManim { params } if params.replace) {
-        *assets = candidate_assets;
-    } else {
-        for (id, bytes) in candidate_assets {
-            assets.entry(id).or_insert(bytes);
-        }
-    }
+    *assets = candidate_assets;
     Ok(result)
 }
 
@@ -375,29 +369,34 @@ impl AuthoringSession<'_> {
     }
 
     /// Append an imported project's tracks and assets onto the current project,
-    /// remapping identities so they cannot collide with existing clips.
+    /// remapping identities so they cannot collide with existing clips. One undo step; a
+    /// failure leaves the project, its media and the history as they were.
     fn append_project(
         &mut self,
         imported: &Project,
         imported_assets: Vec<ImportedAsset>,
     ) -> Result<(), ControlError> {
+        let mut commands = Vec::new();
+        let mut new_assets = AssetMap::new();
         for asset in imported_assets {
-            if !self.project.assets().contains_key(&asset.id) {
-                self.history.execute(
-                    self.project,
-                    &Command::AddAsset {
-                        id: asset.id.clone(),
-                        asset: animathio_core::Asset {
-                            name: asset.name.clone(),
-                            media_type: asset.media_type.clone(),
-                        },
+            if !self.project.assets().contains_key(&asset.id) && !new_assets.contains_key(&asset.id)
+            {
+                commands.push(Command::AddAsset {
+                    id: asset.id.clone(),
+                    asset: animathio_core::Asset {
+                        name: asset.name,
+                        media_type: asset.media_type,
                     },
-                )?;
+                });
             }
-            self.assets
-                .entry(asset.id.clone())
-                .or_insert_with(|| asset.bytes.into());
+            new_assets.insert(asset.id, asset.bytes.into());
         }
+        animathio_format::check_media_room(
+            self.project,
+            self.assets,
+            &new_assets,
+            animathio_format::Limits::default(),
+        )?;
 
         let mut next_track = self
             .project
@@ -417,27 +416,21 @@ impl AuthoringSession<'_> {
             .map_or(Some(1), |max| max.checked_add(1))
             .ok_or_else(|| ControlError::InvalidParams("identity overflow".to_owned()))?;
 
-        for track in imported.tracks() {
+        let first_index = self.project.tracks().len();
+        for (offset, track) in imported.tracks().iter().enumerate() {
             let track_id = TrackId(next_track);
             next_track = next_track
                 .checked_add(1)
                 .ok_or_else(|| ControlError::InvalidParams("identity overflow".to_owned()))?;
-            let index = self.project.tracks().len();
-            self.history.execute(
-                self.project,
-                &Command::AddTrack {
-                    track: Track::new(track_id, track.name().to_owned()),
-                    index,
-                },
-            )?;
+            commands.push(Command::AddTrack {
+                track: Track::new(track_id, track.name().to_owned()),
+                index: first_index + offset,
+            });
             if track.gain().to_bits() != 1.0_f64.to_bits() {
-                self.history.execute(
-                    self.project,
-                    &Command::SetTrackGain {
-                        id: track_id,
-                        gain: track.gain(),
-                    },
-                )?;
+                commands.push(Command::SetTrackGain {
+                    id: track_id,
+                    gain: track.gain(),
+                });
             }
             for clip in track.clips().values() {
                 let clip_id = ClipId(next_clip);
@@ -446,14 +439,25 @@ impl AuthoringSession<'_> {
                     .ok_or_else(|| ControlError::InvalidParams("identity overflow".to_owned()))?;
                 let mut clip = clip.clone();
                 clip.id = clip_id;
-                self.history.execute(
-                    self.project,
-                    &Command::AddClip {
-                        track: track_id,
-                        clip,
-                    },
-                )?;
+                commands.push(Command::AddClip {
+                    track: track_id,
+                    clip,
+                });
             }
+        }
+        // A batch holds a bounded number of commands; a large scene nests them.
+        while commands.len() > crate::ducking::CHUNK {
+            commands = commands
+                .chunks(crate::ducking::CHUNK)
+                .map(|chunk| Command::Batch {
+                    commands: chunk.to_vec(),
+                })
+                .collect();
+        }
+        self.history
+            .execute(self.project, &Command::Batch { commands })?;
+        for (id, bytes) in new_assets {
+            self.assets.entry(id).or_insert(bytes);
         }
         Ok(())
     }

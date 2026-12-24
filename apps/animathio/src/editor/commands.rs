@@ -165,6 +165,8 @@ impl Editor {
         if !self.dirty
             || self.path.is_none()
             || self.preferences.autosave_seconds == 0
+            // The project is about to be replaced, its changes possibly discarded.
+            || self.opening.is_some()
             || self.last_autosave.elapsed() < Duration::from_secs(self.preferences.autosave_seconds)
         {
             return;

@@ -20,6 +20,12 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 /// The device menu entry that records from the system's default input.
 const DEFAULT_DEVICE: &str = "System default";
 
+/// What a WAV file adds to the samples of a take.
+const WAV_HEADER_BYTES: u64 = 44;
+
+/// Least room for media a project needs before a recording starts (a few seconds of audio).
+const MIN_RECORDING_ROOM: usize = 1024 * 1024;
+
 /// The meter shows peaks from this level (dB relative to full scale) up to 0 dB.
 const METER_FLOOR_DB: f32 = -60.0;
 
@@ -296,7 +302,25 @@ impl Editor {
             return;
         }
         panel.message = None;
-        match Recorder::start(&*self.env.capture, panel.device.as_deref()) {
+        // Stop at what the project still has room for, so that no finished take is refused.
+        let room = animathio_format::media_room(
+            &self.project,
+            &self.assets,
+            animathio_format::Limits::default(),
+        );
+        let max_bytes = usize::try_from(room.saturating_sub(WAV_HEADER_BYTES))
+            .unwrap_or(usize::MAX)
+            .min(animathio_audio::MAX_RECORDING_BYTES);
+        if max_bytes < MIN_RECORDING_ROOM {
+            panel.message = Some(
+                "This project already holds as much media as one project can. Record in a new project."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let device = panel.device.as_deref();
+        match Recorder::start_with_limit(&*self.env.capture, device, max_bytes) {
             Ok(recorder) => {
                 panel.level = Level::default();
                 panel.shown = 0.0;
