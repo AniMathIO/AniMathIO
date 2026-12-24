@@ -1765,6 +1765,9 @@ fn split_at_commands(project: &Project, times: &[Time]) -> Result<Vec<Command>, 
     times.dedup();
     let mut next = next_clip_id(project)?;
     let mut commands = Vec::new();
+    // The group a cut gives the right halves of a linked group: `apply_generated` names it
+    // after the first right half.
+    let mut right_groups = std::collections::BTreeMap::new();
     for track in &project.tracks {
         for clip in track.clips.values() {
             // Split from the right so the original id keeps shrinking leftwards and each
@@ -1774,6 +1777,9 @@ fn split_at_commands(project: &Project, times: &[Time]) -> Result<Vec<Command>, 
                 .rev()
                 .filter(|at| clip.range.start < **at && **at < clip.range.end)
             {
+                if let Some(group) = clip.link_group {
+                    right_groups.entry((group, *at)).or_insert(ClipId(next));
+                }
                 commands.push(Command::SplitClip {
                     id: clip.id,
                     right_id: ClipId(next),
@@ -1783,6 +1789,20 @@ fn split_at_commands(project: &Project, times: &[Time]) -> Result<Vec<Command>, 
                     .checked_add(1)
                     .ok_or_else(|| invalid("clip id overflow"))?;
             }
+        }
+    }
+    // As in a single split, a companion lying wholly after a cut goes with the right half.
+    // Pushed last: the splits above look their group up on the clip.
+    for clip in project.tracks.iter().flat_map(|t| t.clips.values()) {
+        if let Some(group) = clip.link_group
+            && let Some((_, right)) = right_groups
+                .range((group, Time(i64::MIN))..=(group, clip.range.start))
+                .next_back()
+        {
+            commands.push(Command::SetClipLink {
+                id: clip.id,
+                group: Some(*right),
+            });
         }
     }
     Ok(commands)

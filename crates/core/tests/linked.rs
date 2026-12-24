@@ -196,3 +196,68 @@ fn split_skips_a_linked_companion_that_does_not_span_the_split_point() {
     assert!(history.undo(&mut project).unwrap());
     assert_eq!(project, before);
 }
+
+/// Clips 1 [0,100), 2 [50,100) and 3 [20,30) in one group on three tracks, cut at `times`.
+fn split_all_tracks(times: Vec<Time>) -> (Project, impl Fn(&Project, i64) -> Vec<ClipId>) {
+    let mut project = Project::default();
+    for (n, start, end) in [(1u64, 0, 100), (2, 50, 100), (3, 20, 30)] {
+        Command::AddTrack {
+            track: Track::new(TrackId(n), "track"),
+            index: usize::try_from(n - 1).unwrap(),
+        }
+        .apply(&mut project)
+        .unwrap();
+        let mut clip = Clip::new(
+            ClipId(n),
+            ClipKind::Error("test".into()),
+            TimeRange::new(Time(start), Time(end)).unwrap(),
+        );
+        clip.link_group = Some(ClipId(1));
+        Command::AddClip {
+            track: TrackId(n),
+            clip,
+        }
+        .apply(&mut project)
+        .unwrap();
+    }
+    let before = project.clone();
+    let mut history = History::default();
+    history
+        .execute(&mut project, &Command::SplitAt { times })
+        .unwrap();
+    let edited = project.clone();
+    assert!(history.undo(&mut project).unwrap());
+    assert_eq!(project, before);
+    assert!(history.redo(&mut project).unwrap());
+    assert_eq!(project, edited);
+    // The clips linked with the piece of clip 1 that starts at `start`.
+    let linked = |project: &Project, start: i64| {
+        let group = project.tracks()[0]
+            .clips()
+            .values()
+            .find(|c| c.range.start == Time(start))
+            .unwrap()
+            .link_group;
+        project.tracks()[1..]
+            .iter()
+            .flat_map(|t| t.clips().values())
+            .filter(|c| c.link_group == group)
+            .map(|c| c.id)
+            .collect()
+    };
+    (project, linked)
+}
+
+#[test]
+fn split_at_moves_a_companion_after_the_cut_to_the_right_half() {
+    let (project, linked) = split_all_tracks(vec![Time(40)]);
+    assert_eq!(linked(&project, 0), [ClipId(3)]);
+    assert_eq!(linked(&project, 40), [ClipId(2)]);
+
+    // Every companion ends up with the piece it lies under, also when it is cut itself.
+    let (project, linked) = split_all_tracks(vec![Time(10), Time(40), Time(70)]);
+    assert!(linked(&project, 0).is_empty());
+    assert_eq!(linked(&project, 10), [ClipId(3)]);
+    assert_eq!(linked(&project, 40), [ClipId(2)]);
+    assert_eq!(linked(&project, 70).len(), 1);
+}
