@@ -714,11 +714,24 @@ impl Editor {
                 .into();
         let bytes = animathio_core::AssetBytes::from(std::sync::Arc::clone(&shared));
         let id = bytes.id();
-        let media_type = media_type_for(path);
+        let mut media_type = media_type_for(path);
         let name = path
             .file_name()
             .map_or_else(|| "media".into(), |s| s.to_string_lossy().into_owned());
         let refused = |e: &dyn std::fmt::Display| format!("{name} could not be imported: {e}");
+        let mut media_info = None;
+        if media_type.starts_with("video/") {
+            let info = animathio_media::FilmCraftBackend::new()
+                .probe_bytes("media", std::sync::Arc::clone(&shared))
+                .map_err(|e| refused(&e))?;
+            if info.video.is_some() {
+                media_info = Some(info);
+            } else {
+                // A video container without a picture is an audio file: as a video clip it
+                // would have nothing to show and stop the export.
+                media_type = animathio_control::audio_only_media_type(media_type);
+            }
+        }
         let mut commands = Vec::new();
         if !project.assets().contains_key(&id) {
             commands.push(Command::AddAsset {
@@ -744,15 +757,6 @@ impl Editor {
             (ClipKind::Image(id.clone()), DEFAULT_MEDIA_TICKS)
         } else {
             (ClipKind::Video(id.clone()), DEFAULT_MEDIA_TICKS)
-        };
-        let media_info = if matches!(kind, ClipKind::Video(_)) {
-            Some(
-                animathio_media::FilmCraftBackend::new()
-                    .probe_bytes("media", std::sync::Arc::clone(&shared))
-                    .map_err(|e| refused(&e))?,
-            )
-        } else {
-            None
         };
         let duration = media_info.as_ref().map_or(duration, |info| info.duration.0);
         let mut end = Time(0);

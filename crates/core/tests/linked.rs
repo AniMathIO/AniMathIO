@@ -197,8 +197,8 @@ fn split_skips_a_linked_companion_that_does_not_span_the_split_point() {
     assert_eq!(project, before);
 }
 
-/// Clips 1 [0,100), 2 [50,100) and 3 [20,30) in one group on three tracks, cut at `times`.
-fn split_all_tracks(times: Vec<Time>) -> (Project, impl Fn(&Project, i64) -> Vec<ClipId>) {
+/// Clips 1 [0,100), 2 [50,100) and 3 [20,30) in one group on three tracks.
+fn three_linked_clips() -> Project {
     let mut project = Project::default();
     for (n, start, end) in [(1u64, 0, 100), (2, 50, 100), (3, 20, 30)] {
         Command::AddTrack {
@@ -220,44 +220,123 @@ fn split_all_tracks(times: Vec<Time>) -> (Project, impl Fn(&Project, i64) -> Vec
         .apply(&mut project)
         .unwrap();
     }
+    project
+}
+
+/// Run `command`, checking undo and redo.
+fn edit(project: &mut Project, command: &Command) {
     let before = project.clone();
     let mut history = History::default();
-    history
-        .execute(&mut project, &Command::SplitAt { times })
-        .unwrap();
+    history.execute(project, command).unwrap();
     let edited = project.clone();
-    assert!(history.undo(&mut project).unwrap());
-    assert_eq!(project, before);
-    assert!(history.redo(&mut project).unwrap());
-    assert_eq!(project, edited);
-    // The clips linked with the piece of clip 1 that starts at `start`.
-    let linked = |project: &Project, start: i64| {
-        let group = project.tracks()[0]
-            .clips()
-            .values()
-            .find(|c| c.range.start == Time(start))
-            .unwrap()
-            .link_group;
-        project.tracks()[1..]
-            .iter()
-            .flat_map(|t| t.clips().values())
-            .filter(|c| c.link_group == group)
-            .map(|c| c.id)
-            .collect()
-    };
-    (project, linked)
+    assert!(history.undo(project).unwrap());
+    assert_eq!(*project, before);
+    assert!(history.redo(project).unwrap());
+    assert_eq!(*project, edited);
+}
+
+/// The clips on the other tracks linked with the piece of clip 1 that starts at `start`.
+fn linked(project: &Project, start: i64) -> Vec<ClipId> {
+    let group = project.tracks()[0]
+        .clips()
+        .values()
+        .find(|c| c.range.start == Time(start))
+        .unwrap()
+        .link_group;
+    project.tracks()[1..]
+        .iter()
+        .flat_map(|t| t.clips().values())
+        .filter(|c| c.link_group == group)
+        .map(|c| c.id)
+        .collect()
+}
+
+fn split_all_tracks(times: Vec<Time>) -> Project {
+    let mut project = three_linked_clips();
+    edit(&mut project, &Command::SplitAt { times });
+    project
+}
+
+fn remove_range(start: i64, end: i64, ripple: bool) -> Command {
+    Command::RemoveRange {
+        range: TimeRange::new(Time(start), Time(end)).unwrap(),
+        ripple,
+        markers: MarkerRipple::default(),
+    }
 }
 
 #[test]
 fn split_at_moves_a_companion_after_the_cut_to_the_right_half() {
-    let (project, linked) = split_all_tracks(vec![Time(40)]);
+    let project = split_all_tracks(vec![Time(40)]);
     assert_eq!(linked(&project, 0), [ClipId(3)]);
     assert_eq!(linked(&project, 40), [ClipId(2)]);
 
     // Every companion ends up with the piece it lies under, also when it is cut itself.
-    let (project, linked) = split_all_tracks(vec![Time(10), Time(40), Time(70)]);
+    let project = split_all_tracks(vec![Time(10), Time(40), Time(70)]);
     assert_eq!(linked(&project, 0), Vec::<ClipId>::new());
     assert_eq!(linked(&project, 10), [ClipId(3)]);
     assert_eq!(linked(&project, 40), [ClipId(2)]);
     assert_eq!(linked(&project, 70).len(), 1);
+}
+
+/// #565: removing a range out of a linked clip links the companions like a split does.
+#[test]
+fn remove_range_moves_a_companion_after_the_cut_to_the_right_half() {
+    for ripple in [false, true] {
+        let right = |time: i64, length: i64| if ripple { time - length } else { time };
+
+        // Clip 3 lies before the range, clip 2 after it.
+        let mut project = three_linked_clips();
+        edit(&mut project, &remove_range(35, 45, ripple));
+        assert_eq!(linked(&project, 0), [ClipId(3)]);
+        assert_eq!(linked(&project, right(45, 10)), [ClipId(2)]);
+
+        // Clip 2 loses its head and keeps a tail after the range.
+        let mut project = three_linked_clips();
+        edit(&mut project, &remove_range(40, 60, ripple));
+        assert_eq!(linked(&project, 0), [ClipId(3)]);
+        assert_eq!(linked(&project, right(60, 20)), [ClipId(2)]);
+
+        // Clip 3 is removed with the range.
+        let mut project = three_linked_clips();
+        edit(&mut project, &remove_range(15, 40, ripple));
+        assert_eq!(linked(&project, 0), Vec::<ClipId>::new());
+        assert_eq!(linked(&project, right(40, 25)), [ClipId(2)]);
+    }
+
+    let mut project = three_linked_clips();
+    edit(
+        &mut project,
+        &Command::RemoveRangeOnTracks {
+            range: TimeRange::new(Time(35), Time(45)).unwrap(),
+            tracks: vec![TrackId(1), TrackId(2), TrackId(3)],
+            markers: MarkerRipple::default(),
+        },
+    );
+    assert_eq!(linked(&project, 0), [ClipId(3)]);
+    assert_eq!(linked(&project, 35), [ClipId(2)]);
+}
+
+/// A companion on a locked track that the cut does not touch keeps its link and does not
+/// make the edit fail.
+#[test]
+fn a_locked_companion_after_the_cut_does_not_refuse_the_edit() {
+    for command in [
+        Command::SplitAt {
+            times: vec![Time(40)],
+        },
+        remove_range(35, 45, false),
+    ] {
+        let mut project = three_linked_clips();
+        Command::SetTrackLocked {
+            id: TrackId(2),
+            locked: true,
+        }
+        .apply(&mut project)
+        .unwrap();
+        let locked = project.tracks()[1].clone();
+        edit(&mut project, &command);
+        assert_eq!(project.tracks()[0].clips().len(), 2);
+        assert_eq!(project.tracks()[1], locked);
+    }
 }

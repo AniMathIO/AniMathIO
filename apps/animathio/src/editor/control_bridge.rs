@@ -398,13 +398,27 @@ impl Editor {
         }
     }
 
-    /// Where a control `project.save` writes: `path`, else the project's own file.
+    /// Where a control `project.save` writes: `path`, else the project's own file. The editor
+    /// writes `.amio` archives only, so a new `.json` file is refused: it would hold an
+    /// archive that `animathio-cli` cannot read as JSON.
     pub(super) fn control_save_target(
         &self,
         path: Option<PathBuf>,
         overwrite: bool,
     ) -> Result<PathBuf, ControlError> {
-        animathio_control::project_save_target(path, self.path.as_deref(), overwrite)
+        let own = self.path.as_deref();
+        let target = animathio_control::project_save_target(path, own, overwrite)?;
+        if target
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            && !own.is_some_and(|own| animathio_control::same_file(&target, own))
+        {
+            return Err(ControlError::InvalidPath(format!(
+                "the open editor saves projects as .amio: {}",
+                target.display()
+            )));
+        }
+        Ok(target)
     }
 
     pub(super) fn handle_control_call(

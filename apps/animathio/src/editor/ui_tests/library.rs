@@ -7,6 +7,7 @@ use super::{
 };
 use crate::editor::actions::{Redo, ShowEffects, Undo};
 use crate::editor::support::project_size;
+use animathio_core::ClipKind;
 
 #[gpui::test]
 fn library_import_at_an_occupied_playhead_leaves_the_timeline_alone(cx: &mut TestAppContext) {
@@ -496,6 +497,43 @@ fn import_refuses_media_it_cannot_decode_and_says_why(cx: &mut TestAppContext) {
         );
         assert!(ui.read(|e| e.project.assets().is_empty()), "{name}");
         clear_error(&mut ui);
+    }
+}
+
+/// #565: a `.mp4` or `.webm` without a picture is audio in the library and on the timeline.
+#[gpui::test]
+fn a_video_container_without_a_picture_is_imported_as_audio(cx: &mut TestAppContext) {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/audio/tests/fixtures");
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    for (fixture, name, media_type) in [
+        ("opus_stereo.mp4", "sound-only.mp4", "audio/mp4"),
+        ("opus_stereo.mka", "sound-only.webm", "audio/webm"),
+    ] {
+        let path = super::config_dir().join(name);
+        std::fs::copy(fixtures.join(fixture), &path).unwrap();
+        let id = animathio_core::AssetId::of(&std::fs::read(&path).unwrap());
+        ui.update(|editor, _, cx| editor.import_paths(&[path], None, cx));
+        assert_eq!(last_error(&ui), "", "{name}");
+        ui.read(|e| assert_eq!(e.project.assets()[&id].media_type, media_type));
+        ui.update(|editor, _, cx| editor.add_asset_at_playhead(id.clone(), cx));
+        assert_eq!(last_error(&ui), "", "{name}");
+        ui.read(|editor| {
+            let kinds: Vec<_> = editor
+                .project
+                .tracks()
+                .iter()
+                .flat_map(|t| t.clips().values())
+                .map(|c| &c.kind)
+                .filter(|kind| {
+                    matches!(kind, ClipKind::Video(asset) | ClipKind::Audio(asset) if *asset == id)
+                })
+                .collect();
+            assert!(
+                matches!(kinds[..], [ClipKind::Audio(_)]),
+                "{name}: {kinds:?}"
+            );
+        });
     }
 }
 

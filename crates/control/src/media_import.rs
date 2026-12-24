@@ -1,7 +1,7 @@
 //! Atomic media and PNG image-sequence placement from bounded reads and one probe.
 use crate::{
-    AssetInfo, ControlError, MediaAddSequenceParams, media_type_of, path::read_bounded_into,
-    read_bounded_canonical, validate_existing_file,
+    AssetInfo, ControlError, MediaAddSequenceParams, audio_only_media_type, media_type_of,
+    path::read_bounded_into, read_bounded_canonical, validate_existing_file,
 };
 use animathio_core::{
     Asset, AssetBytes, AssetId, AssetMap, Clip, ClipId, ClipKind, Command, ParamValue, Project,
@@ -22,18 +22,25 @@ mod windows;
 const MAX_SOURCE_METADATA_BYTES: usize = 4096;
 const SEQUENCE_MEDIA_TYPE: &str = "video/x-animathio-sequence";
 
-/// Probe video and audio once: the length, and whether a video has sound. A file that cannot
-/// be decoded is refused, because a project with it could not be exported.
-fn probe(
-    kind: &ClipKind,
-    name: &str,
-    bytes: &Arc<[u8]>,
-) -> Result<Option<(Time, bool)>, ControlError> {
+/// What the import needs to know about a video or audio file.
+struct Probed {
+    duration: Time,
+    has_picture: bool,
+    has_sound: bool,
+}
+
+/// Probe video and audio once. A file that cannot be decoded is refused, because a project
+/// with it could not be exported.
+fn probe(kind: &ClipKind, name: &str, bytes: &Arc<[u8]>) -> Result<Option<Probed>, ControlError> {
     let refused =
         |e: &dyn std::fmt::Display| ControlError::Other(format!("cannot decode {name}: {e}"));
     let probed = animathio_media::FilmCraftBackend::new()
         .probe_bytes(name, Arc::clone(bytes))
-        .map(|info| (info.duration, !info.audio.is_empty()));
+        .map(|info| Probed {
+            duration: info.duration,
+            has_picture: info.video.is_some(),
+            has_sound: !info.audio.is_empty(),
+        });
     Ok(match (kind, probed) {
         (ClipKind::Video(_), probed) => Some(probed.map_err(|e| refused(&e))?),
         (ClipKind::Audio(_), Ok(probed)) => Some(probed),
@@ -45,7 +52,11 @@ fn probe(
             let info = source.info();
             let ticks = i128::from(info.frames) * i128::from(TICKS_PER_SECOND)
                 / i128::from(info.rate.max(1));
-            Some((Time(i64::try_from(ticks).unwrap_or(i64::MAX)), true))
+            Some(Probed {
+                duration: Time(i64::try_from(ticks).unwrap_or(i64::MAX)),
+                has_picture: false,
+                has_sound: true,
+            })
         }
         _ => None,
     })
@@ -135,13 +146,13 @@ pub fn prepare_media_import_with_source(
         .ok_or_else(|| ControlError::Other("media path has no filename".into()))?
         .to_string_lossy()
         .into_owned();
-    let info = AssetInfo {
+    let mut info = AssetInfo {
         id: AssetId::of(&bytes),
         media_type: media_type_of(&name).to_owned(),
         name,
     };
     let asset_id = info.id.clone();
-    let kind = match info.media_type.as_str() {
+    let mut kind = match info.media_type.as_str() {
         t if t.starts_with("image/") => ClipKind::Image(info.id.clone()),
         t if t.starts_with("video/") => ClipKind::Video(info.id.clone()),
         t if t.starts_with("audio/") => ClipKind::Audio(info.id.clone()),
@@ -152,8 +163,14 @@ pub fn prepare_media_import_with_source(
     let clip_id = ClipId(base + 1);
     // Video and audio are probed once: the clip takes the media's own length.
     let probed = probe(&kind, &info.name, &bytes)?;
-    let length = match probed {
-        Some((duration, _)) if duration.0 > 0 => duration,
+    // A video container without a picture is an audio file: as a video clip it would have
+    // nothing to show and stop the export.
+    if matches!(kind, ClipKind::Video(_)) && probed.as_ref().is_some_and(|p| !p.has_picture) {
+        audio_only_media_type(&info.media_type).clone_into(&mut info.media_type);
+        kind = ClipKind::Audio(info.id.clone());
+    }
+    let length = match &probed {
+        Some(probed) if probed.duration.0 > 0 => probed.duration,
         _ if project.duration().0 > 0 => project.duration(),
         _ => Time(TICKS_PER_SECOND * 3),
     };
@@ -188,7 +205,7 @@ pub fn prepare_media_import_with_source(
             clip: clip.clone(),
         },
     ]);
-    if matches!(clip.kind, ClipKind::Video(_)) && probed.is_some_and(|(_, has_audio)| has_audio) {
+    if matches!(clip.kind, ClipKind::Video(_)) && probed.is_some_and(|p| p.has_sound) {
         let audio_track = TrackId(base + 2);
         let mut audio = Clip::new(ClipId(base + 3), ClipKind::Audio(info.id), clip.range);
         audio.link_group = Some(clip_id);
@@ -716,7 +733,7 @@ pub fn prepare_sequence_import_cached(
 mod tests {
     use super::split_png_pattern;
     use crate::{Call, ControlError, ControlHandler, HeadlessHandler, MediaAddSequenceParams};
-    use animathio_core::{ClipId, FrameRate, ParamValue};
+    use animathio_core::{ClipId, ClipKind, FrameRate, ParamValue, TICKS_PER_SECOND};
     use animathio_media::{MediaBackend, MediaKind};
 
     fn write_png(path: &std::path::Path, rgba: [u8; 4]) {
@@ -806,6 +823,44 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(clip.range.end, expected);
+    }
+
+    /// #565: a `.mp4` or `.webm` without a picture is an audio clip, not an empty video clip.
+    #[test]
+    fn a_video_container_without_a_picture_becomes_an_audio_clip() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../audio/tests/fixtures");
+        let dir = tempfile::tempdir().unwrap();
+        for (fixture, name, media_type) in [
+            ("opus_stereo.mp4", "voice.mp4", "audio/mp4"),
+            ("opus_stereo.mka", "voice.webm", "audio/webm"),
+            ("opus_stereo.mka", "voice.mkv", "audio/x-matroska"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::copy(fixtures.join(fixture), &path).unwrap();
+            let mut handler = HeadlessHandler::new();
+            handler
+                .handle(Call::MediaAdd {
+                    path,
+                    source_script: None,
+                    source_hash: None,
+                })
+                .unwrap();
+            let project = handler.project();
+            let asset = project.assets().values().next().unwrap();
+            assert_eq!(asset.media_type, media_type);
+            assert_eq!(project.tracks().len(), 1, "{name}: no companion track");
+            let clips = project.tracks()[0].clips();
+            assert_eq!(clips.len(), 1);
+            let clip = clips.values().next().unwrap();
+            assert!(matches!(clip.kind, ClipKind::Audio(_)), "{name}");
+            assert!(clip.params.contains_key("gain"));
+            assert_eq!(clip.link_group, None);
+            assert!(
+                clip.range.end.0 > TICKS_PER_SECOND / 2,
+                "{name}: probed length"
+            );
+        }
     }
 
     #[test]
