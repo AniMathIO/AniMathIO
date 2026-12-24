@@ -141,7 +141,9 @@ impl Editor {
                                     .debug_selector(|| "start-open".into())
                                     .icon(icons::icon(IconName::FolderOpen))
                                     .label("Open project…")
-                                    .on_click(cx.listener(|this, _, _, cx| this.open(cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.open(window, cx)),
+                                    ),
                             )
                             .child(
                                 style::secondary_button("start-import", cx)
