@@ -171,9 +171,9 @@ jobs:
             cmake \
             libclang-dev \
             pkg-config
-      - name: Install stable toolchain
+      - name: Install the pinned toolchain (rust-toolchain.toml)
         if: steps.changes.outputs.docs_only != 'true'
-        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+        run: rustup toolchain install
       - name: Install wasm32-wasip2 target
         if: steps.changes.outputs.docs_only != 'true'
         run: rustup target add wasm32-wasip2

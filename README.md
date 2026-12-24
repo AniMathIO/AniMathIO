@@ -49,7 +49,7 @@ and [keyboard shortcuts](docs/keyboard-shortcuts.md) for editing controls.
 
 ## Building
 
-Use stable Rust (edition 2024). Linux also needs `libasound2-dev`; see
+Install Rust with rustup; `rust-toolchain.toml` selects the version. Linux also needs `libasound2-dev`; see
 [contributing](CONTRIBUTING.md) for development checks and dependencies.
 Build the first-party plugins before launching:
 

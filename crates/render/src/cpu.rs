@@ -263,7 +263,7 @@ fn into_pixmap(frame: Frame, width: u16, height: u16) -> Pixmap {
     let pixels = if frame.pixels.capacity().is_multiple_of(4) {
         frame.pixels
     } else {
-        frame.pixels.to_vec()
+        frame.pixels.clone()
     };
     Pixmap::from_parts(
         pixels,
