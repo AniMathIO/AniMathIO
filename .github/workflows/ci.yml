@@ -10,7 +10,11 @@ on:
 permissions:
   contents: read
 jobs:
+  # Linux reports its required check itself. The Windows part is `tests (windows-latest)`:
+  # the required `check (windows-latest)` is the last job, which also covers the speech
+  # engine. The job id is part of the build cache key, so keep it.
   check:
+    name: ${{ matrix.os == 'windows-latest' && 'tests' || 'check' }} (${{ matrix.os }})
     strategy:
       # Run both OSes to completion so a failure on one never hides the other.
       fail-fast: false
@@ -18,7 +22,11 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     # Allow room for the capped steps, setup and post-job cleanup.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 210 || 150 }}
+    timeout-minutes: 150
+    outputs:
+      # `success` only when every step of the Windows job passed. The job result in
+      # `needs` covers the whole matrix and would blame Windows for a Linux failure.
+      windows: ${{ steps.windows.outputs.windows }}
     # Renovate rebases can push the same branch repeatedly while earlier runs
     # are still going; each superseded run wasted a full runner and raced the
     # rust-cache save ("another job may be creating this cache"), which is how
@@ -38,7 +46,8 @@ jobs:
           fetch-depth: 0
       # Docs-only changes skip the whole Rust pipeline; the required `check`
       # contexts still report success on every PR because the job itself runs.
-      # Keep the matrix and job name unchanged: they own the required checks.
+      # Keep the names `check (ubuntu-latest)` and `check (windows-latest)`: the branch
+      # rules require them.
       - name: Detect docs-only changes
         id: changes
         shell: bash
@@ -47,61 +56,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          zero=0000000000000000000000000000000000000000
-          base='' head=''
-          case "$EVENT_NAME" in
-            pull_request) base="$BASE_SHA"; head="$HEAD_SHA" ;;
-            push)         head="$GITHUB_SHA"; [[ "$BEFORE_SHA" == "$zero" ]] || base="$BEFORE_SHA" ;;
-          esac
-
-          full_run() {
-            echo "full checks: ${*:-unspecified reason}"
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          }
-          # A new branch (all-zero `before`), a force push or a missing base
-          # object has no reliable base commit; run the full checks.
-          [[ -n "$base" ]] || full_run 'no base commit (new branch or unsupported event)'
-          git cat-file -e "$base^{commit}" 2>/dev/null || full_run "base commit $base is not present locally (force-pushed away?)"
-          if [[ "$EVENT_NAME" == push ]]; then
-            git merge-base --is-ancestor "$base" "$head" 2>/dev/null || full_run "base commit $base is not an ancestor of the pushed commit (force push)"
-          fi
-          # --no-renames so a renamed path also lists its old name: a code file
-          # renamed to .md must not slip onto the fast path via the new name alone.
-          changed=$(git diff --name-only --no-renames "$base...$head" 2>/dev/null) || full_run 'diff against the base commit failed'
-
-          # Docs-only = every changed path is documentation. Why each pattern is
-          # safe to skip the Rust build for:
-          #   *.md                            Markdown anywhere (README, AGENTS, docs/*.md, ...)
-          #   docs/* except docs/plugins.md   prose, benchmark data and screenshots;
-          #     the exception is a test fixture: crates/plugin-api/tests/api.rs
-          #     embeds docs/plugins.md verbatim and asserts on it under cargo test
-          #   LICENSE*                        root license texts
-          #   .github/ISSUE_TEMPLATE/*        issue form templates
-          #   .github/PULL_REQUEST_TEMPLATE*  pull request templates (file or directory)
-          docs_only=true
-          while IFS= read -r path; do
-            [[ -n "$path" ]] || continue
-            case "$path" in
-              docs/plugins.md) docs_only=false ;;
-              docs/*) ;;
-              *.md) ;;
-              LICENSE*) ;;
-              .github/ISSUE_TEMPLATE/*) ;;
-              .github/PULL_REQUEST_TEMPLATE*|.github/pull_request_template*) ;;
-              *) docs_only=false ;;
-            esac
-          done <<<"$changed"
-
-          if [[ "$docs_only" == true ]]; then
-            echo 'docs-only change; running the docs checks only:'
-          else
-            echo 'not docs-only; running the full checks:'
-          fi
-          printf '%s\n' "$changed"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+        run: ./scripts/ci-docs-only.sh
       # Fast path: validate the docs against the sources without building the
       # CLI. Without --require-binary the script skips the `--help` block
       # comparison (it notes that it checks subcommand names against main.rs
@@ -219,20 +174,12 @@ jobs:
       # The whisper.cpp speech engine (cargo feature `whisper`) needs cmake, a C++ toolchain and
       # libclang, so it is not part of the default workspace build. Build, lint and test it
       # here on both OSes; the model-backed test is #[ignore]d, CI never downloads a model.
-      # The Windows step took about 33.5 min on a cold cache in run 45050614020.
+      # Windows builds it in its own job, `speech-windows`.
       - name: Speech engine (whisper feature)
         timeout-minutes: 30
         if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
         run: |
           cargo clippy -p animathio-transcribe -p animathio-cli --features animathio-transcribe/whisper,animathio-cli/whisper --all-targets --locked -- -D warnings
-          cargo test -p animathio-transcribe --features whisper --locked
-      - name: Speech engine (whisper feature, Windows)
-        timeout-minutes: 51
-        if: runner.os == 'Windows' && steps.changes.outputs.docs_only != 'true'
-        env:
-          LIBCLANG_PATH: C:\Program Files\LLVM\bin
-        run: |
-          cargo build -p animathio-cli --features whisper --locked
           cargo test -p animathio-transcribe --features whisper --locked
       - name: Check docs against the code
         if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
@@ -260,3 +207,69 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check licenses
+      # Keep this step last: it runs only when everything before it passed.
+      - name: Report the Windows result
+        id: windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "windows=success" >> "$GITHUB_OUTPUT"
+
+  # With an empty cache the speech engine added 33 min to the Windows job (run 51606679683),
+  # so it runs next to the tests instead.
+  speech-windows:
+    name: speech engine (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 75
+    concurrency:
+      group: ci-speech-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/main') }}
+    env:
+      CARGO_BUILD_JOBS: 3
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Detect docs-only changes
+        id: changes
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: ./scripts/ci-docs-only.sh
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        if: steps.changes.outputs.docs_only != 'true'
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.changes.outputs.docs_only != 'true'
+        with:
+          workspaces: .
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      # Two steps: PowerShell would carry on after a failed first command.
+      - name: Build the CLI with the speech engine
+        if: steps.changes.outputs.docs_only != 'true'
+        run: cargo build -p animathio-cli --features whisper --locked
+      - name: Speech engine tests
+        if: steps.changes.outputs.docs_only != 'true'
+        run: cargo test -p animathio-transcribe --features whisper --locked
+
+  # The required Windows check. `always()` matters: a skipped job counts as passed.
+  check-windows:
+    name: check (windows-latest)
+    needs: [check, speech-windows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both Windows jobs must have passed
+        env:
+          TESTS: ${{ needs.check.outputs.windows || 'failed or cancelled' }}
+          SPEECH: ${{ needs.speech-windows.result }}
+        run: |
+          echo "tests (windows-latest): $TESTS"
+          echo "speech engine (windows-latest): $SPEECH"
+          [[ "$TESTS" == success && "$SPEECH" == success ]]
