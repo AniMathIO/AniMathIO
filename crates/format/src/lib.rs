@@ -688,7 +688,7 @@ mod atomic_tests {
         let mode =
             |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         let save = |path: &std::path::Path| {
-            save_amio(path, &Project::default(), &AssetMap::new()).unwrap()
+            save_amio(path, &Project::default(), &AssetMap::new()).unwrap();
         };
 
         // A new file gets what the umask allows, like any file the user creates.
