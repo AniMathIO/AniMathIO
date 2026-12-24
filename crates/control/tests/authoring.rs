@@ -212,8 +212,8 @@ fn replacing_with_manim_resets_session_and_embeds_relative_assets() {
     assert_eq!(reopened.assets(), handler.assets());
 }
 
-/// A scene with an image, three shapes and two tracks' worth of clips.
-const IMAGE_SCENE: &str = "from manim import *\nclass Demo(Scene):\n    def construct(self):\n        img = ImageMobject(\"image.png\")\n        self.add(img, Circle(), Square(), Triangle())\n        self.wait(1)\n";
+/// A scene with an image and two shapes.
+const IMAGE_SCENE: &str = "from manim import *\nclass Demo(Scene):\n    def construct(self):\n        img = ImageMobject(\"image.png\")\n        self.add(img, Circle(), Square())\n        self.wait(1)\n";
 
 #[test]
 fn an_appended_manim_scene_is_one_undo_step() {
@@ -228,7 +228,7 @@ fn an_appended_manim_scene_is_one_undo_step() {
     let clips = |project: &animathio_core::Project| -> usize {
         project.tracks().iter().map(|t| t.clips().len()).sum()
     };
-    assert!(clips(&imported) >= clips(&before) + 4);
+    assert_eq!(clips(&imported), clips(&before) + 3);
     assert_eq!(imported.assets().len(), 1);
     assert!(handler.history_undo().unwrap());
     assert_eq!(handler.project(), &before);

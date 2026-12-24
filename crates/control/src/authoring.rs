@@ -73,7 +73,7 @@ pub fn apply_authoring_call(
 ) -> Result<Value, ControlError> {
     let mut candidate = project.clone();
     let mut candidate_history = history.clone();
-    let mut candidate_assets = BTreeMap::new();
+    let mut candidate_assets = assets.clone();
     let mut session = AuthoringSession {
         project: &mut candidate,
         history: &mut candidate_history,
@@ -92,13 +92,7 @@ pub fn apply_authoring_call(
     };
     *project = candidate;
     *history = candidate_history;
-    if matches!(call, Call::ImportManim { params } if params.replace) {
-        *assets = candidate_assets;
-    } else {
-        for (id, bytes) in candidate_assets {
-            assets.entry(id).or_insert(bytes);
-        }
-    }
+    *assets = candidate_assets;
     Ok(result)
 }
 
