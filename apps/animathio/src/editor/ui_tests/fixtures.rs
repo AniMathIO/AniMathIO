@@ -195,3 +195,25 @@ pub(super) fn scenes_fixture() -> (Project, animathio_core::AssetMap) {
     .unwrap();
     (project, BTreeMap::from([(asset, bytes.into())]))
 }
+
+/// A project that holds as much media as one project can. The media is one small buffer
+/// registered under many ids.
+pub(super) fn full_of_media() -> (Project, AssetMap) {
+    let mut project = Project::default();
+    let mut assets = AssetMap::new();
+    let shared = animathio_core::AssetBytes::from(vec![0_u8; 60 << 20]);
+    for n in 0_u32..68 {
+        let id = animathio_core::AssetId::of(&n.to_le_bytes());
+        Command::AddAsset {
+            id: id.clone(),
+            asset: Asset {
+                name: "large.mp4".into(),
+                media_type: "video/mp4".into(),
+            },
+        }
+        .apply(&mut project)
+        .expect("asset");
+        assets.insert(id, shared.clone());
+    }
+    (project, assets)
+}

@@ -67,7 +67,7 @@ impl Editor {
                 // later open, a new project or an edit while loading wins.
                 self.error = None;
                 match self.begin_open(path) {
-                    Ok(request) => self.spawn_open(request, Some(reply), cx),
+                    Ok(request) => self.spawn_open(request, true, Some(reply), cx),
                     Err(error) => {
                         let _ = reply.send(Err(ControlError::Other(error)));
                     }
@@ -162,6 +162,12 @@ impl Editor {
                                     "project changed during import; retry".into(),
                                 ));
                             }
+                            animathio_control::check_media_room(
+                                &editor.project,
+                                &editor.assets,
+                                &id,
+                                &bytes,
+                            )?;
                             editor.history.execute(&mut editor.project, &command)?;
                             animathio_core::insert_asset(
                                 Arc::make_mut(&mut editor.assets),
@@ -199,6 +205,12 @@ impl Editor {
                                     "project changed during import; retry".into(),
                                 ));
                             }
+                            animathio_control::check_media_room(
+                                &editor.project,
+                                &editor.assets,
+                                &id,
+                                &bytes,
+                            )?;
                             editor.history.execute(&mut editor.project, &command)?;
                             animathio_core::insert_asset(
                                 Arc::make_mut(&mut editor.assets),
@@ -250,6 +262,12 @@ impl Editor {
                                     "assets changed during import; retry the import".into(),
                                 ));
                             }
+                            animathio_control::check_media_room(
+                                &editor.project,
+                                &editor.assets,
+                                &info.id,
+                                &assets[&info.id],
+                            )?;
                             editor.assets = assets;
                             editor.worker.load(editor.assets.clone());
                             Ok(serde_json::to_value(info)?)
@@ -261,11 +279,11 @@ impl Editor {
                 .detach();
                 continue;
             }
-            if let Call::ProjectSave { path } = &call {
+            if let Call::ProjectSave { path, overwrite } = &call {
                 // The same coordinator as a menu save: refused while another save runs or
                 // while the target is being opened, and finished by session.
                 let request = self
-                    .control_save_target(path.clone())
+                    .control_save_target(path.clone(), *overwrite)
                     .and_then(|target| self.begin_save(target, false).map_err(ControlError::Other));
                 match request {
                     Ok(request) => Self::spawn_save(request, Some(reply), cx),
@@ -384,11 +402,9 @@ impl Editor {
     pub(super) fn control_save_target(
         &self,
         path: Option<PathBuf>,
+        overwrite: bool,
     ) -> Result<PathBuf, ControlError> {
-        let target = path
-            .or_else(|| self.path.clone())
-            .ok_or_else(|| ControlError::Unsupported("project has never been saved".to_owned()))?;
-        validate_output_file(&target)
+        animathio_control::project_save_target(path, self.path.as_deref(), overwrite)
     }
 
     pub(super) fn handle_control_call(
@@ -418,8 +434,8 @@ impl Editor {
                 }
                 serde_json::to_value(())?
             }
-            Call::ProjectSave { path } => {
-                let target = self.control_save_target(path)?;
+            Call::ProjectSave { path, overwrite } => {
+                let target = self.control_save_target(path, overwrite)?;
                 let request = self
                     .begin_save(target, false)
                     .map_err(ControlError::Other)?;
@@ -606,6 +622,7 @@ impl Editor {
                         source_script.as_deref(),
                         source_hash.as_deref(),
                     )?;
+                animathio_control::check_media_room(&self.project, &self.assets, &id, &bytes)?;
                 self.history.execute(&mut self.project, &command)?;
                 animathio_core::insert_asset(Arc::make_mut(&mut self.assets), id, bytes);
                 self.worker.load(self.assets.clone());
@@ -619,6 +636,7 @@ impl Editor {
                         &params,
                         crate::editor_env::asset_cache().as_ref(),
                     )?;
+                animathio_control::check_media_room(&self.project, &self.assets, &id, &bytes)?;
                 self.history.execute(&mut self.project, &command)?;
                 animathio_core::insert_asset(Arc::make_mut(&mut self.assets), id, bytes);
                 self.worker.load(self.assets.clone());
@@ -628,9 +646,9 @@ impl Editor {
             Call::AssetsImport { path } => serde_json::to_value(self.import_control_asset(&path)?)?,
             Call::TimelineList => serde_json::to_value(timeline_of(&self.project))?,
             Call::ProjectImportV1 { path } => {
-                self.import_control_v1(&path)?;
+                let result = self.import_control_v1(&path)?;
                 self.after_edit(cx);
-                serde_json::to_value(())?
+                serde_json::to_value(result)?
             }
             Call::ProposeAutocuts { .. } => {
                 return Err(ControlError::Other(
@@ -785,6 +803,8 @@ impl Editor {
         let name = canonical
             .file_name()
             .map_or_else(|| "asset".to_owned(), |n| n.to_string_lossy().into_owned());
+        let bytes = bytes.into();
+        animathio_control::check_media_room(&self.project, &self.assets, &id, &bytes)?;
         animathio_core::insert_asset(Arc::make_mut(&mut self.assets), id.clone(), bytes);
         self.worker.load(self.assets.clone());
         Ok(AssetInfo {
@@ -794,7 +814,10 @@ impl Editor {
         })
     }
 
-    pub(super) fn import_control_v1(&mut self, path: &Path) -> Result<(), ControlError> {
+    pub(super) fn import_control_v1(
+        &mut self,
+        path: &Path,
+    ) -> Result<animathio_control::ImportV1Result, ControlError> {
         let canonical = validate_existing_file(path)?;
         let bytes = read_bounded_canonical(
             &canonical,
@@ -802,9 +825,6 @@ impl Editor {
         )?;
         let (project, assets, report) =
             animathio_import_v1::import_v1_with_report(&bytes).map_err(ControlError::Import)?;
-        for warning in report.warnings() {
-            eprintln!("warning: {warning}");
-        }
         let _ = self.clock.pause();
         self.audio_generation = self.audio_generation.wrapping_add(1);
         self.reset_project_session();
@@ -825,6 +845,6 @@ impl Editor {
         self.dirty = true;
         self.worker.load(self.assets.clone());
         self.request_render(Time(0));
-        Ok(())
+        Ok(animathio_control::ImportV1Result::new(report.warnings()))
     }
 }

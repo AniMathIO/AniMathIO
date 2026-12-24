@@ -180,7 +180,7 @@ fn replacing_with_manim_resets_session_and_embeds_relative_assets() {
     let mut handler = plugin_handler();
     invoke(&mut handler, "graph.add", &json!({})).unwrap();
     handler
-        .project_save(Some(dir.path().join("old.amio")))
+        .project_save(Some(dir.path().join("old.amio")), false)
         .unwrap();
     handler.playback_seek(Time(TICKS_PER_SECOND)).unwrap();
     handler.playback_play().unwrap();
@@ -206,8 +206,103 @@ fn replacing_with_manim_resets_session_and_embeds_relative_assets() {
         png
     );
     let archive = dir.path().join("imported.amio");
-    handler.project_save(Some(archive.clone())).unwrap();
+    handler.project_save(Some(archive.clone()), false).unwrap();
     let reopened = HeadlessHandler::load(&archive).unwrap();
     assert_eq!(reopened.project(), handler.project());
     assert_eq!(reopened.assets(), handler.assets());
+}
+
+/// A scene with an image and two shapes.
+const IMAGE_SCENE: &str = "from manim import *\nclass Demo(Scene):\n    def construct(self):\n        img = ImageMobject(\"image.png\")\n        self.add(img, Circle(), Square())\n        self.wait(1)\n";
+
+#[test]
+fn an_appended_manim_scene_is_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("image.png"), b"\x89PNG\r\n\x1a\nimage").unwrap();
+    let mut handler = plugin_handler();
+    invoke(&mut handler, "graph.add", &json!({})).unwrap();
+    let before = handler.project().clone();
+    let params = json!({"source":IMAGE_SCENE,"script_dir":dir.path()});
+    invoke(&mut handler, "import.manim", &params).unwrap();
+    let imported = handler.project().clone();
+    let clips = |project: &animathio_core::Project| -> usize {
+        project.tracks().iter().map(|t| t.clips().len()).sum()
+    };
+    assert_eq!(clips(&imported), clips(&before) + 3);
+    assert_eq!(imported.assets().len(), 1);
+    assert!(handler.history_undo().unwrap());
+    assert_eq!(handler.project(), &before);
+    handler.handle(Call::HistoryRedo).unwrap();
+    assert_eq!(handler.project(), &imported);
+}
+
+#[test]
+fn a_failed_manim_import_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("image.png"), b"\x89PNG\r\n\x1a\nimage").unwrap();
+    // No track identity is left for the imported scene.
+    let mut project = animathio_core::Project::default();
+    animathio_core::Command::AddTrack {
+        track: animathio_core::Track::new(animathio_core::TrackId(u64::MAX - 1), "last"),
+        index: 0,
+    }
+    .apply(&mut project)
+    .unwrap();
+    let bundle = animathio_format::Bundle {
+        project: project.clone(),
+        assets: animathio_core::AssetMap::new(),
+    };
+    let mut handler = HeadlessHandler::from_bundle(bundle, None)
+        .with_plugin_host(animathio_plugin_host::test_support::host());
+    let params = json!({"source":IMAGE_SCENE,"script_dir":dir.path()});
+    let error = invoke(&mut handler, "import.manim", &params).unwrap_err();
+    assert!(error.to_string().contains("identity overflow"), "{error}");
+    assert_eq!(handler.project(), &project);
+    assert_eq!(handler.assets().len(), 0);
+    assert!(!handler.history_undo().unwrap(), "nothing to undo");
+}
+
+/// Imports that would make a project too large to open again are refused by every path, and
+/// nothing is added. The media is one small buffer registered under many ids.
+#[test]
+fn imports_past_the_project_media_limit_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("image.png");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\nimage").unwrap();
+    let mut project = animathio_core::Project::default();
+    let mut assets = animathio_core::AssetMap::new();
+    let shared = animathio_core::AssetBytes::from(vec![0_u8; 60 << 20]);
+    for n in 0_u32..68 {
+        let id = animathio_core::AssetId::of(&n.to_le_bytes());
+        animathio_core::Command::AddAsset {
+            id: id.clone(),
+            asset: animathio_core::Asset {
+                name: "large.mp4".into(),
+                media_type: "video/mp4".into(),
+            },
+        }
+        .apply(&mut project)
+        .unwrap();
+        assets.insert(id, shared.clone());
+    }
+    let bundle = animathio_format::Bundle {
+        project: project.clone(),
+        assets,
+    };
+    let mut handler = HeadlessHandler::from_bundle(bundle, None)
+        .with_plugin_host(animathio_plugin_host::test_support::host());
+    for call in [
+        json!({"method":"media.add","params":{"path":image}}),
+        json!({"method":"assets.import","params":{"path":image}}),
+        json!({"method":"import.manim","params":{"params":{
+            "source":IMAGE_SCENE,"script_dir":dir.path()}}}),
+    ] {
+        let error = handler
+            .handle(serde_json::from_value(call.clone()).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("limit for one project"), "{call}: {error}");
+        assert_eq!(handler.project(), &project);
+        assert_eq!(handler.assets().len(), 68);
+    }
 }

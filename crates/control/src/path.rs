@@ -187,6 +187,14 @@ pub fn validate_output_file(path: &Path) -> Result<PathBuf, ControlError> {
         target.push(component);
     }
     target.push(file_name);
+    // Links to existing files are resolved by now, so this one leads nowhere: its real
+    // name and type cannot be checked.
+    if target.is_symlink() {
+        return Err(ControlError::InvalidPath(format!(
+            "the link points to a missing file: {}",
+            path.display()
+        )));
+    }
     if target.exists() && !target.is_file() {
         return Err(ControlError::InvalidPath(format!(
             "not a regular file: {}",
@@ -200,7 +208,9 @@ pub fn validate_output_file(path: &Path) -> Result<PathBuf, ControlError> {
 /// (case-insensitive), and an existing target is refused unless `overwrite` is set. This
 /// keeps a frame render from truncating an arbitrary file such as a shell profile.
 pub fn validate_png_output(path: &Path, overwrite: bool) -> Result<PathBuf, ControlError> {
-    let is_png = path
+    // The resolved target counts: a link named `.png` may point at any file.
+    let target = validate_output_file(path)?;
+    let is_png = target
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
     if !is_png {
@@ -209,7 +219,38 @@ pub fn validate_png_output(path: &Path, overwrite: bool) -> Result<PathBuf, Cont
             path.display()
         )));
     }
-    let target = validate_output_file(path)?;
+    if target.exists() && !overwrite {
+        return Err(ControlError::AlreadyExists(target));
+    }
+    Ok(target)
+}
+
+/// Where `project.save` writes: `path`, else the project's own file (`current`). Another
+/// path must end in `.amio` or `.json`, and an existing file there is refused unless
+/// `overwrite` is set.
+pub fn project_save_target(
+    path: Option<PathBuf>,
+    current: Option<&Path>,
+    overwrite: bool,
+) -> Result<PathBuf, ControlError> {
+    let Some(path) = path.or_else(|| current.map(Path::to_owned)) else {
+        return Err(ControlError::Unsupported(
+            "project has never been saved; supply a path".to_owned(),
+        ));
+    };
+    let target = validate_output_file(&path)?;
+    if current.is_some_and(|current| same_file(&path, current)) {
+        return Ok(target);
+    }
+    if !target
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("amio") || e.eq_ignore_ascii_case("json"))
+    {
+        return Err(ControlError::InvalidPath(format!(
+            "a project is saved as .amio or .json: {}",
+            path.display()
+        )));
+    }
     if target.exists() && !overwrite {
         return Err(ControlError::AlreadyExists(target));
     }
@@ -324,6 +365,25 @@ mod tests {
         let file = dir.path().join("plain.txt");
         std::fs::write(&file, b"x").unwrap();
         assert!(validate_output_file(&file.join("deeper/out.mp4")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_cannot_hide_the_type_of_the_written_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, b"notes").unwrap();
+        for name in ["link.amio", "link.png"] {
+            std::os::unix::fs::symlink(&notes, dir.path().join(name)).unwrap();
+        }
+        let project = dir.path().join("link.amio");
+        assert!(project_save_target(Some(project), None, true).is_err());
+        assert!(validate_png_output(&dir.path().join("link.png"), true).is_err());
+
+        // A link to a file that does not exist yet is refused too.
+        let dangling = dir.path().join("dangling.png");
+        std::os::unix::fs::symlink(dir.path().join("missing.txt"), &dangling).unwrap();
+        assert!(validate_png_output(&dangling, false).is_err());
     }
 
     #[cfg(unix)]

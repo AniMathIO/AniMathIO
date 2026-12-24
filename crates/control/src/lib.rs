@@ -56,8 +56,8 @@ mod headless;
 mod media_import;
 mod method;
 pub use media_import::{
-    prepare_media_import, prepare_media_import_with_source, prepare_sequence_import,
-    prepare_sequence_import_cached,
+    check_media_room, prepare_media_import, prepare_media_import_with_source,
+    prepare_sequence_import, prepare_sequence_import_cached,
 };
 mod captions;
 mod path;
@@ -98,7 +98,7 @@ pub use animations::{
 pub use authoring::{
     MANIM_IMPORT_PLUGIN_ID, MANIM_IMPORTER_ID, apply_authoring_call, import_manim_with_plugin,
 };
-pub use client::ControlClient;
+pub use client::{ControlClient, ReconnectingClient};
 pub use edit::{
     TitleStyle, TrimSilenceParams, TrimSilenceResult, content_end, describe_timeline,
     detect_silence, timecode, title_command, trim_silence,
@@ -115,13 +115,13 @@ pub use headless::{
 };
 pub use method::{
     AssetInfo, Call, ClipAdded, ClipInfo, ExportParams, GraphAddParams, ImportManimParams,
-    ImportManimResult, MathAddParams, MediaAddSequenceParams, PlaybackStats, ProjectState,
-    RenderFrameParams, RenderFrameResult, RenderStatus, Timeline, TrackInfo, clip_kind_label,
-    media_type_of, timeline_of,
+    ImportManimResult, ImportV1Result, MathAddParams, MediaAddSequenceParams, PlaybackStats,
+    ProjectState, RenderFrameParams, RenderFrameResult, RenderStatus, Timeline, TrackInfo,
+    clip_kind_label, media_type_of, timeline_of,
 };
 pub use path::{
-    ensure_distinct_from_project, read_bounded, read_bounded_canonical, same_file,
-    validate_existing_file, validate_output_file, validate_png_output,
+    ensure_distinct_from_project, project_save_target, read_bounded, read_bounded_canonical,
+    same_file, validate_existing_file, validate_output_file, validate_png_output,
 };
 pub use server::{
     ControlServer, MAX_REQUEST_BYTES, RunningServer, SocketSpec, default_socket_spec,

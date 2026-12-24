@@ -16,6 +16,8 @@ impl Editor {
         // A read still running belongs to the project being replaced.
         self.cancel_open();
         self.autosave_skip_noticed = false;
+        // The file stays unless the user discarded its changes or saved them.
+        self.autosave = None;
         self.color_edit = None;
         self.last_live_audio_sync = None;
         self.marks = InOut::default();
@@ -174,6 +176,7 @@ impl Editor {
         self.save_pending = true;
         self.save_target = Some(path.clone());
         self.last_autosave = Instant::now();
+        self.autosave_discarded = false;
         Ok(SaveRequest {
             path,
             autosave,
@@ -197,8 +200,21 @@ impl Editor {
         self.save_target = None;
         let name = file_name(&request.path);
         result.map_err(|error| format!("Could not save {name}: {error}"))?;
-        if !request.autosave {
-            let same_project = self.project_session == request.session;
+        let same_project = self.project_session == request.session;
+        if request.autosave {
+            let written = AutosaveFile::read(&request.path);
+            if self.autosave_discarded {
+                if let Some(written) = written {
+                    written.remove();
+                }
+            } else if same_project {
+                self.autosave = written;
+            }
+        } else {
+            // The file on disk now holds everything the autosave did.
+            if same_project && let Some(autosave) = self.autosave.take() {
+                autosave.remove();
+            }
             if same_project && self.path == request.original_path {
                 self.path = Some(request.path.clone());
             }
@@ -210,6 +226,23 @@ impl Editor {
         Ok(())
     }
 
+    /// The user gave up the unsaved changes: delete their autosave, so that they do not come
+    /// back at the next open. If the project stays open after all (a cancelled file picker, a
+    /// file that does not load), the next autosave tick writes them again.
+    pub(super) fn discard_autosave(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.autosave_discarded = true;
+        if let Some(autosave) = self.autosave.take() {
+            autosave.remove();
+        }
+        let interval = Duration::from_secs(self.preferences.autosave_seconds);
+        self.last_autosave = Instant::now()
+            .checked_sub(interval)
+            .unwrap_or(self.last_autosave);
+    }
+
     /// Write `request` in the background and finish it with [`Editor::finish_save`],
     /// answering `reply` (a control `project.save`) with the saved path, or else telling the
     /// user.
@@ -219,11 +252,19 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let destination = request.path.clone();
+        let original = request.original_path.clone().filter(|_| request.autosave);
         let project = request.project.clone();
         let assets = request.assets.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { write_project(&destination, &project, &assets) })
+                .background_spawn(async move {
+                    match original {
+                        Some(original) => {
+                            write_autosave(&destination, &original, &project, &assets)
+                        }
+                        None => write_project(&destination, &project, &assets),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |editor, cx| {
                 let result = editor.finish_save(&request, result);
@@ -251,22 +292,32 @@ impl Editor {
         .detach();
     }
 
-    pub(super) fn open(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("AniMathIO project", &["amio"])
             .pick_file()
         else {
             return;
         };
-        self.open_path(&path, cx);
+        self.open_path(&path, window, cx);
     }
 
     /// Open a project without blocking the interface: reading verifies every asset and may
     /// copy gigabytes of image sequences into the asset cache, so it runs in the background
-    /// (see [`Editor::begin_open`] for which results still apply).
-    pub(super) fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+    /// (see [`Editor::begin_open`] for which results still apply). A newer autosave holds
+    /// changes that were never saved: ask whether to recover them.
+    pub(crate) fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if path.exists() && newer_autosave(path) {
+            Self::ask_recovery(path.to_path_buf(), window, cx);
+        } else {
+            self.open_version(path, true, cx);
+        }
+    }
+
+    /// Open `path`, from its newer autosave when there is one and `recover` is set.
+    pub(super) fn open_version(&mut self, path: &Path, recover: bool, cx: &mut Context<Self>) {
         match self.begin_open(path) {
-            Ok(request) => self.spawn_open(request, None, cx),
+            Ok(request) => self.spawn_open(request, recover, None, cx),
             Err(error) => {
                 self.error = Some(error);
                 cx.notify();
@@ -274,8 +325,8 @@ impl Editor {
         }
     }
 
-    /// [`Editor::open_path`] on the calling thread, reporting whether the project was opened
-    /// (tests and callers that need the result at once).
+    /// Open a project on the calling thread, recovering a newer autosave, and report whether
+    /// it was opened (control calls and tests, which nobody can answer a question for).
     pub(super) fn try_open_path(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
         let request = match self.begin_open(path) {
             Ok(request) => request,
@@ -376,6 +427,7 @@ impl Editor {
     pub(super) fn spawn_open(
         &mut self,
         request: OpenRequest,
+        recover: bool,
         reply: Option<std::sync::mpsc::SyncSender<Result<serde_json::Value, ControlError>>>,
         cx: &mut Context<Self>,
     ) {
@@ -391,14 +443,20 @@ impl Editor {
             let loaded = cx
                 .background_spawn(async move {
                     let mut last_update = 0;
-                    read_project_with_recovery_cancellable(&path, Some(&cancel), |done, total| {
+                    let update = |done, total| {
                         // Only the latest snapshot matters to the 4 Hz status bar.
                         if done == 0 || done == total || done - last_update >= 1 << 20 {
                             *progress.lock().unwrap_or_else(PoisonError::into_inner) =
                                 Some((done, total));
                             last_update = done;
                         }
-                    })
+                    };
+                    if recover {
+                        read_project_with_recovery_cancellable(&path, Some(&cancel), update)
+                    } else {
+                        read_project(&path, Some(&cancel), update)
+                            .map(|(project, assets)| (project, assets, Recovery::None))
+                    }
                 })
                 .await;
             let _ = this.update(cx, |editor, cx| {
@@ -432,7 +490,7 @@ impl Editor {
     ) -> bool {
         self.finish_color_edit(cx);
         let opened = match loaded {
-            Ok((project, assets, recovered)) => {
+            Ok((project, assets, recovery)) => {
                 let _ = self.clock.pause();
                 self.audio_generation = self.audio_generation.wrapping_add(1);
                 self.reset_project_session();
@@ -441,7 +499,13 @@ impl Editor {
                 self.history = History::default();
                 self.assets = Arc::new(assets.clone());
                 self.path = Some(path.to_path_buf());
-                self.dirty = recovered;
+                self.dirty = recovery == Recovery::Recovered;
+                // An unreadable autosave is not ours to delete (it is set aside below).
+                self.autosave = if matches!(recovery, Recovery::Unreadable(_)) {
+                    None
+                } else {
+                    AutosaveFile::read(&autosave_path(path))
+                };
                 self.last_autosave = Instant::now();
                 self.pool = AudioPool::default();
                 if let Err(error) = load_audio(&mut self.pool, &self.project, &self.assets) {
@@ -463,11 +527,26 @@ impl Editor {
                         "Image sequences stay in memory (up to 1 GiB each): {reason}"
                     )));
                 }
-                if recovered {
-                    self.notices.push(crate::style::Toast::info(format!(
-                        "Recovered {} from its autosave",
-                        file_name(path)
-                    )));
+                match recovery {
+                    Recovery::None => {}
+                    Recovery::Recovered => {
+                        self.notices.push(crate::style::Toast::info(format!(
+                            "Recovered {} from its autosave",
+                            file_name(path)
+                        )));
+                    }
+                    Recovery::Unreadable(reason) => {
+                        let kept = set_autosave_aside(path).map_or_else(String::new, |kept| {
+                            format!(". It was kept as {}", file_name(&kept))
+                        });
+                        self.notices.push(
+                            crate::style::Toast::warning(format!(
+                                "Opened the saved version of {}: its autosave could not be read ({reason}){kept}",
+                                file_name(path)
+                            ))
+                            .autohide(false),
+                        );
+                    }
                 }
                 true
             }
@@ -507,11 +586,16 @@ impl Editor {
         self.commit_pending_inspector_inputs(cx);
         let (command, imported, errors) = Self::prepare_import(
             &self.project,
+            &self.assets,
             &mut self.pool,
             &mut self.next_id,
             paths,
             placement,
         );
+        if imported.is_empty() && !errors.is_empty() {
+            // The decoder of a refused file must not keep its bytes.
+            self.pool.collect(&self.project);
+        }
         if let Some(summary) = import_error_summary(&errors) {
             self.error = Some(summary);
         }
@@ -544,6 +628,7 @@ impl Editor {
     #[allow(clippy::type_complexity)]
     fn prepare_import(
         project: &Project,
+        assets: &AssetMap,
         pool: &mut AudioPool,
         next: &mut u64,
         paths: &[PathBuf],
@@ -573,6 +658,18 @@ impl Editor {
         for path in paths {
             match Self::prepare_media_file(&draft, pool, next, path, placement) {
                 Ok((end, command, id, bytes)) => {
+                    if let Err(error) = animathio_format::check_media_room(
+                        project,
+                        assets,
+                        imported.iter().chain([(&id, &bytes)]),
+                        animathio_format::Limits::default(),
+                    ) {
+                        errors.push(format!(
+                            "{} could not be imported: {error}",
+                            file_name(path)
+                        ));
+                        continue;
+                    }
                     if let Err(error) = command.apply(&mut draft) {
                         errors.push(error.0);
                         continue;
@@ -728,18 +825,38 @@ impl Editor {
             .add_filter("AniMathIO v1", &["animathio"])
             .pick_file()
         {
-            match self.import_control_v1(&path) {
-                Ok(()) => {
-                    self.marks = InOut::default();
-                    self.shuttle = Shuttle::default();
-                    self.after_edit(cx);
-                }
-                Err(error) => {
-                    self.error = Some(format!("Could not import {}: {error}", file_name(&path)));
-                    cx.notify();
-                }
+            self.import_legacy_file(&path, cx);
+        }
+    }
+
+    pub(super) fn import_legacy_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        match self.import_control_v1(path) {
+            Ok(result) => {
+                self.report_import_warnings(path, &result.warnings);
+                self.marks = InOut::default();
+                self.shuttle = Shuttle::default();
+                self.after_edit(cx);
+            }
+            Err(error) => {
+                self.error = Some(format!("Could not import {}: {error}", file_name(path)));
+                cx.notify();
             }
         }
+    }
+
+    /// Tell the user what an import left out or changed; the notice stays until it is closed.
+    pub(super) fn report_import_warnings(&mut self, path: &Path, warnings: &[String]) {
+        const LISTED: usize = 6;
+        if warnings.is_empty() {
+            return;
+        }
+        let mut lines = vec![format!("{} was imported with warnings:", file_name(path))];
+        lines.extend(warnings.iter().take(LISTED).cloned());
+        if warnings.len() > LISTED {
+            lines.push(format!("and {} more", warnings.len() - LISTED));
+        }
+        self.notices
+            .push(crate::style::Toast::warning(lines.join("\n")).autohide(false));
     }
 }
 
@@ -826,6 +943,7 @@ mod tests {
         let mut next = 1;
         let (command, assets, errors) = Editor::prepare_import(
             &original,
+            &AssetMap::new(),
             &mut AudioPool::default(),
             &mut next,
             &[image.clone(), video, image, bad],
@@ -858,6 +976,7 @@ mod tests {
         let mut next = 1;
         let (command, assets, errors) = Editor::prepare_import(
             &original,
+            &AssetMap::new(),
             &mut AudioPool::default(),
             &mut next,
             &[PathBuf::from("/nonexistent/animathio-missing.png")],

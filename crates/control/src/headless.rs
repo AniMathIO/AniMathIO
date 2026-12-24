@@ -20,12 +20,12 @@ use serde_json::Value;
 use crate::{
     Call, ControlError, ControlHandler,
     method::{
-        AssetInfo, ProjectState, RenderFrameParams, RenderFrameResult, Timeline, media_type_of,
-        timeline_of,
+        AssetInfo, ImportV1Result, ProjectState, RenderFrameParams, RenderFrameResult, Timeline,
+        media_type_of, timeline_of,
     },
     path::{
-        ensure_distinct_from_project, read_bounded_canonical, validate_existing_file,
-        validate_output_file, validate_png_output,
+        ensure_distinct_from_project, project_save_target, read_bounded_canonical,
+        validate_existing_file, validate_output_file, validate_png_output,
     },
 };
 
@@ -137,6 +137,8 @@ impl HeadlessHandler {
             .file_name()
             .map_or_else(|| "asset".to_owned(), |n| n.to_string_lossy().into_owned());
         let media_type = media_type_of(&name).to_owned();
+        let bytes = bytes.into();
+        crate::check_media_room(&self.project, &self.assets, &id, &bytes)?;
         animathio_core::insert_asset(&mut self.assets, id.clone(), bytes);
         Ok(AssetInfo {
             id,
@@ -297,15 +299,8 @@ impl HeadlessHandler {
         }
     }
 
-    fn save(&mut self, path: Option<PathBuf>) -> Result<String, ControlError> {
-        let target = match path.or_else(|| self.path.clone()) {
-            Some(path) => validate_output_file(&path)?,
-            None => {
-                return Err(ControlError::Unsupported(
-                    "project has never been saved; supply a path".to_owned(),
-                ));
-            }
-        };
+    fn save(&mut self, path: Option<PathBuf>, overwrite: bool) -> Result<String, ControlError> {
+        let target = project_save_target(path, self.path.as_deref(), overwrite)?;
         self.project.validate()?;
         if target
             .extension()
@@ -354,13 +349,10 @@ impl HeadlessHandler {
         Ok(())
     }
 
-    fn import_v1(&mut self, path: &Path) -> Result<(), ControlError> {
+    fn import_v1(&mut self, path: &Path) -> Result<ImportV1Result, ControlError> {
         let canonical = validate_existing_file(path)?;
         let bytes = read_bounded_canonical(&canonical, animathio_import_v1_limits())?;
         let (project, assets, report) = animathio_import_v1::import_v1_with_report(&bytes)?;
-        for warning in report.warnings() {
-            eprintln!("warning: {warning}");
-        }
         self.assets = assets
             .into_iter()
             .map(|asset| (asset.id, asset.bytes.into()))
@@ -370,7 +362,7 @@ impl HeadlessHandler {
         self.path = None;
         self.playhead = Time(0);
         self.playing = false;
-        Ok(())
+        Ok(ImportV1Result::new(report.warnings()))
     }
 }
 
@@ -476,7 +468,9 @@ impl ControlHandler for HeadlessHandler {
                 self.open(&path)?;
                 serde_json::to_value(())?
             }
-            Call::ProjectSave { path } => serde_json::to_value(self.save(path)?)?,
+            Call::ProjectSave { path, overwrite } => {
+                serde_json::to_value(self.save(path, overwrite)?)?
+            }
             Call::CommandApply { command } => self.command_apply(&command)?,
             Call::HistoryUndo => serde_json::to_value(self.history.undo(&mut self.project)?)?,
             Call::HistoryRedo => serde_json::to_value(self.history.redo(&mut self.project)?)?,
@@ -513,6 +507,7 @@ impl ControlHandler for HeadlessHandler {
                     source_script.as_deref(),
                     source_hash.as_deref(),
                 )?;
+                crate::check_media_room(&self.project, &self.assets, &id, &bytes)?;
                 self.history.execute(&mut self.project, &command)?;
                 animathio_core::insert_asset(&mut self.assets, id, bytes);
                 result
@@ -523,16 +518,14 @@ impl ControlHandler for HeadlessHandler {
                     &params,
                     self.asset_cache.as_ref(),
                 )?;
+                crate::check_media_room(&self.project, &self.assets, &id, &bytes)?;
                 self.history.execute(&mut self.project, &command)?;
                 animathio_core::insert_asset(&mut self.assets, id, bytes);
                 result
             }
             Call::AssetsImport { path } => serde_json::to_value(self.import_asset(&path)?)?,
             Call::TimelineList => serde_json::to_value(self.timeline())?,
-            Call::ProjectImportV1 { path } => {
-                self.import_v1(&path)?;
-                serde_json::to_value(())?
-            }
+            Call::ProjectImportV1 { path } => serde_json::to_value(self.import_v1(&path)?)?,
             Call::ProposeAutocuts { params } => serde_json::to_value(crate::propose_autocuts(
                 &self.project,
                 &self.assets,
@@ -854,6 +847,7 @@ mod tests {
         handler
             .handle(Call::ProjectSave {
                 path: Some(json.clone()),
+                overwrite: false,
             })
             .unwrap();
         let assets_dir = dir.path().join("assets");
@@ -865,7 +859,12 @@ mod tests {
         let entries: Vec<_> = fs::read_dir(&assets_dir).unwrap().collect();
         assert_eq!(entries.len(), 1, "no temp file survives the save");
 
-        handler.handle(Call::ProjectSave { path: None }).unwrap();
+        handler
+            .handle(Call::ProjectSave {
+                path: None,
+                overwrite: false,
+            })
+            .unwrap();
         assert_eq!(fs::read(assets_dir.join(id.as_str())).unwrap(), bytes);
 
         // Re-saving with new bytes replaces the asset set in place, still
@@ -892,7 +891,12 @@ mod tests {
                 },
             })
             .unwrap();
-        handler.handle(Call::ProjectSave { path: None }).unwrap();
+        handler
+            .handle(Call::ProjectSave {
+                path: None,
+                overwrite: false,
+            })
+            .unwrap();
         assert_eq!(fs::read(assets_dir.join(next_id.as_str())).unwrap(), next);
         let entries: Vec<_> = fs::read_dir(&assets_dir).unwrap().collect();
         assert_eq!(entries.len(), 2, "old asset kept, new one added, no temps");
@@ -906,6 +910,62 @@ mod tests {
     }
 
     #[test]
+    fn a_v1_import_returns_its_warnings() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../import-v1/tests/fixtures");
+        let mut handler = HeadlessHandler::new();
+        let clean = handler
+            .project_import_v1(fixtures.join("empty.animathio"))
+            .unwrap();
+        assert_eq!(clean, ImportV1Result::default());
+        let lossy = handler
+            .project_import_v1(fixtures.join("missing-media.animathio"))
+            .unwrap();
+        assert!(
+            lossy.warnings.iter().any(|w| w.contains("missing")),
+            "{lossy:?}"
+        );
+
+        let many = ImportV1Result::new(&vec!["x".to_owned(); 250]);
+        assert_eq!(many.warnings.len(), 201);
+        assert_eq!(many.warnings[200], "and 50 more");
+    }
+
+    #[test]
+    fn saving_never_replaces_another_file_unasked() {
+        let mut handler = json_project_with_asset(b"media-bytes");
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own.amio");
+        let other = dir.path().join("other.amio");
+        let notes = dir.path().join("notes.txt");
+        fs::write(&other, b"another project").unwrap();
+        fs::write(&notes, b"notes").unwrap();
+        handler.project_save(Some(own.clone()), false).unwrap();
+
+        let error = handler.project_save(Some(other.clone()), false);
+        assert!(
+            matches!(error, Err(ControlError::AlreadyExists(_))),
+            "{error:?}"
+        );
+        assert_eq!(fs::read(&other).unwrap(), b"another project");
+        // Not a project file name: refused with and without the flag.
+        for overwrite in [false, true] {
+            assert!(
+                handler
+                    .project_save(Some(notes.clone()), overwrite)
+                    .is_err()
+            );
+        }
+        assert_eq!(fs::read(&notes).unwrap(), b"notes");
+
+        // The project's own file needs no flag, named or not, and is still the save target.
+        let saved = handler.project_save(None, false).unwrap();
+        assert_eq!(Path::new(&saved), own.canonicalize().unwrap());
+        handler.project_save(Some(own), false).unwrap();
+        handler.project_save(Some(other.clone()), true).unwrap();
+        assert!(load_project(&other, None).is_ok());
+    }
+
+    #[test]
     fn failed_asset_write_leaves_previous_files_intact() {
         let bytes = b"original-media";
         let id = AssetId::of(bytes);
@@ -915,6 +975,7 @@ mod tests {
         handler
             .handle(Call::ProjectSave {
                 path: Some(json.clone()),
+                overwrite: false,
             })
             .unwrap();
         let assets_dir = dir.path().join("assets");
@@ -949,7 +1010,14 @@ mod tests {
         // every platform, including privileged test runners.
         let blocked = assets_dir.join(replacement_id.as_str());
         fs::create_dir(&blocked).unwrap();
-        assert!(handler.handle(Call::ProjectSave { path: None }).is_err());
+        assert!(
+            handler
+                .handle(Call::ProjectSave {
+                    path: None,
+                    overwrite: false,
+                })
+                .is_err()
+        );
         assert_eq!(fs::read(&json).unwrap(), previous_json);
         fs::remove_dir(blocked).unwrap();
         let entries: Vec<_> = fs::read_dir(&assets_dir).unwrap().collect();
@@ -974,6 +1042,7 @@ mod tests {
         handler
             .handle(Call::ProjectSave {
                 path: Some(json.clone()),
+                overwrite: false,
             })
             .unwrap();
         let previous = fs::read(&json).unwrap();
@@ -998,7 +1067,14 @@ mod tests {
         }
         ids.sort();
         fs::create_dir(dir.path().join("assets").join(ids[1].as_str())).unwrap();
-        assert!(handler.handle(Call::ProjectSave { path: None }).is_err());
+        assert!(
+            handler
+                .handle(Call::ProjectSave {
+                    path: None,
+                    overwrite: false,
+                })
+                .is_err()
+        );
         assert!(dir.path().join("assets").join(ids[0].as_str()).is_file());
         assert_eq!(fs::read(&json).unwrap(), previous);
         let (project, _) = load_project(&json, None).unwrap();
@@ -1013,11 +1089,19 @@ mod tests {
         handler
             .handle(Call::ProjectSave {
                 path: Some(json.clone()),
+                overwrite: false,
             })
             .unwrap();
         let previous = fs::read(&json).unwrap();
         handler.assets.clear();
-        assert!(handler.handle(Call::ProjectSave { path: None }).is_err());
+        assert!(
+            handler
+                .handle(Call::ProjectSave {
+                    path: None,
+                    overwrite: false,
+                })
+                .is_err()
+        );
         assert_eq!(fs::read(json).unwrap(), previous);
     }
 
