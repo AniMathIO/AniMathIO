@@ -12,6 +12,7 @@
 use super::*;
 use animathio_core::{Asset, Clip, ClipId, Command, Track, TrackId};
 use animathio_core::{AssetBytes, AssetId, AssetMap};
+use animathio_render::render;
 use std::collections::BTreeMap;
 use std::process::Command as Process;
 
