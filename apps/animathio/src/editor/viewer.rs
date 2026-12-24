@@ -30,6 +30,8 @@ pub(super) struct ViewerState {
     pub grid: bool,
     pub checker: bool,
     drag: Option<GizmoDrag>,
+    /// A press that cannot be resolved until a plugin's ink is known.
+    press: Option<ViewerPress>,
     pub volume: f64,
     pub timecode_editing: bool,
     pub focus_timecode: bool,
@@ -43,6 +45,12 @@ impl ViewerState {
         self.pending_content = None;
         self.ink_queries.clear();
         self.hover = None;
+        self.press = None;
+    }
+
+    /// Forget a press that is still waiting for plugin ink.
+    pub(super) fn drop_press(&mut self) {
+        self.press = None;
     }
 
     /// Accept a finished thumbnail and invalidate the view if it needs to redraw.
@@ -83,6 +91,7 @@ impl Default for ViewerState {
             grid: false,
             checker: false,
             drag: None,
+            press: None,
             volume: 1.0,
             timecode_editing: false,
             focus_timecode: false,
@@ -103,6 +112,9 @@ struct InkQueries {
     clock: plugin_retry::Clock,
     #[cfg(test)]
     blocking_waits: usize,
+    /// Report every running query as over budget, like a plugin slower than the UI budget.
+    #[cfg(test)]
+    skip_waits: bool,
 }
 
 struct PendingInk {
@@ -223,6 +235,9 @@ impl InkQueries {
         }
         #[cfg(test)]
         {
+            if self.skip_waits {
+                return Err(InkQueryError::Pending);
+            }
             self.blocking_waits += 1;
         }
         let outcome = match pending.receiver.recv_timeout(budget) {
@@ -345,6 +360,26 @@ struct GizmoDrag {
     content_offset: [f64; 2],
     /// Last unwrapped rotation delta of a rotate drag, in radians.
     rotation: std::cell::Cell<f64>,
+}
+
+/// A left press on the viewer stage. When the clip under the pointer depends on plugin ink that
+/// is still being computed, the press is kept and resolved once the ink is known: guessing
+/// would select, and drag, a clip the user did not point at.
+struct ViewerPress {
+    pointer: Point<Pixels>,
+    /// The canvas as it was on screen when the button went down.
+    canvas: Bounds<Pixels>,
+    /// Alt: pick the next clip down the stack instead of the topmost one.
+    cycle: bool,
+    click_count: usize,
+    /// Playhead and selection at the press. If either changes first, the press is obsolete.
+    position: Time,
+    selected: Option<ClipId>,
+    /// Ink answers so far, so each wait gets further down the stack however few thumbnails
+    /// stay cached.
+    ink: BTreeMap<ClipId, bool>,
+    /// The button is up again: select, but start no drag.
+    released: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -519,36 +554,59 @@ fn content_rect_of(
     }))
 }
 
-/// Visible clips under `pointer`, topmost first. Media clips hit anywhere inside
-/// their transformed bounds; plugin and vector clips (text, shapes, ...) have a
-/// canvas-sized box but only draw part of it, so `has_ink` decides for those.
+/// The clips [`clips_under_pointer`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PointerHits {
+    /// Topmost first.
+    clips: Vec<ClipId>,
+    /// The search stopped at a clip whose ink is not known yet, so what is under the pointer
+    /// from there down is open.
+    undecided: bool,
+}
+
+/// Visible clips under `pointer`: the topmost one, or with `all` the whole stack. Media clips
+/// hit anywhere inside their transformed bounds; plugin and vector clips (text, shapes, ...)
+/// have a canvas-sized box but only draw part of it, so `has_ink` decides for those (`None`
+/// while it does not know).
 fn clips_under_pointer(
     project: &Project,
     time: Time,
     canvas: Bounds<Pixels>,
     pointer: Point<Pixels>,
-    has_ink: &mut dyn FnMut(&animathio_core::SceneClip) -> bool,
-) -> Vec<ClipId> {
+    all: bool,
+    has_ink: &mut dyn FnMut(&animathio_core::SceneClip) -> Option<bool>,
+) -> PointerHits {
+    let mut hits = PointerHits::default();
     if !canvas.contains(&pointer) {
-        return Vec::new();
+        return hits;
     }
-    evaluate(project, time)
-        .clips
-        .into_iter()
-        .rev()
-        .filter(|clip| {
-            !matches!(clip.kind, ClipKind::Audio(_))
-                && clip.transform.opacity > 0.
-                && contains_clip(clip.transform, canvas, pointer)
-                && has_ink(clip)
-        })
-        .map(|clip| clip.id)
-        .collect()
+    for clip in evaluate(project, time).clips.iter().rev() {
+        if matches!(clip.kind, ClipKind::Audio(_))
+            || clip.transform.opacity <= 0.
+            || !contains_clip(clip.transform, canvas, pointer)
+        {
+            continue;
+        }
+        match has_ink(clip) {
+            Some(true) => {
+                hits.clips.push(clip.id);
+                if !all {
+                    break;
+                }
+            }
+            Some(false) => {}
+            None => {
+                hits.undecided = true;
+                break;
+            }
+        }
+    }
+    hits
 }
 
 /// Whether `clip`, rendered alone at preview-thumbnail size, has visible pixels
-/// within a few pixels of `pointer`. Rendering problems count as a hit so a clip
-/// is never unselectable.
+/// within a few pixels of `pointer`; `None` while its thumbnail is still being
+/// computed. Rendering problems count as a hit so a clip is never unselectable.
 fn scene_clip_has_ink(
     queries: &mut InkQueries,
     host: Option<&PluginHost>,
@@ -557,26 +615,30 @@ fn scene_clip_has_ink(
     canvas: Bounds<Pixels>,
     pointer: Point<Pixels>,
     deadline: Instant,
-) -> bool {
+) -> Option<bool> {
     const RADIUS: i64 = 4;
     let mut single = clip.clone();
     // Effects and opacity must not hide the clip's own shape.
     single.effects.clear();
     single.transform.opacity = 1.;
-    let Ok(frame) = queries.render(host, single, project_size, deadline) else {
-        return contains_clip(fitted_transform(clip, project_size, None), canvas, pointer);
+    let frame = match queries.render(host, single, project_size, deadline) {
+        Ok(frame) => frame,
+        Err(error) => {
+            let in_box = contains_clip(fitted_transform(clip, project_size, None), canvas, pointer);
+            return (!in_box || error == InkQueryError::Fallback).then_some(in_box);
+        }
     };
     let size = frame.size;
     let fx = f32::from(pointer.x - canvas.origin.x) / f32::from(canvas.size.width).max(1.);
     let fy = f32::from(pointer.y - canvas.origin.y) / f32::from(canvas.size.height).max(1.);
     let (cx, cy) = ((fx * size.0 as f32) as i64, (fy * size.1 as f32) as i64);
-    (cy - RADIUS..=cy + RADIUS).any(|y| {
+    Some((cy - RADIUS..=cy + RADIUS).any(|y| {
         (cx - RADIUS..=cx + RADIUS).any(|x| {
             (0..i64::from(size.0)).contains(&x)
                 && (0..i64::from(size.1)).contains(&y)
                 && frame.pixels[((y * i64::from(size.0) + x) * 4 + 3) as usize] > 8
         })
-    })
+    }))
 }
 
 fn pick_from_stack(hits: &[ClipId], selected: Option<ClipId>, cycle: bool) -> Option<ClipId> {
@@ -724,6 +786,192 @@ impl Editor {
         self.selected_visual_until(Instant::now() + INK_QUERY_TIMEOUT)
     }
 
+    /// The clips under `pointer` (see [`clips_under_pointer`]). `ink` holds the answers already
+    /// known for generated clips and collects the new ones.
+    fn viewer_hits(
+        &mut self,
+        canvas: Bounds<Pixels>,
+        pointer: Point<Pixels>,
+        all: bool,
+        ink: &mut BTreeMap<ClipId, bool>,
+        deadline: Instant,
+    ) -> PointerHits {
+        let size = project_size(&self.project);
+        let host = self.plugin_host.as_ref();
+        let assets = &self.assets;
+        let ViewerState {
+            source_sizes,
+            ink_queries,
+            ..
+        } = &mut self.viewer_state;
+        clips_under_pointer(
+            &self.project,
+            self.position,
+            canvas,
+            pointer,
+            all,
+            &mut |clip| match clip.kind {
+                ClipKind::Image(_) | ClipKind::Video(_) => {
+                    let source = media_size(&clip.kind, assets, source_sizes);
+                    Some(contains_clip(
+                        fitted_transform(clip, size, source),
+                        canvas,
+                        pointer,
+                    ))
+                }
+                ClipKind::Plugin { .. } | ClipKind::Vector(_) => {
+                    if let Some(known) = ink.get(&clip.id) {
+                        return Some(*known);
+                    }
+                    let hit = scene_clip_has_ink(
+                        ink_queries,
+                        host,
+                        clip,
+                        size,
+                        canvas,
+                        pointer,
+                        deadline,
+                    )?;
+                    ink.insert(clip.id, hit);
+                    Some(hit)
+                }
+                _ => Some(true),
+            },
+        )
+    }
+
+    /// Handle a left press on the viewer stage.
+    fn press_viewer(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playing {
+            self.seek_to(self.position, cx);
+        }
+        let press = ViewerPress {
+            pointer: event.position,
+            canvas: self.viewer_state.bounds,
+            cycle: event.modifiers.alt,
+            click_count: event.click_count,
+            position: self.position,
+            selected: self.selected,
+            ink: BTreeMap::new(),
+            released: false,
+        };
+        let deadline = Instant::now() + INK_QUERY_TIMEOUT;
+        let handle = self
+            .selected_visual_until(deadline)
+            .and_then(|(_, _, t)| hit_handle(t, press.canvas, press.pointer));
+        if !press.cycle && matches!(handle, Some(Handle::Scale(..) | Handle::Rotate)) {
+            self.grab_selected(&press, deadline, window, cx);
+        } else {
+            self.pick_pressed(press, deadline, window, cx);
+        }
+    }
+
+    /// Continue a press that waited for plugin ink. Called when an ink query finished; never
+    /// blocks.
+    pub(super) fn resume_viewer_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = self.viewer_state.press.take() else {
+            return;
+        };
+        if self.playing || self.position != press.position || self.selected != press.selected {
+            return;
+        }
+        self.pick_pressed(press, Instant::now(), window, cx);
+    }
+
+    /// Select the clip under a press and grab it, or keep the press until the ink that decides
+    /// it is known.
+    fn pick_pressed(
+        &mut self,
+        mut press: ViewerPress,
+        deadline: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hits = self.viewer_hits(
+            press.canvas,
+            press.pointer,
+            press.cycle,
+            &mut press.ink,
+            deadline,
+        );
+        if hits.undecided {
+            self.viewer_state.press = Some(press);
+            return;
+        }
+        let picked = pick_from_stack(&hits.clips, self.selected, press.cycle);
+        self.set_selection(picked.into_iter().collect(), picked, cx);
+        cx.notify();
+        self.grab_selected(&press, deadline, window, cx);
+    }
+
+    /// Start what a press does to the selected clip: open a double-clicked formula, or drag
+    /// the clip by the handle under the pointer.
+    fn grab_selected(
+        &mut self,
+        press: &ViewerPress,
+        deadline: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((id, transform, fitted)) = self.selected_visual_until(deadline) else {
+            return;
+        };
+        if press.click_count >= 2 && self.edit_math(id, window, cx) {
+            return;
+        }
+        if press.released {
+            return;
+        }
+        if self
+            .project
+            .tracks()
+            .iter()
+            .any(|track| track.is_locked() && track.clips().values().any(|clip| clip.id == id))
+        {
+            return;
+        }
+        if let Some(handle) = hit_handle(fitted, press.canvas, press.pointer) {
+            self.viewer_state.drag = Some(GizmoDrag {
+                id,
+                origin: press.pointer,
+                transform,
+                handle: match handle {
+                    Handle::Scale(x, y) => {
+                        let offset = self.viewer_state.content_offset(id);
+                        let along = |handle: f64, offset: f64, visible: f64| {
+                            if handle == 0. {
+                                0.
+                            } else {
+                                offset + handle * visible
+                            }
+                        };
+                        Handle::Scale(
+                            along(x, offset[0], fitted.scale_x / transform.scale_x),
+                            along(y, offset[1], fitted.scale_y / transform.scale_y),
+                        )
+                    }
+                    other => other,
+                },
+                visible_scale: [
+                    fitted.scale_x / transform.scale_x,
+                    fitted.scale_y / transform.scale_y,
+                ],
+                content_offset: self.viewer_state.content_offset(id),
+                preserve_aspect: self
+                    .find_clip(id)
+                    .is_some_and(|clip| clip.fit == Fit::Contain),
+                rotation: std::cell::Cell::new(0.),
+            });
+            self.pointer_down = true;
+            cx.notify();
+        }
+    }
+
     /// The on-canvas box of `id` for the hover outline: media clips from their
     /// fitted bounds, generated clips from their ink bounds. The ink query
     /// reuses the picking thumbnails' worker and cache; while its result is
@@ -791,6 +1039,18 @@ impl Editor {
     #[cfg(test)]
     pub(super) fn ink_query_running(&self) -> bool {
         self.viewer_state.ink_queries.pending.is_some()
+    }
+
+    /// Whether a viewer press is still waiting for plugin ink.
+    #[cfg(test)]
+    pub(super) fn viewer_press_waiting(&self) -> bool {
+        self.viewer_state.press.is_some()
+    }
+
+    /// Treat every plugin ink query as slower than the UI budget, whatever the machine.
+    #[cfg(test)]
+    pub(super) fn make_ink_slow(&mut self) {
+        self.viewer_state.ink_queries.skip_waits = true;
     }
 
     /// How many plugin ink queries entered a blocking wait.
@@ -906,6 +1166,9 @@ impl Editor {
 
     pub(super) fn end_gizmo(&mut self) {
         self.viewer_state.drag = None;
+        if let Some(press) = &mut self.viewer_state.press {
+            press.released = true;
+        }
     }
 
     pub(super) fn viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -967,151 +1230,32 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    if this.playing {
-                        this.seek_to(this.position, cx);
-                    }
-                    let bounds = this.viewer_state.bounds;
-                    let size = project_size(&this.project);
-                    let host = this.plugin_host.as_ref();
-                    let deadline = Instant::now() + INK_QUERY_TIMEOUT;
-                    let hits = clips_under_pointer(
-                        &this.project,
-                        this.position,
-                        bounds,
-                        event.position,
-                        &mut |clip| {
-                            if matches!(clip.kind, ClipKind::Image(_) | ClipKind::Video(_)) {
-                                let source = media_size(
-                                    &clip.kind,
-                                    &this.assets,
-                                    &mut this.viewer_state.source_sizes,
-                                );
-                                contains_clip(
-                                    fitted_transform(clip, size, source),
-                                    bounds,
-                                    event.position,
-                                )
-                            } else if matches!(
-                                clip.kind,
-                                ClipKind::Plugin { .. } | ClipKind::Vector(_)
-                            ) {
-                                scene_clip_has_ink(
-                                    &mut this.viewer_state.ink_queries,
-                                    host,
-                                    clip,
-                                    size,
-                                    bounds,
-                                    event.position,
-                                    deadline,
-                                )
-                            } else {
-                                true
-                            }
-                        },
-                    );
-                    let selected_handle =
-                        this.selected_visual_until(deadline).and_then(|(_, _, t)| {
-                            hit_handle(t, this.viewer_state.bounds, event.position)
-                        });
-                    if event.modifiers.alt
-                        || !matches!(selected_handle, Some(Handle::Scale(..) | Handle::Rotate))
-                    {
-                        let picked = pick_from_stack(&hits, this.selected, event.modifiers.alt);
-                        this.set_selection(picked.into_iter().collect(), picked, cx);
-                        cx.notify();
-                    }
-                    let Some((id, transform, fitted)) = this.selected_visual_until(deadline) else {
-                        return;
-                    };
-                    if event.click_count >= 2 && this.edit_math(id, window, cx) {
-                        return;
-                    }
-                    if this.project.tracks().iter().any(|track| {
-                        track.is_locked() && track.clips().values().any(|clip| clip.id == id)
-                    }) {
-                        return;
-                    }
-                    if let Some(handle) =
-                        hit_handle(fitted, this.viewer_state.bounds, event.position)
-                    {
-                        this.viewer_state.drag = Some(GizmoDrag {
-                            id,
-                            origin: event.position,
-                            transform,
-                            handle: match handle {
-                                Handle::Scale(x, y) => {
-                                    let offset = this.viewer_state.content_offset(id);
-                                    let along = |handle: f64, offset: f64, visible: f64| {
-                                        if handle == 0. {
-                                            0.
-                                        } else {
-                                            offset + handle * visible
-                                        }
-                                    };
-                                    Handle::Scale(
-                                        along(x, offset[0], fitted.scale_x / transform.scale_x),
-                                        along(y, offset[1], fitted.scale_y / transform.scale_y),
-                                    )
-                                }
-                                other => other,
-                            },
-                            visible_scale: [
-                                fitted.scale_x / transform.scale_x,
-                                fitted.scale_y / transform.scale_y,
-                            ],
-                            content_offset: this.viewer_state.content_offset(id),
-                            preserve_aspect: this
-                                .find_clip(id)
-                                .is_some_and(|clip| clip.fit == Fit::Contain),
-                            rotation: std::cell::Cell::new(0.),
-                        });
-                        this.pointer_down = true;
-                        cx.notify();
-                    }
+                    this.press_viewer(event, window, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                if this.viewer_state.drag.is_some() || this.playing {
+                // A waiting press keeps the ink worker to itself.
+                if this.viewer_state.drag.is_some()
+                    || this.viewer_state.press.is_some()
+                    || this.playing
+                {
                     return;
                 }
                 let bounds = this.viewer_state.bounds;
                 let size = project_size(&this.project);
-                let host = this.plugin_host.as_ref();
                 let deadline = Instant::now() + INK_QUERY_TIMEOUT;
-                let position = event.position;
-                let hits = clips_under_pointer(
-                    &this.project,
-                    this.position,
+                let hits = this.viewer_hits(
                     bounds,
-                    position,
-                    &mut |clip| {
-                        if matches!(clip.kind, ClipKind::Image(_) | ClipKind::Video(_)) {
-                            let source = media_size(
-                                &clip.kind,
-                                &this.assets,
-                                &mut this.viewer_state.source_sizes,
-                            );
-                            contains_clip(fitted_transform(clip, size, source), bounds, position)
-                        } else if matches!(clip.kind, ClipKind::Plugin { .. } | ClipKind::Vector(_))
-                        {
-                            scene_clip_has_ink(
-                                &mut this.viewer_state.ink_queries,
-                                host,
-                                clip,
-                                size,
-                                bounds,
-                                position,
-                                deadline,
-                            )
-                        } else {
-                            true
-                        }
-                    },
+                    event.position,
+                    false,
+                    &mut BTreeMap::new(),
+                    deadline,
                 );
                 // Topmost hit that is not already selected; its outline
                 // appears once its ink bounds are known (cached with the
                 // picking thumbnails).
                 let hover = hits
+                    .clips
                     .first()
                     .copied()
                     .filter(|id| Some(*id) != this.selected)
@@ -1678,25 +1822,29 @@ mod tests {
 
         let mut picking = InkQueries::default();
         let start = Instant::now();
-        assert!(scene_clip_has_ink(
-            &mut picking,
-            Some(&host),
-            &clip,
-            size,
-            stage,
-            inside,
-            start + INK_QUERY_TIMEOUT,
-        ));
+        let mut ink_at = |pointer, deadline| {
+            scene_clip_has_ink(
+                &mut picking,
+                Some(&host),
+                &clip,
+                size,
+                stage,
+                pointer,
+                deadline,
+            )
+        };
+        assert_eq!(ink_at(inside, start + INK_QUERY_TIMEOUT), None);
         assert!(start.elapsed() < Duration::from_millis(500));
-        assert!(!scene_clip_has_ink(
-            &mut picking,
-            Some(&host),
-            &clip,
-            size,
-            stage,
-            outside,
-            Instant::now(),
-        ));
+        // Outside the clip's box no ink can change the answer.
+        assert_eq!(ink_at(outside, Instant::now()), Some(false));
+        // The trap settles the pick: the clip stays selectable by its box.
+        let until = Instant::now() + Duration::from_secs(30);
+        while ink_at(inside, Instant::now()).is_none() {
+            assert!(Instant::now() < until, "the looping worker never trapped");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(ink_at(inside, Instant::now()), Some(true));
+        assert_eq!(ink_at(outside, Instant::now()), Some(false));
 
         // Once the worker reports the trap, the fallback is cached and no new worker starts
         // for the same inputs until the retry is due.
@@ -1945,15 +2093,18 @@ mod tests {
             Ok(Some(expected))
         );
         let stage = Bounds::new(Point::default(), gpui::size(px(480.), px(480.)));
-        assert!(!scene_clip_has_ink(
-            &mut queries,
-            Some(&host),
-            &clip,
-            size,
-            stage,
-            point(px(40.), px(40.)),
-            Instant::now(),
-        ));
+        assert_eq!(
+            scene_clip_has_ink(
+                &mut queries,
+                Some(&host),
+                &clip,
+                size,
+                stage,
+                point(px(40.), px(40.)),
+                Instant::now(),
+            ),
+            Some(false)
+        );
     }
 
     #[core::prelude::v1::test]
@@ -1986,24 +2137,30 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(actual, expected);
-        assert!(scene_clip_has_ink(
-            &mut queries,
-            Some(&host),
-            &clip,
-            size,
-            stage,
-            stage.center(),
-            deadline(),
-        ));
-        assert!(!scene_clip_has_ink(
-            &mut queries,
-            Some(&host),
-            &clip,
-            size,
-            stage,
-            point(px(40.), px(40.)),
-            deadline(),
-        ));
+        assert_eq!(
+            scene_clip_has_ink(
+                &mut queries,
+                Some(&host),
+                &clip,
+                size,
+                stage,
+                stage.center(),
+                deadline(),
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            scene_clip_has_ink(
+                &mut queries,
+                Some(&host),
+                &clip,
+                size,
+                stage,
+                point(px(40.), px(40.)),
+                deadline(),
+            ),
+            Some(false)
+        );
     }
 
     #[core::prelude::v1::test]
@@ -2084,16 +2241,45 @@ mod tests {
             .unwrap();
         }
         let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(450.)));
-        let ink = std::cell::Cell::new(true);
+        let ink = std::cell::Cell::new(Some(true));
+        let hits = |x: f32, y: f32, time: Time, all: bool| {
+            clips_under_pointer(
+                &project,
+                time,
+                stage,
+                point(px(x), px(y)),
+                all,
+                &mut |clip| {
+                    if matches!(clip.kind, ClipKind::Plugin { .. } | ClipKind::Vector(_)) {
+                        ink.get()
+                    } else {
+                        Some(true)
+                    }
+                },
+            )
+        };
         let at = |x: f32, y: f32, time: Time| {
-            clips_under_pointer(&project, time, stage, point(px(x), px(y)), &mut |clip| {
-                !matches!(clip.kind, ClipKind::Plugin { .. } | ClipKind::Vector(_)) || ink.get()
-            })
+            let hits = hits(x, y, time, true);
+            assert!(!hits.undecided);
+            hits.clips
         };
         // Centre: text on top, then both media clips, upper track first; audio never picks.
         assert_eq!(at(400., 225., Time(0)), [ClipId(4), ClipId(2), ClipId(1)]);
+        // Without the whole stack, the search ends at the topmost hit.
+        assert_eq!(hits(400., 225., Time(0), false).clips, [ClipId(4)]);
+        // Unknown text ink leaves the pick open instead of guessing either clip.
+        ink.set(None);
+        for all in [false, true] {
+            assert_eq!(
+                hits(400., 225., Time(0), all),
+                PointerHits {
+                    clips: Vec::new(),
+                    undecided: true
+                }
+            );
+        }
         // Transparent text pixels do not pick the text clip, media still does.
-        ink.set(false);
+        ink.set(Some(false));
         assert_eq!(at(400., 225., Time(0)), [ClipId(2), ClipId(1)]);
         // Outside the half-size clip only the large one remains.
         assert_eq!(at(50., 50., Time(0)), [ClipId(1)]);

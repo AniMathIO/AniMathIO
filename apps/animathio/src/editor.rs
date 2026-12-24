@@ -1359,6 +1359,7 @@ impl Editor {
                             cx.notify();
                         }
                         if this.viewer_state.poll_ink_queries() {
+                            this.resume_viewer_press(window, cx);
                             cx.notify();
                         }
                         if this.fields.poll_typeset() {

@@ -2,6 +2,8 @@
 //! Quick edit section, flashes it, scrolls to the top, and labels the selected
 //! clip in the viewer.
 
+use std::time::{Duration, Instant};
+
 use animathio_core::{ParamValue, Target};
 use gpui::{Focusable as _, px};
 
@@ -84,6 +86,27 @@ fn a_new_selection_flashes_and_scrolls_to_top(cx: &mut TestAppContext) {
     assert_eq!(ui.read(|e| e.inspector_scroll.offset().y), scrolled);
 }
 
+/// The window point at `(x, y)` of the viewer's canvas, as fractions of its size.
+fn viewer_point(ui: &Ui, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
+    let canvas = ui.read(|e| e.viewer_state.bounds());
+    assert!(canvas.size.width > px(0.), "canvas measured");
+    gpui::point(
+        canvas.origin.x + canvas.size.width * x,
+        canvas.origin.y + canvas.size.height * y,
+    )
+}
+
+/// Let the editor resolve a viewer press that waits for plugin ink. The ink worker is a real
+/// thread, so a cold plugin can outlive the 50 ms a press waits for it.
+fn finish_viewer_press(ui: &mut Ui) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while ui.read(crate::editor::Editor::viewer_press_waiting) {
+        assert!(Instant::now() < deadline, "the ink query did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        ui.advance_clock(Duration::from_millis(25));
+    }
+}
+
 /// Clicking a clip in the viewer selects it, shows its name on the canvas and
 /// leads the Inspector with the Quick edit section.
 #[gpui::test]
@@ -94,13 +117,9 @@ fn clicking_a_viewer_clip_shows_its_name_and_quick_edit(cx: &mut TestAppContext)
     let (project, assets) = sample();
     let mut ui = Ui::open(cx, project, assets);
     // The sample image sits at 24 % / 58 % of the canvas.
-    let canvas = ui.read(|e| e.viewer_state.bounds());
-    assert!(canvas.size.width > px(0.), "canvas measured");
-    let target = gpui::point(
-        canvas.origin.x + canvas.size.width * 0.24,
-        canvas.origin.y + canvas.size.height * 0.58,
-    );
+    let target = viewer_point(&ui, 0.24, 0.58);
     ui.click(target, gpui::Modifiers::default());
+    finish_viewer_press(&mut ui);
     assert_eq!(ui.read(|e| e.selected), Some(ClipId(2)));
     ui.update(|_, window, _| window.refresh());
     bounds_of(&mut ui, "viewer-selection-label".into()).expect("selection label");
@@ -109,6 +128,87 @@ fn clicking_a_viewer_clip_shows_its_name_and_quick_edit(cx: &mut TestAppContext)
     // is not the clip the click just picked.
     let hover = ui.read(|e| e.viewer_state.hover());
     assert!(hover.is_none_or(|(id, _)| id != ClipId(2)));
+}
+
+/// The text clip above the image has a canvas-sized box but draws nothing over the image. While
+/// its ink is still being computed, a click on the image selects nothing yet, and then the
+/// image: never the text the user did not point at.
+#[gpui::test]
+fn a_viewer_click_waits_for_slow_plugin_ink(cx: &mut TestAppContext) {
+    if !require_plugins("a_viewer_click_waits_for_slow_plugin_ink") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, _| e.make_ink_slow());
+    let image = viewer_point(&ui, 0.24, 0.58);
+    ui.click(image, gpui::Modifiers::default());
+    assert_eq!(ui.read(|e| e.selected), None, "no guess while ink is open");
+    finish_viewer_press(&mut ui);
+    assert_eq!(ui.read(|e| e.selected), Some(ClipId(2)));
+}
+
+/// Dragging the image while the text's ink is still being computed moves the image, by the
+/// whole distance since the press, as one undo step. The text stays where it is.
+#[gpui::test]
+fn a_viewer_drag_with_slow_plugin_ink_moves_the_pressed_clip(cx: &mut TestAppContext) {
+    if !require_plugins("a_viewer_drag_with_slow_plugin_ink_moves_the_pressed_clip") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, _| {
+        e.make_ink_slow();
+        e.snapping = false;
+    });
+    let transform = |ui: &Ui, id| ui.read(|e| e.find_clip(id).expect("clip").transform);
+    let (image, text) = (transform(&ui, ClipId(2)), transform(&ui, ClipId(6)));
+    let none = gpui::Modifiers::default();
+    let left = gpui::MouseButton::Left;
+
+    let press = viewer_point(&ui, 0.24, 0.58);
+    ui.cx.simulate_mouse_down(press, left, none);
+    let halfway = viewer_point(&ui, 0.29, 0.58);
+    ui.cx.simulate_mouse_move(halfway, left, none);
+    assert_eq!(transform(&ui, ClipId(6)), text, "the text is not dragged");
+    finish_viewer_press(&mut ui);
+    let end = viewer_point(&ui, 0.34, 0.58);
+    ui.cx.simulate_mouse_move(end, left, none);
+    ui.cx.simulate_mouse_up(end, left, none);
+    ui.settle();
+
+    assert_eq!(ui.read(|e| e.selected), Some(ClipId(2)));
+    let moved = transform(&ui, ClipId(2));
+    assert!((moved.x - image.x - 0.1).abs() < 1e-3, "{}", moved.x);
+    assert_eq!(transform(&ui, ClipId(6)), text);
+    ui.dispatch(Undo);
+    assert_eq!(transform(&ui, ClipId(2)), image, "one undo step");
+}
+
+/// A press that still waits for ink is dropped once the user has moved on: a late answer must
+/// not replace a newer selection or pick from a frame that is no longer shown.
+#[gpui::test]
+fn a_waiting_viewer_press_yields_to_newer_input(cx: &mut TestAppContext) {
+    if !require_plugins("a_waiting_viewer_press_yields_to_newer_input") {
+        return;
+    }
+    let (project, assets) = sample();
+    let mut ui = Ui::open(cx, project, assets);
+    ui.update(|e, _, _| e.make_ink_slow());
+    let image = viewer_point(&ui, 0.24, 0.58);
+    ui.click(image, gpui::Modifiers::default());
+    assert!(ui.read(crate::editor::Editor::viewer_press_waiting));
+    ui.update(|e, _, cx| e.select_only(ClipId(4), cx));
+    finish_viewer_press(&mut ui);
+    assert_eq!(ui.read(|e| e.selected), Some(ClipId(4)));
+
+    // A new frame needs new ink, so this press waits again; the seek makes it obsolete.
+    super::helpers::seek(&mut ui, 500);
+    ui.click(image, gpui::Modifiers::default());
+    assert!(ui.read(crate::editor::Editor::viewer_press_waiting));
+    super::helpers::seek(&mut ui, 1000);
+    finish_viewer_press(&mut ui);
+    assert_eq!(ui.read(|e| e.selected), Some(ClipId(4)));
 }
 
 /// A text clip's Quick edit leads with its content, font size and colour.

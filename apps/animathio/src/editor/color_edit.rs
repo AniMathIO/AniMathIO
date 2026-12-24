@@ -107,7 +107,11 @@ impl Editor {
         let down_view = weak.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
             if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                let _ = down_view.update(cx, |this, _| this.pointer_down = true);
+                let _ = down_view.update(cx, |this, _| {
+                    this.pointer_down = true;
+                    // A new press anywhere replaces one still waiting for plugin ink.
+                    this.viewer_state.drop_press();
+                });
             }
         });
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {

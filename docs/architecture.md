@@ -121,7 +121,10 @@ canvas mapping and builds its edit with `inspector::transform_edit_commands`, wh
 merges plain properties into one `SetTransform` and keyframes animated ones. The viewer
 runs plugin ink queries for gizmos and picking on one worker thread under the normal fuel
 and epoch limits. While paused, each viewer action waits up to 50 ms for them in total
-and uses the full clip rectangle if the query is still running. During playback the
+and uses the full clip rectangle if the query is still running. Picking never guesses that
+way: a press whose clip depends on unfinished ink changes nothing until the ink is known, then
+selects (and, with the button still down, drags) the clip under it, unless the selection,
+playhead or project changed or another press came first. During playback the
 viewer polls a selected clip's thumbnail without waiting and holds the resulting bounds
 for that clip as the playhead advances. After a timeout, the worker continues and the
 editor's 25 ms pump collects the result, caches it and redraws. Paused queries look up
