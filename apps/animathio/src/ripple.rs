@@ -2,7 +2,7 @@
 //! either on the edited track only or linked across every unlocked track. Plans are
 //! plain `Command` batches, so a ripple is always a single undo step.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use animathio_core::{
     Clip, ClipId, Command, MarkerRipple, Project, Time, TimeRange, Track, TrackId,
@@ -52,16 +52,16 @@ fn merge(mut gaps: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
     merged
 }
 
-/// Slide the clips of `track` by `offset(start)` (negative = earlier) without ever
+/// Slide the clips of `track` by `offset(clip)` (negative = earlier) without ever
 /// overlapping the clip before them: a clip that would collide is held back.
 /// `skip` clips are neither moved nor tracked (they are being removed);
-/// `fixed` is a clip whose post-edit range is already decided and must still
-/// bound its neighbours.
+/// `fixed` clips have a post-edit range that is already decided and must still
+/// bound their neighbours.
 fn slide_track(
     track: &Track,
     skip: &BTreeSet<ClipId>,
-    fixed: Option<(ClipId, TimeRange)>,
-    offset: &dyn Fn(i64) -> i64,
+    fixed: &BTreeMap<ClipId, TimeRange>,
+    offset: &dyn Fn(&Clip) -> i64,
 ) -> Option<Vec<Command>> {
     let mut clips: Vec<&Clip> = track
         .clips()
@@ -72,14 +72,12 @@ fn slide_track(
     let mut commands = Vec::new();
     let mut previous_end = i64::MIN;
     for clip in clips {
-        if let Some((id, range)) = fixed
-            && id == clip.id
-        {
+        if let Some(range) = fixed.get(&clip.id) {
             previous_end = range.end.0;
             continue;
         }
         let start = clip.range.start.0;
-        let moved = start.checked_add(offset(start))?.max(previous_end).max(0);
+        let moved = start.checked_add(offset(clip))?.max(previous_end).max(0);
         let length = clip.range.end.0 - start;
         if moved != start {
             commands.push(Command::MoveClip {
@@ -131,15 +129,15 @@ pub(crate) fn delete_command(
         if gaps.is_empty() {
             continue;
         }
-        let pulled = |start: i64| {
+        let pulled = |clip: &Clip| {
             -gaps
                 .iter()
-                .filter(|gap| gap.1 <= start)
+                .filter(|gap| gap.1 <= clip.range.start.0)
                 .map(|gap| gap.1 - gap.0)
                 .sum::<i64>()
         };
         affected.push(track.id());
-        commands.extend(slide_track(track, &removed, None, &pulled)?);
+        commands.extend(slide_track(track, &removed, &BTreeMap::new(), &pulled)?);
     }
     if let Some(first) = all_spans.first()
         && markers.rides(project, Time(first.0), Some(&affected))
@@ -306,19 +304,29 @@ fn trim_tracks(
     let Command::TrimClip { range, .. } = &plain else {
         return None;
     };
-    // After a left trim the clip is moved back to where it started so the cut
-    // collapses instead of leaving a gap at its head.
-    let settled = match edge {
-        TrimEdge::Left => TimeRange::new(
-            clip.range.start,
-            Time(clip.range.start.0 + (range.end.0 - range.start.0)),
-        )
-        .ok()?,
-        TrimEdge::Right => *range,
-    };
     let delta = (range.end.0 - range.start.0) - (clip.range.end.0 - clip.range.start.0);
-    let from = clip.range.end.0;
-    let later = |start: i64| if start >= from { delta } else { 0 };
+    let from = clip.range.end;
+    let clips = || project.tracks().iter().flat_map(|t| t.clips().values());
+    // The clip and its linked companions keep their start and change length by the same
+    // amount. (After a left trim the clip is moved back to where it started, so the cut
+    // collapses instead of leaving a gap at its head.)
+    let fixed: BTreeMap<ClipId, TimeRange> = clips()
+        .filter(|c| c.id == id || (c.link_group.is_some() && c.link_group == clip.link_group))
+        .map(|c| {
+            let end = Time(c.range.end.0.checked_add(delta)?);
+            Some((c.id, TimeRange::new(c.range.start, end).ok()?))
+        })
+        .collect::<Option<_>>()?;
+    // Moving a clip moves its companions, also those that start before the cut.
+    let moved_groups: BTreeSet<ClipId> = clips()
+        .filter(|c| c.range.start >= from)
+        .filter_map(|c| c.link_group)
+        .collect();
+    let later = |c: &Clip| {
+        let moves =
+            c.range.start >= from || c.link_group.is_some_and(|g| moved_groups.contains(&g));
+        if moves { delta } else { 0 }
+    };
     let mut commands = vec![plain];
     if edge == TrimEdge::Left {
         commands.push(Command::MoveClip {
@@ -332,8 +340,7 @@ fn trim_tracks(
         if track.is_locked() && track.id() != own.id() {
             continue;
         }
-        let fixed = (track.id() == own.id()).then_some((id, settled));
-        commands.extend(slide_track(track, &skip, fixed, &later)?);
+        commands.extend(slide_track(track, &skip, &fixed, &later)?);
     }
     batch(commands)
 }
@@ -607,6 +614,58 @@ mod tests {
         .unwrap();
         let after = run(&mut project, &command);
         assert_eq!(starts(&after), [(3, 10, 20), (4, 10, 20)]);
+    }
+
+    #[test]
+    fn all_tracks_trim_of_a_linked_clip_ripples_the_companions_track() {
+        // A video (1) with its sound (2); the next picture (3) and an unlinked sound (4)
+        // follow. Both edges must keep 3 and 4 together.
+        for (edge, at) in [(TrimEdge::Right, 7), (TrimEdge::Left, 3)] {
+            let mut project = project_with(&[
+                (1, &[(1, 0, 10), (3, 10, 20)][..]),
+                (2, &[(2, 0, 10), (4, 10, 20)][..]),
+            ]);
+            crate::selection::tests::link(&mut project, &[1, 2]);
+            let command = trim_command(
+                &project,
+                ClipId(1),
+                edge,
+                Time(at),
+                RippleScope::AllTracks,
+                MarkerRipple::Auto,
+            )
+            .unwrap();
+            let after = run(&mut project, &command);
+            assert_eq!(
+                starts(&after),
+                [(1, 0, 7), (2, 0, 7), (3, 7, 17), (4, 7, 17)]
+            );
+        }
+    }
+
+    #[test]
+    fn all_tracks_trim_follows_a_linked_pair_whose_sound_starts_early() {
+        // The sound (4) of the next picture (3) starts before the cut.
+        let mut project = project_with(&[
+            (1, &[(1, 0, 10), (3, 10, 20)][..]),
+            (2, &[(2, 0, 8), (4, 8, 20), (5, 20, 30)][..]),
+        ]);
+        crate::selection::tests::link(&mut project, &[1, 2]);
+        crate::selection::tests::link(&mut project, &[3, 4]);
+        let command = trim_command(
+            &project,
+            ClipId(1),
+            TrimEdge::Right,
+            Time(7),
+            RippleScope::AllTracks,
+            MarkerRipple::Auto,
+        )
+        .unwrap();
+        let after = run(&mut project, &command);
+        assert_eq!(
+            starts(&after),
+            [(1, 0, 7), (2, 0, 5), (3, 7, 17), (4, 5, 17), (5, 17, 27)]
+        );
     }
 
     fn marker_times(project: &Project) -> Vec<i64> {

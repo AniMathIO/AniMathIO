@@ -595,6 +595,18 @@ mod tests {
     }
 }
 
+/// Why the rate stretch tool leaves `clip` alone, if it does: one constant speed would
+/// replace the speed ramp.
+pub(crate) fn rate_stretch_refusal(clip: &Clip) -> Option<&'static str> {
+    if clip.time_map.hold {
+        Some("Trim a frame hold to change its duration")
+    } else if clip.time_map.ramps.is_empty() {
+        None
+    } else {
+        Some("This clip has a speed ramp; change it in Speed/Duration")
+    }
+}
+
 /// Plan an atomic edit and clamp the pointer delta against core source, lock,
 /// overlap and retiming guards, including linked companions.
 pub(crate) fn tool_command(
@@ -631,7 +643,7 @@ pub(crate) fn tool_command_guarded(
         let mut commands = Vec::new();
         match tool {
             Tool::RateStretch => {
-                if clip.time_map.hold {
+                if rate_stretch_refusal(clip).is_some() {
                     return None;
                 }
                 let duration = (clip.range.end.0 - clip.range.start.0)
@@ -863,6 +875,37 @@ pub(crate) mod tool_tests {
                 assert_eq!(c.range.end, Time(2000));
             }
         }
+    }
+
+    #[test]
+    fn rate_stretch_never_replaces_a_speed_ramp() {
+        let mut p = fixture();
+        assert_eq!(
+            rate_stretch_refusal(&p.tracks()[0].clips()[&ClipId(3)]),
+            None
+        );
+        let speed = |numerator| animathio_core::ClipSpeed::new(numerator, 1).unwrap();
+        Command::SetClipSpeed {
+            id: ClipId(3),
+            speed: speed(1),
+            reverse: false,
+            ramps: [(0, 1), (400, 2)]
+                .map(|(time, value)| animathio_core::SpeedPoint {
+                    time: Time(time),
+                    speed: speed(value),
+                })
+                .to_vec(),
+            ripple: false,
+        }
+        .apply(&mut p)
+        .unwrap();
+        for edge in [TrimEdge::Left, TrimEdge::Right] {
+            assert_eq!(
+                tool_command(&p, ClipId(3), Tool::RateStretch, edge, -100),
+                None
+            );
+        }
+        assert!(rate_stretch_refusal(&p.tracks()[0].clips()[&ClipId(3)]).is_some());
     }
 
     #[test]
