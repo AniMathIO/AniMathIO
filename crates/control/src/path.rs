@@ -200,7 +200,9 @@ pub fn validate_output_file(path: &Path) -> Result<PathBuf, ControlError> {
 /// (case-insensitive), and an existing target is refused unless `overwrite` is set. This
 /// keeps a frame render from truncating an arbitrary file such as a shell profile.
 pub fn validate_png_output(path: &Path, overwrite: bool) -> Result<PathBuf, ControlError> {
-    let is_png = path
+    // The resolved target counts: a link named `.png` may point at any file.
+    let target = validate_output_file(path)?;
+    let is_png = target
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
     if !is_png {
@@ -209,7 +211,6 @@ pub fn validate_png_output(path: &Path, overwrite: bool) -> Result<PathBuf, Cont
             path.display()
         )));
     }
-    let target = validate_output_file(path)?;
     if target.exists() && !overwrite {
         return Err(ControlError::AlreadyExists(target));
     }
@@ -233,7 +234,7 @@ pub fn project_save_target(
     if current.is_some_and(|current| same_file(&path, current)) {
         return Ok(target);
     }
-    if !path
+    if !target
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("amio") || e.eq_ignore_ascii_case("json"))
     {
@@ -356,6 +357,20 @@ mod tests {
         let file = dir.path().join("plain.txt");
         std::fs::write(&file, b"x").unwrap();
         assert!(validate_output_file(&file.join("deeper/out.mp4")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_cannot_hide_the_type_of_the_written_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, b"notes").unwrap();
+        for name in ["link.amio", "link.png"] {
+            std::os::unix::fs::symlink(&notes, dir.path().join(name)).unwrap();
+        }
+        let project = dir.path().join("link.amio");
+        assert!(project_save_target(Some(project), None, true).is_err());
+        assert!(validate_png_output(&dir.path().join("link.png"), true).is_err());
     }
 
     #[cfg(unix)]

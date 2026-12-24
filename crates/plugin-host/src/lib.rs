@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use animathio_core::{ClipKind, Scene as CoreScene, SceneClip, VectorScene};
+use animathio_core::{ClipKind, Scene as CoreScene, SceneClip, VectorElement, VectorScene};
 use animathio_plugin_api::{InspectorSchema, PluginKind, PluginManifestToml, PluginPackage};
 use animathio_typeset::{MathMode, TypesetEngine, TypesetResult, TypesetVerb};
 use thiserror::Error;
@@ -2982,6 +2982,27 @@ mod tests {
         };
         let core_scene = wit_scene_to_core(wit_scene);
         assert!(core_scene.validate().is_err());
+    }
+
+    #[test]
+    fn a_scene_with_too_much_text_is_refused() {
+        let scene = |bytes: usize| VectorScene {
+            elements: vec![
+                VectorElement::TextRun(animathio_core::TextElement {
+                    align: animathio_core::TextAlignment::Left,
+                    text: "x".repeat(bytes / 2),
+                    font_size: 10.0,
+                    x: 0.0,
+                    y: 0.0,
+                    color: animathio_core::Color::rgb(0, 0, 0),
+                });
+                2
+            ],
+            ..VectorScene::default()
+        };
+        assert!(check_text_length(&scene(MAX_SCENE_TEXT_BYTES)).is_ok());
+        let error = check_text_length(&scene(MAX_SCENE_TEXT_BYTES + 2)).unwrap_err();
+        assert!(matches!(error, HostError::InvalidOutput(_)), "{error}");
     }
 
     #[test]
