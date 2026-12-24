@@ -4,6 +4,19 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.14.2](https://github.com/AniMathIO/AniMathIO/compare/v2.14.1...v2.14.2) - 2026-12-24
+
+
+### Security
+
+- Update wasmtime to 52.0.1 ([#559](https://github.com/AniMathIO/AniMathIO/pull/559))
+
+### Fixed
+
+- *(plugin-host)* Say why a plugin trapped ([#553](https://github.com/AniMathIO/AniMathIO/pull/553))
+- *(editor)* Select the clip under the pointer when plugin ink is slow ([#560](https://github.com/AniMathIO/AniMathIO/pull/560))
+
+
 ## [2.14.1](https://github.com/AniMathIO/AniMathIO/compare/v2.14.0...v2.14.1) - 2026-12-18
 
 
