@@ -9,9 +9,19 @@ git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMa
 
 ### Fixed
 
-- *(export)* Never bake placeholders and drop the output size cap ([#561](https://github.com/AniMathIO/AniMathIO/pull/561))
-- *(editor)* Keep saved projects safe from stale autosaves, lost edits and silent quits ([#562](https://github.com/AniMathIO/AniMathIO/pull/562))
-- Plugin limits, linked ripple trims, frame holds and MCP saves ([#563](https://github.com/AniMathIO/AniMathIO/pull/563))
+- *(export)* Stop an export that would contain a placeholder instead of the real picture, and name the clip and the reason ([#561](https://github.com/AniMathIO/AniMathIO/pull/561))
+- *(export)* No longer stop an export at 256 MiB, and export recordings longer than about 23 minutes ([#561](https://github.com/AniMathIO/AniMathIO/pull/561))
+- *(editor)* Refuse a video or audio file that cannot be read when it is imported, and say why ([#561](https://github.com/AniMathIO/AniMathIO/pull/561))
+- *(editor)* Ask whether to recover a newer autosave or open the saved version, and keep an autosave that cannot be read ([#562](https://github.com/AniMathIO/AniMathIO/pull/562))
+- *(editor)* Refuse an import that would make the project too large to open again ([#562](https://github.com/AniMathIO/AniMathIO/pull/562))
+- *(editor)* Ask before closing while text is still being typed or an export is running ([#562](https://github.com/AniMathIO/AniMathIO/pull/562))
+- *(editor)* Undo a Manim import in one step, and keep typed text when a slider or viewer drag follows ([#562](https://github.com/AniMathIO/AniMathIO/pull/562))
+- *(editor)* Keep linked clips together when all tracks are split or ripple trimmed ([#562](https://github.com/AniMathIO/AniMathIO/pull/562), [#563](https://github.com/AniMathIO/AniMathIO/pull/563))
+- *(editor)* Keep an inserted frame hold still, and leave clips with a speed ramp alone in the rate stretch tool ([#563](https://github.com/AniMathIO/AniMathIO/pull/563))
+- *(editor)* Show what a 1.x or Manim import could not carry over until the notice is closed ([#563](https://github.com/AniMathIO/AniMathIO/pull/563))
+- *(plugin-host)* Keep the editor and exports running when a plugin stops answering, and limit the memory its drawings use ([#563](https://github.com/AniMathIO/AniMathIO/pull/563))
+- *(transcribe)* Let a slow download of a speech model finish ([#563](https://github.com/AniMathIO/AniMathIO/pull/563))
+- *(mcp)* Replace another existing file only when `overwrite` is set, and connect again after the editor was restarted ([#563](https://github.com/AniMathIO/AniMathIO/pull/563))
 
 
 ## [2.14.2](https://github.com/AniMathIO/AniMathIO/compare/v2.14.1...v2.14.2) - 2026-12-24
