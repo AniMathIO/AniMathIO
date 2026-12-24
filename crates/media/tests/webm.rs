@@ -439,3 +439,44 @@ fn gop_encoder_matches_serial_webm_byte_for_byte() {
 
     assert_eq!(gop_mux.finish().unwrap(), serial.finish().unwrap());
 }
+
+/// A writer that keeps nothing: only its position and length are real.
+#[derive(Default)]
+struct NullFile {
+    pos: u64,
+    len: u64,
+}
+impl std::io::Write for NullFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.pos += buf.len() as u64;
+        self.len = self.len.max(self.pos);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl std::io::Seek for NullFile {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.pos = match to {
+            std::io::SeekFrom::Start(n) => n,
+            std::io::SeekFrom::End(n) => self.len.checked_add_signed(n).unwrap(),
+            std::io::SeekFrom::Current(n) => self.pos.checked_add_signed(n).unwrap(),
+        };
+        Ok(self.pos)
+    }
+}
+
+/// The input limit (256 MiB per imported file) is not an output limit.
+#[test]
+fn webm_output_may_exceed_the_input_limit() {
+    let config = EncoderConfig::video_only(VideoConfig::new(64, 64, rate(1, 1)));
+    let mut encoder = WebmEncoder::with_writer(config, NullFile::default()).unwrap();
+    for _ in 0..300 {
+        encoder
+            .push_encoded_video_frame(true, vec![0; 1 << 20])
+            .unwrap();
+    }
+    let file = encoder.finish_writer().unwrap();
+    assert!(file.len > animathio_media::limits::MAX_INPUT_BYTES as u64);
+}

@@ -237,7 +237,7 @@ animathio-cli render-seq sample.amio --from 30 --to 31 --width 1920 --height 108
 
 ## `export`
 
-> Export fails (non-zero exit, no output file) when a plugin clip in the range cannot be rendered: `clip N (plugin 'id') cannot be exported: ...`. Build the plugins first (`scripts/build-plugins.sh`) or set `ANIMATHIO_PLUGIN_DIR`; `render` and `render-seq` still draw placeholders and print `warning:` lines for plugins that did not load. An export whose output is the input project file itself is refused with `the output path is the open project file; choose a different file name` — the same rule covers the `--chapters` sidecar, so a render can never destroy the project.
+> Export fails (non-zero exit, no output file) when a plugin clip in the range cannot be rendered: `clip N (plugin 'id') cannot be exported: ...`. Build the plugins first (`scripts/build-plugins.sh`) or set `ANIMATHIO_PLUGIN_DIR`. A video whose frame cannot be decoded and an error clip left by an import (a missing image) fail it the same way, with the clip and the reason; an audio file that cannot be decoded is named. `render` and `render-seq` still draw placeholders and print `warning:` lines for plugins that did not load. An export whose output is the input project file itself is refused with `the output path is the open project file; choose a different file name` — the same rule covers the `--chapters` sidecar, so a render can never destroy the project.
 
 Export an offline video, an H.264 + AAC MP4 (the default) or a VP9 + Opus WebM. Export steps the
 preview renderer frame by frame and encodes with pure-Rust in-process encoders (the FilmCraft

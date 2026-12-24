@@ -461,6 +461,23 @@ fn import_names_every_refused_file_and_still_imports_the_rest(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn import_refuses_media_it_cannot_decode_and_says_why(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    for name in ["undecodable.mp4", "undecodable.wav"] {
+        let path = super::config_dir().join(name);
+        std::fs::write(&path, b"not really media").unwrap();
+        ui.update(|editor, _, cx| editor.import_paths(&[path], None, cx));
+        let error = last_error(&ui);
+        assert!(
+            error.starts_with(&format!("{name} could not be imported: ")),
+            "{error}"
+        );
+        assert!(ui.read(|e| e.project.assets().is_empty()), "{name}");
+        clear_error(&mut ui);
+    }
+}
+
+#[gpui::test]
 fn effects_tab_hints_at_selecting_a_clip_first(cx: &mut TestAppContext) {
     let (project, assets) = sample();
     let mut ui = Ui::open(cx, project, assets);

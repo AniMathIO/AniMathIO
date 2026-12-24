@@ -18,7 +18,7 @@
 //! every platform); sources are `Send + Sync` so one can sit in a shared environment.
 
 use crate::{
-    Error,
+    DecodeLimits, Error,
     stream_error::{StreamErrorAction, classify_stream_error},
 };
 use animathio_core::{TICKS_PER_SECOND, Time};
@@ -36,7 +36,9 @@ use std::{
 };
 
 /// The most PCM bytes one recording keeps (16-bit): 512 MiB, about 44 minutes of 48 kHz stereo.
-/// It stays under the project's 1 GiB asset limit; reaching it marks the recorder full.
+/// It stays under the project's 1 GiB asset limit; reaching it marks the recorder full. A take
+/// also stops at the longest audio the decoder accepts ([`DecodeLimits::max_duration`], 4 hours),
+/// which low sample rates reach first, so every take plays and exports.
 pub const MAX_RECORDING_BYTES: usize = 512 * 1024 * 1024;
 
 /// A recording keeps at most this many channels (the front pair of wider devices).
@@ -228,6 +230,14 @@ impl Recorder {
             rate: input.rate,
             channels: input.channels.min(MAX_RECORDED_CHANNELS),
         };
+        let longest = usize::try_from(
+            DecodeLimits::default()
+                .max_duration
+                .as_secs()
+                .saturating_mul(u64::from(format.rate)),
+        )
+        .unwrap_or(usize::MAX)
+        .saturating_mul(usize::from(format.channels));
         Ok(Self {
             stream,
             format,
@@ -236,7 +246,7 @@ impl Recorder {
             scratch: Vec::new(),
             tail: Vec::new(),
             level: Level::default(),
-            max_samples: max_bytes / 2,
+            max_samples: (max_bytes / 2).min(longest),
             full: false,
             seen_dropped: 0,
             dropped_frames: 0,
@@ -1000,6 +1010,24 @@ mod tests {
         assert!(recorder.is_full());
         assert_eq!(recorder.frames(), 1000);
         assert_eq!(recorder.finish().unwrap().frames, 1000);
+    }
+
+    #[test]
+    fn a_low_rate_recording_stops_at_the_longest_audio_that_decodes() {
+        // 1 Hz mono: four hours are 14 400 frames, far below the size cap.
+        let capture = source(SyntheticDevice::scripted(
+            "Mic",
+            InputFormat {
+                rate: 1,
+                channels: 1,
+            },
+            vec![0.0; 15_000],
+            15_000,
+        ));
+        let mut recorder = Recorder::start(&capture, None).unwrap();
+        recorder.poll().unwrap();
+        assert!(recorder.is_full());
+        assert_eq!(recorder.frames(), 4 * 60 * 60);
     }
 
     #[test]

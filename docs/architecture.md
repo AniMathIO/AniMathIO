@@ -152,7 +152,7 @@ monotonic clock stands in.
 
 Microphone recording keeps capture outside the project model. `animathio_audio::CaptureSource`
 lists input devices and opens one as a polled `CaptureStream`; `Recorder` owns the open stream,
-keeps the take as 16-bit PCM (at most two channels, capped at `MAX_RECORDING_BYTES`) and
+keeps the take as 16-bit PCM (at most two channels, capped at `MAX_RECORDING_BYTES` and four hours) and
 measures a live `Level` (peak and RMS) at every poll. A poll landing between the device
 callback's frames carries the torn frame into the next poll (`CaptureStream::drain`), so the
 channels never swap, and a callback that finds the ring full drops whole frames and counts
@@ -686,7 +686,17 @@ Offline export renders and mixes on its caller while an encoder worker consumes
 owned RGBA/PCM buffers through a channel with capacity one. Frame and audio order
 are unchanged; progress reports only encoded frames. The worker is joined on
 success, failure and cancellation. Output remains atomic, and a serial/pipelined
-MP4 comparison test protects byte determinism.
+MP4 comparison test protects byte determinism. The muxer writes straight into the temporary
+file (`Exporter::export_to_file`; the MP4 index is moved to the front and chapters are embedded
+in place), so an export's size is bounded by the free disk space, not by memory; the input
+limits in `media` do not apply to it. The remaining bounds are one million frames (about nine
+hours at 30 fps) and 32 megapixels per frame.
+
+An export never contains a placeholder. `render_strict` turns a video frame that cannot be
+decoded into an error where `render` (preview) draws a labelled checkerboard, and a clip that is
+or resolved to `ClipKind::Error` in the range fails the export with its id and message. Audio
+that the media backend refuses (its 256 MiB input limit also guards the video demuxers) is
+opened with the streaming decoder the editor plays it with, so whatever plays also exports.
 
 The per-frame colour conversions on the export path (decoded YUV to RGBA, and RGBA to
 the encoder's 4:2:0) use byte-indexed lookup tables and avoid libm `round`, with unit

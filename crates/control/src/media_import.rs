@@ -22,21 +22,31 @@ mod windows;
 const MAX_SOURCE_METADATA_BYTES: usize = 4096;
 const SEQUENCE_MEDIA_TYPE: &str = "video/x-animathio-sequence";
 
-/// Probe video and audio once. A video must probe (its audio companion depends on
-/// it); an audio file the prober cannot read keeps the default length.
+/// Probe video and audio once: the length, and whether a video has sound. A file that cannot
+/// be decoded is refused, because a project with it could not be exported.
 fn probe(
     kind: &ClipKind,
     name: &str,
     bytes: &Arc<[u8]>,
-) -> Result<Option<animathio_media::MediaInfo>, ControlError> {
-    let probe = || {
-        animathio_media::FilmCraftBackend::new()
-            .probe_bytes(name, Arc::clone(bytes))
-            .map_err(|e| ControlError::Other(e.to_string()))
-    };
-    Ok(match kind {
-        ClipKind::Video(_) => Some(probe()?),
-        ClipKind::Audio(_) => probe().ok(),
+) -> Result<Option<(Time, bool)>, ControlError> {
+    let refused =
+        |e: &dyn std::fmt::Display| ControlError::Other(format!("cannot decode {name}: {e}"));
+    let probed = animathio_media::FilmCraftBackend::new()
+        .probe_bytes(name, Arc::clone(bytes))
+        .map(|info| (info.duration, !info.audio.is_empty()));
+    Ok(match (kind, probed) {
+        (ClipKind::Video(_), probed) => Some(probed.map_err(|e| refused(&e))?),
+        (ClipKind::Audio(_), Ok(probed)) => Some(probed),
+        // The prober's limits also guard its video demuxers; the streaming decoder that
+        // playback and export fall back to takes longer files.
+        (ClipKind::Audio(_), Err(_)) => {
+            let source = animathio_audio::SymphoniaSource::from_bytes(Arc::clone(bytes))
+                .map_err(|e| refused(&e))?;
+            let info = source.info();
+            let ticks = i128::from(info.frames) * i128::from(TICKS_PER_SECOND)
+                / i128::from(info.rate.max(1));
+            Some((Time(i64::try_from(ticks).unwrap_or(i64::MAX)), true))
+        }
         _ => None,
     })
 }
@@ -126,8 +136,8 @@ pub fn prepare_media_import_with_source(
     let clip_id = ClipId(base + 1);
     // Video and audio are probed once: the clip takes the media's own length.
     let probed = probe(&kind, &info.name, &bytes)?;
-    let length = match &probed {
-        Some(media) if media.duration.0 > 0 => media.duration,
+    let length = match probed {
+        Some((duration, _)) if duration.0 > 0 => duration,
         _ if project.duration().0 > 0 => project.duration(),
         _ => Time(TICKS_PER_SECOND * 3),
     };
@@ -162,9 +172,7 @@ pub fn prepare_media_import_with_source(
             clip: clip.clone(),
         },
     ]);
-    if matches!(clip.kind, ClipKind::Video(_))
-        && probed.as_ref().is_some_and(|media| !media.audio.is_empty())
-    {
+    if matches!(clip.kind, ClipKind::Video(_)) && probed.is_some_and(|(_, has_audio)| has_audio) {
         let audio_track = TrackId(base + 2);
         let mut audio = Clip::new(ClipId(base + 3), ClipKind::Audio(info.id), clip.range);
         audio.link_group = Some(clip_id);
@@ -785,24 +793,25 @@ mod tests {
     }
 
     #[test]
-    fn failed_video_probe_retains_no_asset_or_edit() {
+    fn undecodable_media_is_refused_by_name_without_an_asset_or_edit() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("broken.mp4");
-        std::fs::write(&path, b"invalid video").unwrap();
-        let mut handler = HeadlessHandler::new();
-        let before = handler.project_get().unwrap();
-        assert!(
-            handler
+        for name in ["broken.mp4", "broken.wav"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"invalid media").unwrap();
+            let mut handler = HeadlessHandler::new();
+            let before = handler.project_get().unwrap();
+            let error = handler
                 .handle(Call::MediaAdd {
                     path,
                     source_script: None,
                     source_hash: None,
                 })
-                .is_err()
-        );
-        assert!(handler.assets().is_empty());
-        assert_eq!(before, handler.project_get().unwrap());
-        assert!(!handler.history_undo().unwrap());
+                .unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+            assert!(handler.assets().is_empty());
+            assert_eq!(before, handler.project_get().unwrap());
+            assert!(!handler.history_undo().unwrap());
+        }
     }
 
     #[test]

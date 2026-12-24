@@ -595,9 +595,9 @@ impl Editor {
         (Command::Batch { commands }, imported, errors)
     }
 
-    /// Import an asset, optionally placing a clip, as one undoable transaction. Audio
-    /// is decoded up front (unsupported audio falls back to a silent source); the
-    /// actual clip length is taken from decoded audio when available.
+    /// Import an asset, optionally placing a clip, as one undoable transaction. Audio and
+    /// video are probed up front: a file that cannot be decoded is refused with the reason,
+    /// because a project with it could not be exported.
     #[allow(clippy::type_complexity)]
     fn prepare_media_file(
         project: &Project,
@@ -621,39 +621,39 @@ impl Editor {
         let name = path
             .file_name()
             .map_or_else(|| "media".into(), |s| s.to_string_lossy().into_owned());
+        let refused = |e: &dyn std::fmt::Display| format!("{name} could not be imported: {e}");
         let mut commands = Vec::new();
         if !project.assets().contains_key(&id) {
             commands.push(Command::AddAsset {
                 id: id.clone(),
                 asset: Asset {
-                    name,
+                    name: name.clone(),
                     media_type: media_type.to_owned(),
                 },
             });
         }
         let (kind, duration) = if media_type.starts_with("audio/") {
-            if let Ok(source) = SymphoniaSource::from_bytes(std::sync::Arc::clone(&shared)) {
-                let duration = frames_to_ticks(
-                    usize::try_from(source.info().frames).unwrap_or(usize::MAX),
-                    source.info().rate,
-                )
-                .max(TICKS_PER_SECOND);
-                pool.insert(id.clone(), &source)
-                    .map_err(|e| e.to_string())?;
-                (ClipKind::Audio(id.clone()), duration)
-            } else {
-                let silent = Pcm::new(48_000, 1, vec![0.0]).map_err(|e| e.to_string())?;
-                pool.insert(id.clone(), &silent)
-                    .map_err(|e| e.to_string())?;
-                (ClipKind::Audio(id.clone()), DEFAULT_MEDIA_TICKS)
-            }
+            let source = SymphoniaSource::from_bytes(std::sync::Arc::clone(&shared))
+                .map_err(|e| refused(&e))?;
+            let duration = frames_to_ticks(
+                usize::try_from(source.info().frames).unwrap_or(usize::MAX),
+                source.info().rate,
+            )
+            .max(TICKS_PER_SECOND);
+            pool.insert(id.clone(), &source)
+                .map_err(|e| e.to_string())?;
+            (ClipKind::Audio(id.clone()), duration)
         } else if media_type.starts_with("image/") {
             (ClipKind::Image(id.clone()), DEFAULT_MEDIA_TICKS)
         } else {
             (ClipKind::Video(id.clone()), DEFAULT_MEDIA_TICKS)
         };
         let media_info = if matches!(kind, ClipKind::Video(_)) {
-            animathio_media::FilmCraftBackend::new().probe(path).ok()
+            Some(
+                animathio_media::FilmCraftBackend::new()
+                    .probe_bytes("media", std::sync::Arc::clone(&shared))
+                    .map_err(|e| refused(&e))?,
+            )
         } else {
             None
         };
