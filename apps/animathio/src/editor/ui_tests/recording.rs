@@ -463,3 +463,19 @@ fn closing_the_recorder_waits_for_a_take_in_progress(cx: &mut TestAppContext) {
     ui.update(|e, _, cx| e.close_recorder(cx));
     ui.read(|e| assert!(e.record_panel.is_none()));
 }
+
+/// Nothing is recorded that the project has no room for: the take could not be kept.
+#[gpui::test]
+fn recording_needs_room_for_media_in_the_project(cx: &mut TestAppContext) {
+    let capture = desk_and_usb();
+    let (project, assets) = super::fixtures::full_of_media();
+    let mut ui = Ui::open_with_env(cx, project, assets, env_with(&capture));
+    ui.dispatch(actions::RecordAudio);
+    ui.settle();
+    ui.update(|e, _, cx| e.start_recording(cx));
+    assert_eq!(capture.live_streams(), 0);
+    ui.read(|e| {
+        let message = e.record_panel.as_ref().unwrap().message.as_deref();
+        assert!(message.is_some_and(|m| m.contains("as much media")));
+    });
+}

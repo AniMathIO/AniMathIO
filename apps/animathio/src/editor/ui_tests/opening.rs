@@ -1,13 +1,18 @@
 //! Opening and saving projects: which result applies when reads and saves overlap, and
 //! when autosave pauses for media too large to copy.
 
+use super::helpers::dialog_ready;
 use super::{BTreeMap, Command, Project, TestAppContext, Ui, config_dir};
+use crate::editor::Recovery;
+use crate::editor::dialogs::ReplaceProject;
 use crate::editor::project_io::OpenOutcome;
 use crate::editor::support::{autosave_path, read_project_with_recovery, write_project};
 use animathio_core::{Asset, AssetBytes, FrameRate, Track, TrackId};
+use gpui_component::WindowExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 fn fps(numerator: u32) -> FrameRate {
     FrameRate::new(numerator, 1).unwrap()
@@ -235,4 +240,177 @@ fn autosave_pauses_for_disk_backed_media_and_resumes_without_it(cx: &mut TestApp
     assert!(autosave.exists());
     std::fs::remove_file(autosave).ok();
     std::fs::remove_dir_all(config_dir().join("autosave-cache")).ok();
+}
+
+/// A saved project at 24 fps with an autosave at 25 fps that is a minute newer.
+fn saved_with_autosave(name: &str) -> (PathBuf, PathBuf) {
+    let path = config_dir().join(name);
+    let autosave = autosave_path(&path);
+    write_project(&path, &Project::new(fps(24)), &BTreeMap::new()).unwrap();
+    write_project(&autosave, &Project::new(fps(25)), &BTreeMap::new()).unwrap();
+    make_older(&path);
+    (path, autosave)
+}
+
+fn make_older(path: &Path) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+}
+
+fn remove(paths: [PathBuf; 2]) {
+    for path in paths {
+        std::fs::remove_file(path).ok();
+    }
+}
+
+fn click(ui: &mut Ui, selector: &'static str) {
+    let bounds = ui
+        .cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    ui.click(bounds.center(), gpui::Modifiers::default());
+    dialog_ready(ui);
+}
+
+/// A newer autosave is a question, not a decision: nothing opens until the user chooses, and
+/// each answer opens its version. The autosave stays until the changes are saved.
+#[gpui::test]
+fn a_newer_autosave_asks_which_version_to_open(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    let (path, autosave) = saved_with_autosave("autosave-asks.amio");
+
+    ui.update(|editor, window, cx| editor.open_path(&path, window, cx));
+    dialog_ready(&mut ui);
+    assert!(ui.cx.update(WindowExt::has_active_dialog));
+    assert!(ui.read(|editor| editor.path.is_none()));
+    click(&mut ui, "dialog-open-saved");
+    ui.read(|editor| {
+        assert_eq!(editor.path.as_deref(), Some(path.as_path()));
+        assert_eq!(editor.project.frame_rate(), fps(24));
+        assert!(!editor.dirty);
+    });
+    assert!(autosave.exists(), "nothing was saved or discarded yet");
+
+    ui.update(|editor, window, cx| editor.open_path(&path, window, cx));
+    dialog_ready(&mut ui);
+    click(&mut ui, "dialog-apply");
+    ui.read(|editor| {
+        assert_eq!(editor.project.frame_rate(), fps(25));
+        assert!(editor.dirty, "recovered changes are unsaved");
+    });
+    assert!(autosave.exists());
+
+    // Saving them makes the autosave obsolete, and the next open asks nothing.
+    ui.update(|editor, _, cx| editor.save_background(path.clone(), false, cx));
+    assert!(!autosave.exists());
+    ui.update(|editor, window, cx| editor.open_path(&path, window, cx));
+    ui.read(|editor| {
+        assert_eq!(editor.project.frame_rate(), fps(25));
+        assert!(!editor.dirty);
+    });
+    remove([path, autosave]);
+}
+
+/// Discarded changes do not come back: the confirmation deletes the autosave this session
+/// wrote, one still being written included, but not one another window has written since.
+#[gpui::test]
+fn discarding_changes_deletes_their_autosave(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    let path = config_dir().join("autosave-discard.amio");
+    let autosave = autosave_path(&path);
+    write_project(&path, &Project::new(fps(24)), &BTreeMap::new()).unwrap();
+    let edit_and_autosave = |ui: &mut Ui| {
+        ui.update(|editor, _, cx| {
+            assert!(editor.try_open_path(&path, cx));
+            editor.dirty = true;
+            editor.save_background(autosave.clone(), true, cx);
+        });
+        assert!(autosave.exists());
+    };
+
+    edit_and_autosave(&mut ui);
+    ui.update(|editor, window, cx| editor.replace_project(ReplaceProject::New, window, cx));
+    dialog_ready(&mut ui);
+    assert!(autosave.exists(), "not discarded before the user says so");
+    click(&mut ui, "dialog-apply");
+    assert!(ui.read(|editor| editor.path.is_none()));
+    assert!(!autosave.exists());
+
+    ui.update(|editor, _, cx| {
+        assert!(editor.try_open_path(&path, cx));
+        editor.dirty = true;
+        editor.save_background(autosave.clone(), true, cx);
+        editor.discard_autosave();
+    });
+    assert!(!autosave.exists(), "an autosave finishing later");
+
+    edit_and_autosave(&mut ui);
+    write_project(&autosave, &two_tracks(), &BTreeMap::new()).unwrap();
+    ui.update(|editor, _, _| editor.discard_autosave());
+    assert!(autosave.exists(), "written by another window");
+    remove([path, autosave]);
+}
+
+fn two_tracks() -> Project {
+    let mut project = Project::new(fps(25));
+    for index in 0..2 {
+        Command::AddTrack {
+            track: Track::new(TrackId(index as u64 + 1), "Track"),
+            index,
+        }
+        .apply(&mut project)
+        .unwrap();
+    }
+    project
+}
+
+/// A damaged autosave never blocks the saved project.
+#[gpui::test]
+fn an_unreadable_autosave_opens_the_saved_version(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    let (path, autosave) = saved_with_autosave("autosave-damaged.amio");
+    std::fs::write(&autosave, b"not a project").unwrap();
+    let (project, _, recovery) = read_project_with_recovery(&path).unwrap();
+    assert_eq!(project.frame_rate(), fps(24));
+    assert!(matches!(recovery, Recovery::Unreadable(_)));
+
+    ui.update(|editor, _, cx| {
+        // The first open may add a notice of its own about the asset cache.
+        editor.cache_notice_shown = true;
+        editor.notices.clear();
+        assert!(editor.try_open_path(&path, cx));
+        assert_eq!(editor.notices.len(), 1, "the user is told");
+        assert_eq!(editor.path.as_deref(), Some(path.as_path()));
+        assert_eq!(editor.project.frame_rate(), fps(24));
+        assert!(!editor.dirty);
+    });
+    // A save leaves the unreadable file alone.
+    ui.update(|editor, _, cx| editor.save_background(path.clone(), false, cx));
+    assert!(autosave.exists());
+
+    // With no saved file there is nothing to fall back to.
+    std::fs::remove_file(&path).unwrap();
+    assert!(read_project_with_recovery(&path).is_err());
+    remove([path, autosave]);
+}
+
+/// The autosave of a project only its owner can read is as private.
+#[cfg(unix)]
+#[gpui::test]
+fn an_autosave_has_the_permissions_of_its_project(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    let path = config_dir().join("autosave-private.amio");
+    let autosave = autosave_path(&path);
+    write_project(&path, &Project::new(fps(24)), &BTreeMap::new()).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    ui.update(|editor, _, cx| {
+        assert!(editor.try_open_path(&path, cx));
+        editor.dirty = true;
+        editor.save_background(autosave.clone(), true, cx);
+    });
+    let mode = std::fs::metadata(&autosave).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    remove([path, autosave]);
 }

@@ -431,24 +431,35 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Text still being typed counts as an unsaved change.
+        self.commit_pending_inspector_inputs(cx);
         let take_in_progress = self.take_in_progress();
-        if !self.dirty && !take_in_progress {
+        // An export keeps running when the project is replaced, but not without the app.
+        let exporting =
+            matches!(action, ReplaceProject::CloseWindow) && self.export_queue.is_busy();
+        if !self.dirty && !take_in_progress && !exporting {
             self.run_replace(action, window, cx);
             return;
         }
         let editor = cx.entity();
         let (title, label) = match action {
+            ReplaceProject::CloseWindow if !self.dirty && !take_in_progress => {
+                ("Quit and cancel the export?", "Quit and cancel")
+            }
             ReplaceProject::CloseWindow => ("Quit without saving?", "Quit without saving"),
             _ => ("Discard unsaved changes?", "Discard changes"),
         };
-        let detail = match (self.dirty, take_in_progress) {
-            (true, true) => {
-                "The current project has unsaved changes and a recording in progress that will be lost."
-            }
-            (true, false) => "The current project has unsaved changes that will be lost.",
-            (false, true) => "A recording is in progress and will be lost.",
-            (false, false) => unreachable!("guarded above"),
+        let work = match (self.dirty, take_in_progress) {
+            (true, true) => Some(
+                "The current project has unsaved changes and a recording in progress that will be lost.",
+            ),
+            (true, false) => Some("The current project has unsaved changes that will be lost."),
+            (false, true) => Some("A recording is in progress and will be lost."),
+            (false, false) => None,
         };
+        let export = exporting.then_some("An export is running and will be cancelled.");
+        let detail: Vec<_> = work.into_iter().chain(export).collect();
+        let detail = SharedString::from(detail.join(" "));
         let confirm_focus = cx.focus_handle();
         open_dialog_focusing_button(window, cx, move |dialog, _, cx, cancel_focus| {
             let editor = editor.clone();
@@ -458,8 +469,9 @@ impl Editor {
                 style::dialog_width::SMALL,
                 IconName::TriangleAlert,
                 title,
-                Some(detail),
-            );
+                None,
+            )
+            .child(dialog_description(detail.clone()));
             destructive_confirmation(
                 dialog,
                 cx,
@@ -469,7 +481,10 @@ impl Editor {
                 &confirm_focus,
                 move |window, cx| {
                     window.close_dialog(cx);
-                    editor.update(cx, |this, cx| this.run_replace(action.clone(), window, cx));
+                    editor.update(cx, |this, cx| {
+                        this.discard_autosave();
+                        this.run_replace(action.clone(), window, cx);
+                    });
                     false
                 },
             )
@@ -482,15 +497,98 @@ impl Editor {
                 window.focus(&self.focus_handle, cx);
                 self.new_project_with_chooser(cx);
             }
-            ReplaceProject::Open => self.open(cx),
-            ReplaceProject::Recent(path) => self.open_path(&path, cx),
+            ReplaceProject::Open => self.open(window, cx),
+            ReplaceProject::Recent(path) => self.open_path(&path, window, cx),
             ReplaceProject::ImportV1 => self.import_legacy(cx),
             ReplaceProject::CloseWindow => {
                 self.dirty = false;
                 self.window_tracker.persist();
-                window.remove_window();
+                self.export_queue.cancel_all();
+                self.close_when_idle(window, cx);
             }
         }
+    }
+
+    /// Close the window once the cancelled export and a save still running have finished:
+    /// ending the process under them would leave their temporary files behind.
+    fn close_when_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const TICK: Duration = Duration::from_millis(25);
+        /// 10 s: a worker that does not answer must not keep the window open.
+        const TICKS: usize = 400;
+        if !self.export_queue.is_busy() && !self.save_pending {
+            window.remove_window();
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            for tick in 1..=TICKS {
+                cx.background_executor().timer(TICK).await;
+                let closed = this.update_in(cx, |this, window, _| {
+                    this.pump_export_queue();
+                    let idle = !this.export_queue.is_busy() && !this.save_pending;
+                    if idle || tick == TICKS {
+                        window.remove_window();
+                    }
+                    idle
+                });
+                if closed.unwrap_or(true) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Ask which version of `path` to open: its newer autosave or the file as last saved.
+    /// Closing the dialog opens neither.
+    pub(super) fn ask_recovery(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = cx.entity();
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let detail = SharedString::from(format!(
+            "{name} has changes that were autosaved but never saved. Recover them, or open the version you last saved?"
+        ));
+        open_dialog(window, cx, move |dialog, _, cx| {
+            let choose = |recover: bool| {
+                let (editor, path) = (editor.clone(), path.clone());
+                move |window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    editor.update(cx, |this, cx| {
+                        // Discarding the open project was confirmed before this question; an
+                        // autosave may have run since.
+                        this.discard_autosave();
+                        this.open_version(&path, recover, cx);
+                    });
+                }
+            };
+            let (saved, recover) = (choose(false), choose(true));
+            let dialog = dialog_frame(
+                dialog,
+                style::dialog_width::SMALL,
+                IconName::TriangleAlert,
+                "Recover unsaved changes?",
+                None,
+            )
+            .child(dialog_description(detail.clone()))
+            .footer(footer_row(
+                cx,
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        style::secondary_button("dialog-open-saved", cx)
+                            .debug_selector(|| "dialog-open-saved".into())
+                            .label("Open the saved version")
+                            .on_click(move |_, window, cx| saved(window, cx)),
+                    )
+                    .child(submit_button("Recover", cx)),
+            ));
+            on_enter(dialog, move |window, cx| {
+                recover(window, cx);
+                false
+            })
+        });
     }
 }
 

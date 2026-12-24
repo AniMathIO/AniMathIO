@@ -56,8 +56,8 @@ fn main() {
         println!("animathio {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let (project, assets, path, recovered) = initial_project();
     let bench = bench_viewport_enabled();
+    let (project, assets, path, recovered, ask) = initial_project();
     let control = if control_enabled() {
         let wake = wake::WakeSignal::default();
         let (bridge, rx) = control::ControlBridge::with_wake(wake.clone());
@@ -147,6 +147,14 @@ fn main() {
                         };
                         editor.seed_window_tracker(seed, ids.get(index).copied().flatten());
                     });
+                    if let Some(path) = ask {
+                        // After this window has its `Root`, which hosts the dialog.
+                        let editor = view.downgrade();
+                        window.defer(cx, move |window, cx| {
+                            let _ =
+                                editor.update(cx, |editor, cx| editor.open_path(&path, window, cx));
+                        });
+                    }
                     // `Root` hosts the popover layers that gpui-component widgets
                     // (select, colour picker) render into.
                     cx.new(|cx| gpui_component::Root::new(view, window, cx))
@@ -180,23 +188,34 @@ fn bench_viewport_enabled() -> bool {
 }
 
 /// `animathio [--control] [--bench-viewport] [file.amio]` opens a project; no
-/// argument opens the shared sample.
-fn initial_project() -> (Project, AssetMap, Option<PathBuf>, bool) {
-    let Some(arg) = std::env::args().skip(1).find(|arg| !arg.starts_with("--")) else {
-        if std::env::args().any(|arg| arg == "--sample" || arg == "--bench-viewport") {
-            let sample = sample::build().expect("build sample project");
-            return (sample.project, sample.assets, None, false);
-        }
-        return (
+/// argument opens the shared sample. The last value is a project with a newer autosave, which
+/// the editor opens after asking for the version.
+fn initial_project() -> (Project, AssetMap, Option<PathBuf>, bool, Option<PathBuf>) {
+    let empty = |ask| {
+        (
             Project::new(animathio_core::FrameRate::new(30, 1).expect("30 fps")),
             BTreeMap::new(),
             None,
             false,
-        );
+            ask,
+        )
+    };
+    let Some(arg) = std::env::args().skip(1).find(|arg| !arg.starts_with("--")) else {
+        if std::env::args().any(|arg| arg == "--sample" || arg == "--bench-viewport") {
+            let sample = sample::build().expect("build sample project");
+            return (sample.project, sample.assets, None, false, None);
+        }
+        return empty(None);
     };
     let path = PathBuf::from(arg);
+    if path.exists() && editor::newer_autosave(&path) && !bench_viewport_enabled() {
+        return empty(Some(path));
+    }
     match editor::read_project_with_recovery(&path) {
-        Ok((project, assets, recovered)) => (project, assets, Some(path), recovered),
+        Ok((project, assets, recovery)) => {
+            let recovered = recovery == editor::Recovery::Recovered;
+            (project, assets, Some(path), recovered, None)
+        }
         Err(error) => {
             eprintln!("error: {error}");
             std::process::exit(1);

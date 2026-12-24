@@ -119,7 +119,8 @@ defaults to the project's canvas (640×360 when it is unset) unless overridden.
 
 Encoded assets (images, video, audio) are held in memory once and shared: the project,
 preview, `render`/`render_frame` and an export all read the same allocation. A `.amio`
-archive allows up to 1 GiB per asset and 4 GiB in total.
+archive allows up to 1 GiB per asset and 4 GiB in total. Imports that would exceed the total
+are refused; only the editor opens a project that is already larger.
 
 PNG image sequences (`MediaKind::Sequence`, the `AMSEQ001` container) are disk-backed
 instead. Loading a project (`.amio` or `project.json` with `assets/`) or importing a

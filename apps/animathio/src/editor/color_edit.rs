@@ -5,9 +5,45 @@ use super::*;
 /// Minimum time between live audio snapshots while a parameter is being dragged.
 const LIVE_AUDIO_SYNC_INTERVAL: Duration = Duration::from_millis(30);
 
+/// Most commands committed as one batch (the core caps a batch at 1024).
+const MAX_COMMIT: usize = 1000;
+
+/// The live edits not in the history yet, oldest first: one per run of previews of the same
+/// target. A typed text can still be pending when a slider drag starts.
 pub(super) struct ColorEdit {
+    edits: Vec<LiveEdit>,
+}
+
+struct LiveEdit {
+    /// Restores the project to before the first preview.
     inverse: Command,
+    /// The last preview, which replaces the ones before it.
     latest: Command,
+}
+
+/// What a live command sets, without the value: a later command with the same targets
+/// replaces an earlier one. A command not listed is its own target, so it is never dropped.
+fn targets(command: &Command) -> Vec<String> {
+    match command {
+        Command::Batch { commands } => commands.iter().flat_map(targets).collect(),
+        Command::SetSettings { .. } => vec!["settings".into()],
+        Command::SetTransform { id, .. } => vec![format!("transform {id:?}")],
+        Command::SetParam { id, name, .. } => vec![format!("param {id:?} {name}")],
+        Command::SetPluginParam { id, name, .. } => vec![format!("plugin {id:?} {name}")],
+        Command::SetEffectParam {
+            id, effect, name, ..
+        } => vec![format!("effect {id:?} {effect:?} {name}")],
+        Command::SetAudioEffectParam {
+            chain,
+            effect,
+            name,
+            ..
+        } => vec![format!("audio effect {chain:?} {effect:?} {name}")],
+        Command::AddKeyframe {
+            id, target, time, ..
+        } => vec![format!("key {id:?} {target:?} {time:?}")],
+        other => vec![format!("{other:?}")],
+    }
 }
 
 impl ColorEdit {
@@ -17,13 +53,13 @@ impl ColorEdit {
         edit: &mut Option<Self>,
     ) -> Result<(), animathio_core::Error> {
         let inverse = command.apply(project)?;
-        if let Some(edit) = edit {
-            edit.latest = command;
-        } else {
-            *edit = Some(Self {
+        let edits = &mut edit.get_or_insert_with(|| Self { edits: Vec::new() }).edits;
+        match edits.last_mut() {
+            Some(last) if targets(&last.latest) == targets(&command) => last.latest = command,
+            _ => edits.push(LiveEdit {
                 inverse,
                 latest: command,
-            });
+            }),
         }
         Ok(())
     }
@@ -33,13 +69,19 @@ impl ColorEdit {
         project: &mut Project,
         history: &mut History,
     ) -> Result<(), animathio_core::Error> {
-        self.inverse.apply(project)?;
-        history.execute(
-            project,
-            &Command::Batch {
-                commands: vec![self.latest],
-            },
-        )
+        for edit in self.edits.iter().rev() {
+            edit.inverse.apply(project)?;
+        }
+        let mut commands: Vec<_> = self.edits.into_iter().map(|edit| edit.latest).collect();
+        while commands.len() > MAX_COMMIT {
+            commands = commands
+                .chunks(MAX_COMMIT)
+                .map(|chunk| Command::Batch {
+                    commands: chunk.to_vec(),
+                })
+                .collect();
+        }
+        history.execute(project, &Command::Batch { commands })
     }
 }
 
@@ -179,6 +221,63 @@ mod tests {
             assert_eq!(project.tracks()[0].audio_effects()[0].params["gain"], value);
         }
         edit.unwrap().commit(&mut project, &mut history).unwrap();
+        assert!(history.undo(&mut project).unwrap());
+        assert_eq!(project, before);
+        assert!(!history.undo(&mut project).unwrap());
+    }
+
+    /// A text typed in a field that kept the focus must survive a drag of something else.
+    #[core::prelude::v1::test]
+    fn previews_of_different_targets_are_all_committed() {
+        let mut project = Project::default();
+        let id = ClipId(1);
+        for command in [
+            Command::AddTrack {
+                track: Track::new(TrackId(1), "Text"),
+                index: 0,
+            },
+            Command::AddClip {
+                track: TrackId(1),
+                clip: Clip::new(
+                    id,
+                    ClipKind::Plugin {
+                        plugin_id: "org.animathio.text".into(),
+                        params: json!({"text": "old"}),
+                    },
+                    TimeRange::new(Time(0), Time(100)).unwrap(),
+                ),
+            },
+        ] {
+            command.apply(&mut project).unwrap();
+        }
+        let before = project.clone();
+        let mut history = History::default();
+        let mut edit = None;
+        for text in ["n", "ne", "new"] {
+            let typed = Command::SetPluginParam {
+                id,
+                name: "text".into(),
+                value: Some(animathio_core::ParamValue::String(text.into())),
+            };
+            ColorEdit::preview(&mut project, typed, &mut edit).unwrap();
+        }
+        for x in [0.1, 0.2] {
+            let transform = animathio_core::Transform {
+                x,
+                ..Default::default()
+            };
+            let dragged = Command::SetTransform { id, transform };
+            ColorEdit::preview(&mut project, dragged, &mut edit).unwrap();
+        }
+        let previewed = project.clone();
+        edit.unwrap().commit(&mut project, &mut history).unwrap();
+        assert_eq!(project, previewed);
+        let clip = &project.tracks()[0].clips()[&id];
+        assert_eq!(clip.transform.x.to_bits(), 0.2_f64.to_bits());
+        assert_eq!(
+            clip.params["text"],
+            animathio_core::ParamValue::String("new".into())
+        );
         assert!(history.undo(&mut project).unwrap());
         assert_eq!(project, before);
         assert!(!history.undo(&mut project).unwrap());

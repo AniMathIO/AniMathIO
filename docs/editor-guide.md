@@ -581,7 +581,8 @@ Presets apply to an export snapshot, keeping project settings unchanged. Existin
 files require confirmation. Exports never block the editor: "Add to queue" or "Export"
 snapshots the project into a job, and the Export queue popover (status bar, View menu) runs
 jobs one at a time with progress, ETA, cancel, show-in-folder/open and error text; toasts
-announce completion or failure.
+announce completion or failure. Closing the window while an export runs asks first, because
+quitting cancels it.
 File → Project settings edits the canvas size (choosing a preset fills it in at once), the
 frame rate (a list of common rates, or Custom… for a rational such as 30000/1001) and the
 background. Preferences (Ctrl/Cmd+,) groups its settings under General (autosave
@@ -591,12 +592,19 @@ them in the application config directory, separately from projects. Interface �
 (KDE forceFontDPI/Xft.dpi, GNOME text-scaling-factor, Windows text-size slider), can be
 set to 80–200% in 10% steps and applies live; `ANIMATHIO_UI_SCALE=150` overrides it for
 a run.
+While a saved project has unsaved changes, autosave writes them to `<project>.amio.autosave`
+beside it, with the permissions of the project. Saving the project or discarding the changes
+deletes that file. When it is still there and newer at the next open (after a crash, for
+example), the editor asks whether to recover the changes or open the saved version. An
+autosave that cannot be read never blocks the saved project.
 In custom dialogs, Enter runs the primary action and Escape cancels. Invalid values
 keep the form open and show an error inside it. Math source fields accept
 Shift+Enter for a new line.
 
 **Import media** (Ctrl/Cmd+I or the library's plus button) adds files to the library
-without inserting clips or changing the playhead. Files that cannot be imported are named in
+without inserting clips or changing the playhead. An import that would take the project's
+media over 4 GiB (image sequences not counted) is refused, because such a project could not be
+opened again everywhere; a project that already is larger still opens in the editor. Files that cannot be imported are named in
 the error message together with the accepted formats (PNG, JPEG, WebP, BMP; WAV, MP3, FLAC, AAC,
 M4A, OGG; MP4, MOV, MKV, WebM); the other files in the same selection still import. Drag a library card onto a timeline
 track to place it, or add it at the playhead with its + button, a double-click or Enter; a single click only selects the card. Use **Add track** in the timeline
