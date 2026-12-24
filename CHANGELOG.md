@@ -4,6 +4,16 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.14.3](https://github.com/AniMathIO/AniMathIO/compare/v2.14.2...v2.14.3) - 2026-12-24
+
+
+### Fixed
+
+- *(export)* Never bake placeholders and drop the output size cap ([#561](https://github.com/AniMathIO/AniMathIO/pull/561))
+- *(editor)* Keep saved projects safe from stale autosaves, lost edits and silent quits ([#562](https://github.com/AniMathIO/AniMathIO/pull/562))
+- Plugin limits, linked ripple trims, frame holds and MCP saves ([#563](https://github.com/AniMathIO/AniMathIO/pull/563))
+
+
 ## [2.14.2](https://github.com/AniMathIO/AniMathIO/compare/v2.14.1...v2.14.2) - 2026-12-24
 
 
