@@ -123,7 +123,7 @@ fn closing_during_an_export_asks_and_waits_for_it_to_stop(cx: &mut TestAppContex
     assert_eq!(ui.cx.windows().len(), 1, "the worker is still stopping");
     worker.send(Err("cancelled".into())).unwrap();
     ui.advance_clock(std::time::Duration::from_millis(100));
-    assert!(ui.cx.windows().is_empty());
+    assert_eq!(ui.cx.windows().len(), 0);
 }
 
 #[gpui::test]

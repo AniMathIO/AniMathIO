@@ -256,7 +256,7 @@ fn split_at_moves_a_companion_after_the_cut_to_the_right_half() {
 
     // Every companion ends up with the piece it lies under, also when it is cut itself.
     let (project, linked) = split_all_tracks(vec![Time(10), Time(40), Time(70)]);
-    assert!(linked(&project, 0).is_empty());
+    assert_eq!(linked(&project, 0), Vec::<ClipId>::new());
     assert_eq!(linked(&project, 10), [ClipId(3)]);
     assert_eq!(linked(&project, 40), [ClipId(2)]);
     assert_eq!(linked(&project, 70).len(), 1);

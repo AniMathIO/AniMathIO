@@ -341,8 +341,8 @@ pub fn save_asset(path: impl AsRef<std::path::Path>, bytes: &AssetBytes) -> Resu
 }
 
 /// Replace `path` once `write` succeeded and the bytes are on disk. The file gets the
-/// permissions of `like` (`path` itself keeps them), or without that file what the umask
-/// allows.
+/// permissions of `like` (`path` itself keeps them). Without that file a new project gets what
+/// the umask allows, and a copy stays private to its owner.
 fn atomic_write(
     path: &std::path::Path,
     like: &std::path::Path,
@@ -352,7 +352,7 @@ fn atomic_write(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    let mut temporary = temporary_in(parent, like)?;
+    let mut temporary = temporary_in(parent, like, like == path)?;
     write(temporary.as_file_mut())?;
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|e| e.error)?;
@@ -379,17 +379,21 @@ fn link_target(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     Err(std::io::Error::other("too many symbolic links"))
 }
 
-/// A temporary file in `parent` with the permissions of `like`, else those the umask gives a
-/// new file (a plain temporary file is private to its owner).
+/// A temporary file in `parent` with the permissions of `like`. If that does not exist, it is
+/// `public` as far as the umask allows, else private to its owner like any temporary file.
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn temporary_in(
     parent: &std::path::Path,
     like: &std::path::Path,
+    public: bool,
 ) -> std::io::Result<tempfile::NamedTempFile> {
     #[cfg(unix)]
     {
         use std::{fs::Permissions, os::unix::fs::PermissionsExt as _};
         let Ok(existing) = std::fs::metadata(like) else {
+            if !public {
+                return tempfile::NamedTempFile::new_in(parent);
+            }
             return tempfile::Builder::new()
                 .permissions(Permissions::from_mode(0o666))
                 .tempfile_in(parent);
@@ -711,6 +715,15 @@ mod atomic_tests {
         save_amio_copy(&copy, &path, &Project::default(), &AssetMap::new()).unwrap();
         assert!(!copy.is_symlink());
         assert_eq!(std::fs::read(&plain).unwrap(), b"");
+        // Also when the project itself is gone.
+        save_amio_copy(
+            &copy,
+            dir.path().join("gone.amio"),
+            &Project::default(),
+            &AssetMap::new(),
+        )
+        .unwrap();
+        assert_eq!(mode(&copy), 0o600);
 
         // A link stays a link and its target gets the bytes, also through a second link.
         std::fs::create_dir(dir.path().join("synced")).unwrap();

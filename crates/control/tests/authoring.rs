@@ -258,7 +258,7 @@ fn a_failed_manim_import_changes_nothing() {
     let error = invoke(&mut handler, "import.manim", &params).unwrap_err();
     assert!(error.to_string().contains("identity overflow"), "{error}");
     assert_eq!(handler.project(), &project);
-    assert!(handler.assets().is_empty());
+    assert_eq!(handler.assets().len(), 0);
     assert!(!handler.history_undo().unwrap(), "nothing to undo");
 }
 
