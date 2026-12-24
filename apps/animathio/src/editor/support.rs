@@ -2146,7 +2146,7 @@ pub(super) fn modified(path: &Path) -> Option<SystemTime> {
 }
 
 /// The limits for opening a file of `len` bytes. Imports keep a project within the default
-/// total, but one that already grew past it must still open. AniMathIO stores media
+/// total, but one that already grew past it must still open. The editor stores media
 /// uncompressed, so a file never needs more memory than its own size, and a small crafted
 /// file gets no more than the default.
 fn open_limits(len: u64) -> animathio_format::Limits {
