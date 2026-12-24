@@ -581,7 +581,11 @@ Presets apply to an export snapshot, keeping project settings unchanged. Existin
 files require confirmation. Exports never block the editor: "Add to queue" or "Export"
 snapshots the project into a job, and the Export queue popover (status bar, View menu) runs
 jobs one at a time with progress, ETA, cancel, show-in-folder/open and error text; toasts
-announce completion or failure.
+announce completion or failure. An export never contains a placeholder: a clip that cannot be
+shown (a video that cannot be decoded, a missing plugin, an image an import did not find) stops
+it with the clip and the reason, and no file is written. The video may be as large as the free
+disk space allows. A media file that cannot be decoded is refused at import with the reason; one
+video file may have up to 256 MiB, an audio file up to 1 GiB and four hours.
 File → Project settings edits the canvas size (choosing a preset fills it in at once), the
 frame rate (a list of common rates, or Custom… for a rational such as 30000/1001) and the
 background. Preferences (Ctrl/Cmd+,) groups its settings under General (autosave

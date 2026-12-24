@@ -2,12 +2,13 @@
 //! audio mixer.
 use animathio_core::AssetMap;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 
-use animathio_audio::{AudioPool, Mixer};
+use animathio_audio::{AudioPool, Mixer, SymphoniaSource};
 use animathio_core::{
     ClipKind, FrameRate, Project, Rounding, Scene, TICKS_PER_SECOND, Time, TimeRange, evaluate,
 };
@@ -15,7 +16,7 @@ use animathio_media::{
     AudioConfig, EncoderConfig, FilmCraftBackend, MediaBackend, MediaError, Mp4Encoder, Quality,
     VideoConfig, Vp9GopEncoder, WebmEncoder,
 };
-use animathio_render::{Frame, RenderCtx, render};
+use animathio_render::{Frame, RenderCtx, render_strict};
 use serde::{Deserialize, Serialize};
 
 mod audio_source;
@@ -192,6 +193,22 @@ pub enum Error {
         /// Why it could not be resolved.
         message: String,
     },
+    /// A clip in the export range has nothing to show but a placeholder.
+    #[error("clip {clip} cannot be exported: {message}")]
+    Clip {
+        /// The clip.
+        clip: u64,
+        /// Why it cannot be rendered.
+        message: String,
+    },
+    /// An audio file used in the project cannot be decoded.
+    #[error("the audio of \"{name}\" cannot be exported: {message}")]
+    AudioAsset {
+        /// File name of the asset.
+        name: String,
+        /// Why it cannot be decoded.
+        message: String,
+    },
     /// The finished MP4 could not take the chapter list.
     #[error("cannot embed chapters: {0}")]
     Chapters(#[from] ChapterError),
@@ -276,24 +293,19 @@ impl Exporter {
                     .in_memory()
                     .ok_or_else(|| Error::Invalid(format!("asset {id:?} is not audio")))?,
             );
-            let info = backend.probe_bytes("media", bytes.clone())?;
-            let decoder = backend.open_audio_bytes("media", bytes)?;
-            let audio = decoder.info().clone();
-            let frames = usize::try_from(
-                (i128::from(info.duration.0) * i128::from(audio.sample_rate)
-                    + i128::from(TICKS_PER_SECOND)
-                    - 1)
-                    / i128::from(TICKS_PER_SECOND),
-            )
-            .map_err(|_| Error::Invalid("audio duration overflow".into()))?;
-            let source = audio_source::DecoderSource::new(
-                decoder,
-                audio.sample_rate,
-                u16::try_from(audio.channels)
-                    .map_err(|_| Error::Invalid("channel count overflow".into()))?,
-                frames as u64,
-            );
-            pool.insert(id.clone(), &source)?;
+            // The media backend's limits also guard its video demuxers. What it refuses is
+            // opened with the streaming decoder the editor plays audio with, so whatever
+            // plays also exports.
+            if let Ok(source) = backend_audio(&backend, bytes.clone()) {
+                pool.insert(id.clone(), &source)?;
+            } else {
+                let source =
+                    SymphoniaSource::from_bytes(bytes).map_err(|error| Error::AudioAsset {
+                        name: asset_name(project, id),
+                        message: error.to_string(),
+                    })?;
+                pool.insert(id.clone(), &source)?;
+            }
         }
         Ok(Self {
             ctx: RenderCtx::from_assets(shared)?,
@@ -337,19 +349,53 @@ impl Exporter {
         let scene = resolve(scene);
         drop(resolve_timer);
         plugin_check::check_resolved(&pending, &scene)?;
-        Ok(render(&scene, &mut self.ctx, resolution(project))?)
+        render_strict(&scene, &mut self.ctx, resolution(project)).map_err(|error| match &error {
+            animathio_render::Error::VideoFrame { asset, time, .. } => {
+                let clip = scene.clips.iter().find(|clip| {
+                    clip.kind == ClipKind::Video(asset.clone())
+                        && (clip.source_time == *time || clip.source_taps.contains(time))
+                });
+                match clip {
+                    Some(clip) => Error::Clip {
+                        clip: clip.id.0,
+                        message: format!("\"{}\": {error}", asset_name(project, asset)),
+                    },
+                    None => error.into(),
+                }
+            }
+            _ => error.into(),
+        })
     }
 
     /// Render, mix and encode offline. Returning `false` from `progress` cancels the job.
     /// The final partial video frame is included; audio ends at the exact requested end.
+    ///
+    /// The whole file is returned in memory; [`Exporter::export_to_file`] streams it to disk.
     pub fn export(
         &mut self,
         project: &Project,
         range: TimeRange,
         settings: Settings,
+        progress: impl FnMut(Progress) -> bool,
+        resolve: impl FnMut(Scene) -> Scene,
+    ) -> Result<Vec<u8>, Error> {
+        let output = Cursor::new(Vec::new());
+        Ok(self
+            .export_into(project, range, settings, output, progress, resolve)?
+            .into_inner())
+    }
+
+    /// [`Exporter::export`] into `output`, which is written as the frames are encoded, so
+    /// the size of the video is bounded by the output and not by memory.
+    fn export_into<W: Read + Write + Seek + Send>(
+        &mut self,
+        project: &Project,
+        range: TimeRange,
+        settings: Settings,
+        output: W,
         mut progress: impl FnMut(Progress) -> bool,
         mut resolve: impl FnMut(Scene) -> Scene,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<W, Error> {
         project.validate()?;
         let rate = settings.frame_rate.unwrap_or(project.frame_rate());
         let total = frame_count(project, range, rate)?;
@@ -372,6 +418,7 @@ impl Exporter {
                     range,
                     rate,
                     video,
+                    output,
                     total,
                     gop_len,
                     num_gops,
@@ -381,13 +428,15 @@ impl Exporter {
                 );
             }
         }
-        let mut encoder = FormatEncoder::new(settings.format, video)?;
+        let mut encoder = FormatEncoder::new(settings.format, video, output)?;
+        let aborted = AtomicBool::new(false);
         // One queued frame bounds memory while rendering overlaps encoding. The
         // worker receives owned buffers, preserving frame/audio order without copies.
         std::thread::scope(|scope| {
             let (tx, rx) = std::sync::mpsc::sync_channel::<(Frame, Vec<f32>)>(1);
             let (done_tx, done_rx) = std::sync::mpsc::channel();
-            let worker = scope.spawn(move || -> Result<Vec<u8>, Error> {
+            let aborted = &aborted;
+            let worker = scope.spawn(move || -> Result<W, Error> {
                 for (frame, pcm) in rx {
                     // The owned entry converts frame k one call ahead of the codec, so the
                     // muxer receives `A1 V1 A2 V2 …` where ≤2.12.0 wrote `V1 A1 V2 A2 …`:
@@ -400,6 +449,11 @@ impl Exporter {
                     if done_tx.send(()).is_err() {
                         return Err(Error::Cancelled);
                     }
+                }
+                // Finishing moves the whole file to put the index first; skip it when the
+                // file is about to be dropped.
+                if aborted.load(Ordering::Acquire) {
+                    return Err(Error::Cancelled);
                 }
                 encoder.finish().map_err(Error::from)
             });
@@ -424,13 +478,23 @@ impl Exporter {
                     Ok(())
                 },
             );
+            aborted.store(produced.is_err(), Ordering::Release);
             drop(tx);
             let worker_result = worker
                 .join()
                 .map_err(|_| Error::Invalid("encoder worker panicked".into()))?;
             // Prefer the encoder's concrete error over a disconnected channel.
-            let bytes = worker_result?;
-            produced?;
+            let mut output = match worker_result {
+                Err(Error::Cancelled) => {
+                    produced?;
+                    return Err(Error::Cancelled);
+                }
+                result => {
+                    let output = result?;
+                    produced?;
+                    output
+                }
+            };
             if !progress(Progress {
                 completed: total,
                 total,
@@ -438,10 +502,9 @@ impl Exporter {
                 return Err(Error::Cancelled);
             }
             if settings.embed_chapters && settings.format.supports_chapters() {
-                Ok(embed_chapters(bytes, project.markers(), range)?)
-            } else {
-                Ok(bytes)
+                chapters::embed_chapters_in(&mut output, project.markers(), range)?;
             }
+            Ok(output)
         })
     }
 
@@ -451,8 +514,9 @@ impl Exporter {
     /// replaced when `destination.overwrite` is set; otherwise the job fails
     /// with [`Error::AlreadyExists`]. A `.mp4` or `.webm` destination must match
     /// `settings.format` (see [`Format::resolve`]). The file is written to a temporary file
-    /// next to the destination and renamed into place on success, so a failed
-    /// or cancelled export leaves no partial output (and no temp file) behind.
+    /// next to the destination as it is encoded and renamed into place on success, so
+    /// a failed or cancelled export leaves no partial output (and no temp file) behind and the
+    /// free disk space is the only limit on its size.
     pub fn export_to_file(
         &mut self,
         project: &Project,
@@ -464,8 +528,14 @@ impl Exporter {
     ) -> Result<PathBuf, Error> {
         settings.format.check_path(&destination.path)?;
         let mut output = AtomicOutput::create(&destination.path, destination.overwrite)?;
-        let bytes = self.export(project, range, settings, progress, resolve)?;
-        output.write_all(&bytes)?;
+        self.export_into(
+            project,
+            range,
+            settings,
+            output.file_mut(),
+            progress,
+            resolve,
+        )?;
         output.commit()
     }
 
@@ -516,37 +586,36 @@ impl Exporter {
     /// Encode `WebM` across independent keyframe-aligned GOP workers with bounded per-slot queues
     /// (`sync_channel(1)`), muxing completed GOPs and mixing audio in chronological order.
     #[allow(clippy::too_many_arguments)]
-    fn export_webm_parallel(
+    fn export_webm_parallel<W: Read + Write + Seek>(
         &mut self,
         project: &Project,
         range: TimeRange,
         rate: FrameRate,
         video: VideoConfig,
+        output: W,
         total: u64,
         gop_len: u64,
         num_gops: u64,
         workers: usize,
         progress: &mut impl FnMut(Progress) -> bool,
         resolve: &mut impl FnMut(Scene) -> Scene,
-    ) -> Result<Vec<u8>, Error> {
-        let mut encoder = WebmEncoder::new(EncoderConfig::with_audio(
-            video,
-            AudioConfig::new(48_000, 2, 128_000),
-        ))?;
+    ) -> Result<W, Error> {
+        let mut encoder = WebmEncoder::with_writer(
+            EncoderConfig::with_audio(video, AudioConfig::new(48_000, 2, 128_000)),
+            output,
+        )?;
         let cancelled = AtomicBool::new(false);
-        let encoded_bytes = AtomicUsize::new(0);
         let (done_tx, done_rx) = std::sync::mpsc::channel::<WorkerEvent>();
 
-        let result = std::thread::scope(|scope| -> Result<Vec<u8>, Error> {
+        let result = std::thread::scope(|scope| -> Result<W, Error> {
             let mut slots = Vec::with_capacity(workers);
             let mut handles = Vec::with_capacity(workers);
             for slot_id in 0..workers {
                 let (tx, rx) = std::sync::mpsc::sync_channel::<SlotJob>(1);
                 let tx_done = done_tx.clone();
                 let cancel_ref = &cancelled;
-                let bytes_ref = &encoded_bytes;
                 let handle = scope.spawn(move || {
-                    run_vp9_gop_worker(slot_id, video, rx, &tx_done, cancel_ref, bytes_ref);
+                    run_vp9_gop_worker(slot_id, video, rx, &tx_done, cancel_ref);
                 });
                 handles.push(handle);
                 let gop_id = slot_id as u64;
@@ -591,7 +660,7 @@ impl Exporter {
                 return Err(Error::Invalid("encoder worker panicked".into()));
             }
             outcome?;
-            encoder.finish().map_err(Error::from)
+            encoder.finish_writer().map_err(Error::from)
         })?;
 
         if !progress(Progress {
@@ -604,7 +673,7 @@ impl Exporter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn drive_webm_workers(
+    fn drive_webm_workers<W: Read + Write + Seek>(
         &mut self,
         project: &Project,
         range: TimeRange,
@@ -615,7 +684,7 @@ impl Exporter {
         slots: &mut [SlotState],
         done_rx: &Receiver<WorkerEvent>,
         cancelled: &AtomicBool,
-        encoder: &mut WebmEncoder,
+        encoder: &mut WebmEncoder<W>,
         progress: &mut impl FnMut(Progress) -> bool,
         resolve: &mut impl FnMut(Scene) -> Scene,
     ) -> Result<(), Error> {
@@ -682,7 +751,7 @@ impl Exporter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn handle_worker_event(
+    fn handle_worker_event<W: Read + Write + Seek>(
         &mut self,
         event: WorkerEvent,
         project: &Project,
@@ -692,7 +761,7 @@ impl Exporter {
         gop_len: u64,
         slots: &mut [SlotState],
         mux: &mut MuxCoordinator,
-        encoder: &mut WebmEncoder,
+        encoder: &mut WebmEncoder<W>,
         progress: &mut impl FnMut(Progress) -> bool,
     ) -> Result<(), Error> {
         match event {
@@ -892,7 +961,6 @@ fn run_vp9_gop_worker(
     rx: Receiver<SlotJob>,
     done_tx: &std::sync::mpsc::Sender<WorkerEvent>,
     cancelled: &AtomicBool,
-    encoded_bytes: &AtomicUsize,
 ) {
     let _panic_notice = PanicNotice(done_tx);
     let mut gop_enc = match Vp9GopEncoder::new(video) {
@@ -928,16 +996,6 @@ fn run_vp9_gop_worker(
         drop(pixels);
         match encoded {
             Ok(pkt) => {
-                let prev = encoded_bytes.fetch_add(pkt.data.len(), Ordering::Relaxed);
-                if prev.saturating_add(pkt.data.len()) > animathio_media::limits::MAX_INPUT_BYTES {
-                    let _ = done_tx.send(WorkerEvent::FrameDone {
-                        slot,
-                        result: Err(MediaError::Invalid(
-                            "media resource limit exceeded or truncated metadata".into(),
-                        )),
-                    });
-                    break;
-                }
                 gop_packets.push((pkt.key, pkt.data));
                 if done_tx
                     .send(WorkerEvent::FrameDone {
@@ -971,18 +1029,18 @@ fn run_vp9_gop_worker(
 }
 
 /// The selected container's encoder behind one interface.
-enum FormatEncoder {
-    Mp4(Box<Mp4Encoder>),
-    Webm(Box<WebmEncoder>),
+enum FormatEncoder<W: Read + Write + Seek> {
+    Mp4(Box<Mp4Encoder<W>>),
+    Webm(Box<WebmEncoder<W>>),
 }
 
-impl FormatEncoder {
+impl<W: Read + Write + Seek> FormatEncoder<W> {
     /// 48 kHz stereo audio at 128 kbit/s in both containers.
-    fn new(format: Format, video: VideoConfig) -> Result<Self, Error> {
+    fn new(format: Format, video: VideoConfig, output: W) -> Result<Self, Error> {
         let config = EncoderConfig::with_audio(video, AudioConfig::new(48_000, 2, 128_000));
         Ok(match format {
-            Format::Mp4 => Self::Mp4(Box::new(Mp4Encoder::new(config)?)),
-            Format::Webm => Self::Webm(Box::new(WebmEncoder::new(config)?)),
+            Format::Mp4 => Self::Mp4(Box::new(Mp4Encoder::with_writer(config, output)?)),
+            Format::Webm => Self::Webm(Box::new(WebmEncoder::with_writer(config, output)?)),
         })
     }
 
@@ -1000,12 +1058,44 @@ impl FormatEncoder {
         }
     }
 
-    fn finish(self) -> Result<Vec<u8>, animathio_media::MediaError> {
+    fn finish(self) -> Result<W, animathio_media::MediaError> {
         match self {
-            Self::Mp4(encoder) => encoder.finish(),
-            Self::Webm(encoder) => encoder.finish(),
+            Self::Mp4(encoder) => encoder.finish_writer(),
+            Self::Webm(encoder) => encoder.finish_writer(),
         }
     }
+}
+
+/// The asset's file name, for messages.
+fn asset_name(project: &Project, id: &animathio_core::AssetId) -> String {
+    project
+        .assets()
+        .get(id)
+        .map_or_else(|| id.as_str().to_owned(), |asset| asset.name.clone())
+}
+
+/// An audio asset opened through the media backend.
+fn backend_audio(
+    backend: &FilmCraftBackend,
+    bytes: Arc<[u8]>,
+) -> Result<audio_source::DecoderSource, Error> {
+    let info = backend.probe_bytes("media", bytes.clone())?;
+    let decoder = backend.open_audio_bytes("media", bytes)?;
+    let audio = decoder.info().clone();
+    let frames = usize::try_from(
+        (i128::from(info.duration.0) * i128::from(audio.sample_rate)
+            + i128::from(TICKS_PER_SECOND)
+            - 1)
+            / i128::from(TICKS_PER_SECOND),
+    )
+    .map_err(|_| Error::Invalid("audio duration overflow".into()))?;
+    Ok(audio_source::DecoderSource::new(
+        decoder,
+        audio.sample_rate,
+        u16::try_from(audio.channels)
+            .map_err(|_| Error::Invalid("channel count overflow".into()))?,
+        frames as u64,
+    ))
 }
 
 fn frame_count(project: &Project, range: TimeRange, rate: FrameRate) -> Result<u64, Error> {

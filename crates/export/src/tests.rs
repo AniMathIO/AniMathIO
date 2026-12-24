@@ -12,6 +12,7 @@
 use super::*;
 use animathio_core::{Asset, Clip, ClipId, Command, Track, TrackId};
 use animathio_core::{AssetBytes, AssetId, AssetMap};
+use animathio_render::render;
 use std::collections::BTreeMap;
 use std::process::Command as Process;
 
@@ -592,38 +593,179 @@ fn export_fails_instead_of_baking_placeholders_for_unresolved_plugins() {
     assert!(error.to_string().contains("org.animathio.text"), "{error}");
 }
 
-#[test]
-fn project_error_clips_still_export() {
-    // An error clip authored in the project (not produced by a failed plugin) is
-    // content, not a plugin failure.
-    let (mut project, assets) = project();
+/// One clip of `kind` on its own track, over a tenth of a second.
+fn add_clip(project: &mut Project, id: u64, kind: ClipKind) {
     Command::AddTrack {
-        track: Track::new(TrackId(9), "Err"),
-        index: 3,
+        track: Track::new(TrackId(id), "Extra"),
+        index: project.tracks().len(),
     }
-    .apply(&mut project)
+    .apply(project)
     .unwrap();
     Command::AddClip {
-        track: TrackId(9),
+        track: TrackId(id),
         clip: Clip::new(
-            ClipId(9),
-            ClipKind::Error("authored".into()),
-            TimeRange::new(Time(0), Time(TICKS_PER_SECOND)).unwrap(),
+            ClipId(id),
+            kind,
+            TimeRange::new(Time(0), Time(TICKS_PER_SECOND / 10)).unwrap(),
         ),
     }
-    .apply(&mut project)
+    .apply(project)
     .unwrap();
-    let range = TimeRange::new(Time(0), Time(TICKS_PER_SECOND / 10)).unwrap();
-    Exporter::new(&project, &assets)
-        .unwrap()
-        .export(
-            &project,
-            range,
-            Settings::default(),
-            |_| true,
-            |scene| animathio_plugin_host::test_support::resolve(&scene, (160, 90)),
-        )
+}
+
+fn add_asset(project: &mut Project, assets: &mut AssetMap, name: &str, bytes: Vec<u8>) -> AssetId {
+    let id = AssetId::of(&bytes);
+    Command::AddAsset {
+        id: id.clone(),
+        asset: Asset {
+            name: name.into(),
+            media_type: "application/octet-stream".into(),
+        },
+    }
+    .apply(project)
+    .unwrap();
+    assets.insert(id.clone(), bytes.into());
+    id
+}
+
+/// Export the first tenth of a second to a file; a failure must leave the folder empty.
+fn export_start(project: &Project, assets: &AssetMap, format: Format) -> Result<Vec<u8>, Error> {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join(format!("out.{}", format.extension()));
+    let result = export_file_with_plugins(
+        project,
+        assets,
+        TimeRange::new(Time(0), Time(TICKS_PER_SECOND / 10)).unwrap(),
+        Settings {
+            format,
+            ..Settings::default()
+        },
+        &Destination::new(&output),
+        |_| true,
+    );
+    if result.is_err() {
+        assert!(entries(dir.path()).is_empty(), "{:?}", entries(dir.path()));
+    }
+    result.map(|path| std::fs::read(path).unwrap())
+}
+
+#[test]
+fn undecodable_video_fails_the_export_with_the_clip_and_the_reason() {
+    for format in Format::ALL {
+        let (mut project, mut assets) = project();
+        let id = add_asset(
+            &mut project,
+            &mut assets,
+            "broken.mp4",
+            b"these bytes are not a video".to_vec(),
+        );
+        add_clip(&mut project, 9, ClipKind::Video(id));
+        let error = export_start(&project, &assets, format).unwrap_err();
+        let message = error.to_string();
+        assert!(matches!(error, Error::Clip { clip: 9, .. }), "{message}");
+        assert!(message.contains("broken.mp4"), "{message}");
+        assert!(message.contains("could not be decoded"), "{message}");
+        // The reason comes from the decoder, not from asking for the refused asset again.
+        assert!(!message.contains("unknown asset"), "{message}");
+
+        // Outside the exported range, or on a hidden track, the clip does not matter.
+        Command::SetTrackMuted {
+            id: TrackId(9),
+            muted: true,
+        }
+        .apply(&mut project)
         .unwrap();
+        export_start(&project, &assets, format).unwrap();
+    }
+}
+
+#[test]
+fn stored_error_clips_fail_the_export_with_their_message() {
+    let (mut project, assets) = project();
+    add_clip(
+        &mut project,
+        9,
+        ClipKind::Error("missing image: logo.png".into()),
+    );
+    let error = export_start(&project, &assets, Format::Mp4).unwrap_err();
+    assert!(matches!(error, Error::Clip { clip: 9, .. }), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "clip 9 cannot be exported: missing image: logo.png"
+    );
+}
+
+/// A 16-bit mono WAV with `padding` bytes in an ignored chunk before a short tone.
+fn padded_wav(rate: u32, padding: u32) -> Vec<u8> {
+    let samples = rate / 5;
+    let mut out = b"RIFF".to_vec();
+    out.extend((44 + padding + samples * 2).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16_u32.to_le_bytes());
+    out.extend(1_u16.to_le_bytes());
+    out.extend(1_u16.to_le_bytes());
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 2).to_le_bytes());
+    out.extend(2_u16.to_le_bytes());
+    out.extend(16_u16.to_le_bytes());
+    out.extend(b"junk");
+    out.extend(padding.to_le_bytes());
+    out.resize(out.len() + padding as usize, 0);
+    out.extend(b"data");
+    out.extend((samples * 2).to_le_bytes());
+    for index in 0..samples {
+        out.extend((if index % 100 < 50 { 8000_i16 } else { -8000 }).to_le_bytes());
+    }
+    out
+}
+
+/// What the editor plays, export takes: a file over the media backend's 256 MiB limit
+/// (which the recorder reaches after 23 minutes) and a rate only the audio decoder accepts.
+#[test]
+fn audio_the_editor_plays_exports_even_when_the_media_backend_refuses_it() {
+    let over = u32::try_from(animathio_media::limits::MAX_INPUT_BYTES).unwrap();
+    for (rate, padding) in [(48_000, over), (384_000, 0)] {
+        let (mut project, mut assets) = project();
+        let wav = padded_wav(rate, padding);
+        assert!(
+            FilmCraftBackend::new()
+                .probe_bytes("take.wav", wav.clone().into())
+                .is_err(),
+            "the premise: the backend refuses this file"
+        );
+        let id = add_asset(&mut project, &mut assets, "take.wav", wav);
+        add_clip(&mut project, 9, ClipKind::Audio(id));
+        export_start(&project, &assets, Format::Mp4).unwrap();
+    }
+}
+
+#[test]
+fn undecodable_audio_is_named_in_the_error() {
+    let (mut project, mut assets) = project();
+    let id = add_asset(
+        &mut project,
+        &mut assets,
+        "broken.wav",
+        b"these bytes are not audio".to_vec(),
+    );
+    add_clip(&mut project, 9, ClipKind::Audio(id));
+    let error = export_start(&project, &assets, Format::Mp4).unwrap_err();
+    assert!(error.to_string().contains("broken.wav"), "{error}");
+}
+
+#[test]
+fn a_file_export_streams_the_same_bytes_as_an_export_in_memory() {
+    let (mut project, assets) = project();
+    add_marker(&mut project, 1, 0, "Start");
+    let range = TimeRange::new(Time(0), Time(TICKS_PER_SECOND / 10)).unwrap();
+    for format in Format::ALL {
+        let settings = Settings {
+            format,
+            ..Settings::default()
+        };
+        let memory = export_with_plugins(&project, &assets, range, settings, |_| true).unwrap();
+        assert_eq!(export_start(&project, &assets, format).unwrap(), memory);
+    }
 }
 
 #[test]

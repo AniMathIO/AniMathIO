@@ -6,7 +6,7 @@
 //! RGBA8 to BT.709 4:2:0 conversion and the same call sequence.
 
 use std::collections::VecDeque;
-use std::io::Cursor;
+use std::io::{Cursor, Seek, Write};
 
 use effectcraft_opusenc::OpusEncoder;
 use effectcraft_vp9enc::{EncoderConfig as Vp9Config, Vp9Encoder};
@@ -38,21 +38,23 @@ fn vp9_quality(crf: f32) -> u8 {
     (100.0 - f64::from(crf) * 1.2).round().clamp(1.0, 99.0) as u8
 }
 
-/// A streaming WebM (VP9 + optional Opus) encoder writing to an in-memory buffer.
+/// A streaming WebM (VP9 + optional Opus) encoder writing to `W`: an in-memory buffer by
+/// default, or a file ([`WebmEncoder::with_writer`]) so the encoded media never has to fit in
+/// memory. The output has no size limit of its own.
 ///
 /// Frames are fed in presentation order — with the pipelined
 /// [`encode_video_frame_owned`](Self::encode_video_frame_owned) or the inline
 /// [`encode_video_frame`](Self::encode_video_frame); audio is fed as interleaved f32 PCM
 /// with [`encode_audio`](Self::encode_audio). Video and audio packets are interleaved by
 /// presentation time so clusters are strictly ascending.
-pub struct WebmEncoder {
+pub struct WebmEncoder<W: Write + Seek = Cursor<Vec<u8>>> {
     width: u32,
     height: u32,
     frame_rate: (u32, u32),
     audio_channels: usize,
     vp9: Vp9Encoder,
     opus: Option<OpusEncoder>,
-    mux: MkvWriter<Cursor<Vec<u8>>>,
+    mux: MkvWriter<W>,
     video_track: usize,
     audio_track: Option<usize>,
     /// Opus decoder delay in nanoseconds; the first packet is presented that long before zero.
@@ -67,13 +69,35 @@ pub struct WebmEncoder {
     convert: ConvertAhead,
     video_queue: VecDeque<Packet>,
     audio_queue: VecDeque<Packet>,
-    encoded_bytes: usize,
 }
 
 impl WebmEncoder {
-    /// Create an encoder. Dimensions must be even, audio (when present) must be 48 kHz mono or
-    /// stereo, because that is what the Opus encoder supports.
+    /// Create an encoder writing to memory (see [`WebmEncoder::with_writer`]).
     pub fn new(config: EncoderConfig) -> Result<Self> {
+        Self::with_writer(config, Cursor::new(Vec::new()))
+    }
+
+    /// Flush the encoders and finish the file, returning the WebM bytes (see
+    /// [`WebmEncoder::finish_writer`]).
+    pub fn finish(self) -> Result<Vec<u8>> {
+        Ok(self.finish_writer()?.into_inner())
+    }
+
+    /// Keyframe interval (in frames) used for `rate`. Every GOP of this length starts on a
+    /// keyframe and is independent in CRF mode.
+    #[must_use]
+    pub fn keyframe_interval_for(rate: animathio_core::FrameRate) -> u32 {
+        rate.numerator()
+            .div_ceil(rate.denominator().max(1))
+            .saturating_mul(2)
+            .max(1)
+    }
+}
+
+impl<W: Write + Seek> WebmEncoder<W> {
+    /// Create an encoder writing to `writer`. Dimensions must be even, audio (when present)
+    /// must be 48 kHz mono or stereo, because that is what the Opus encoder supports.
+    pub fn with_writer(config: EncoderConfig, writer: W) -> Result<Self> {
         let video = config.video;
         validate_video_dims(&video)?;
         let (vp9, video_spec) = video_stream(&video)?;
@@ -119,8 +143,7 @@ impl WebmEncoder {
             writing_app: "AniMathIO".into(),
             ..MuxOptions::default()
         };
-        let mux = MkvWriter::new(Cursor::new(Vec::new()), tracks, options)
-            .map_err(|e| MediaError::Format(format!("WebM muxer: {e}")))?;
+        let mux = MkvWriter::new(writer, tracks, options).map_err(mux_error)?;
         let audio_track = opus.is_some().then_some(1);
         Ok(Self {
             width: video.width,
@@ -140,7 +163,6 @@ impl WebmEncoder {
             convert: ConvertAhead::new(),
             video_queue: VecDeque::new(),
             audio_queue: VecDeque::new(),
-            encoded_bytes: 0,
         })
     }
 
@@ -191,16 +213,6 @@ impl WebmEncoder {
         Ok(())
     }
 
-    /// Keyframe interval (in frames) used for `rate`. Every GOP of this length starts on a
-    /// keyframe and is independent in CRF mode.
-    #[must_use]
-    pub fn keyframe_interval_for(rate: animathio_core::FrameRate) -> u32 {
-        rate.numerator()
-            .div_ceil(rate.denominator().max(1))
-            .saturating_mul(2)
-            .max(1)
-    }
-
     /// Push a pre-encoded VP9 packet (produced by [`Vp9GopEncoder`]) in presentation order.
     pub fn push_encoded_video_frame(&mut self, key: bool, data: Vec<u8>) -> Result<()> {
         let _timer = animathio_core::timing::Timer::new("encode-video");
@@ -222,7 +234,6 @@ impl WebmEncoder {
             return Err(crate::limits::invalid());
         }
         let pts_ns = frame_ns(self.frame_index, self.frame_rate.0, self.frame_rate.1)?;
-        self.account(data.len())?;
         self.video_queue.push_back(Packet { pts_ns, key, data });
         self.frame_index += 1;
         self.drain(false)
@@ -264,11 +275,11 @@ impl WebmEncoder {
         self.drain(false)
     }
 
-    /// Flush the encoders and finish the file, returning the WebM bytes. The encoder lags its
+    /// Flush the encoders and finish the file, returning the writer. The encoder lags its
     /// input by the pre-skip, so that much silence is fed after the last sample (otherwise the
     /// final ~2.5 ms of audio never leaves the encoder), and the last partial Opus packet is
     /// padded with silence, so the audio can run up to 20 ms past the last video frame.
-    pub fn finish(mut self) -> Result<Vec<u8>> {
+    pub fn finish_writer(mut self) -> Result<W> {
         let _timer = animathio_core::timing::Timer::new("encode-flush-mux");
         // Encode the last submitted frame, whose conversion may still be running.
         while let Some(planes) = self.convert.take()? {
@@ -285,11 +296,7 @@ impl WebmEncoder {
         }
         self.drain(true)?;
         let _mux = animathio_core::timing::Timer::new("encode-mux");
-        let cursor = self
-            .mux
-            .finish()
-            .map_err(|e| MediaError::Format(format!("WebM muxer: {e}")))?;
-        Ok(cursor.into_inner())
+        self.mux.finish().map_err(mux_error)
     }
 
     fn encode_opus_packet(&mut self, chunk: &[f32]) -> Result<()> {
@@ -306,21 +313,11 @@ impl WebmEncoder {
             .ok_or_else(crate::limits::invalid)?
             - self.opus_delay_ns;
         self.opus_packets += 1;
-        self.account(data.len())?;
         self.audio_queue.push_back(Packet {
             pts_ns,
             key: true,
             data,
         });
-        Ok(())
-    }
-
-    fn account(&mut self, bytes: usize) -> Result<()> {
-        self.encoded_bytes = self
-            .encoded_bytes
-            .checked_add(bytes)
-            .filter(|n| *n <= crate::limits::MAX_INPUT_BYTES)
-            .ok_or_else(crate::limits::invalid)?;
         Ok(())
     }
 
@@ -345,8 +342,16 @@ impl WebmEncoder {
             };
             self.mux
                 .write_frame(track, packet.pts_ns, packet.key, &packet.data, None)
-                .map_err(|e| MediaError::Format(format!("WebM muxer: {e}")))?;
+                .map_err(mux_error)?;
         }
+    }
+}
+
+/// A muxer failure; writing the file (a full disk) stays recognisable as an I/O error.
+fn mux_error(error: filmcraft_matroska::Error) -> MediaError {
+    match error {
+        filmcraft_matroska::Error::Io(error) => MediaError::Io(error.to_string()),
+        other => MediaError::Format(format!("WebM muxer: {other}")),
     }
 }
 

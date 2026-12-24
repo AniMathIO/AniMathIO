@@ -93,9 +93,29 @@ pub enum Error {
     /// A clip effect could not be applied.
     #[error("effect error: {0}")]
     Effect(String),
+    /// A video frame could not be decoded ([`render_strict`] only; [`render`] draws a
+    /// placeholder instead).
+    #[error("the frame at {} s of the video could not be decoded: {reason}", Seconds(*time))]
+    VideoFrame {
+        /// The video asset.
+        asset: AssetId,
+        /// Source time of the missing frame.
+        time: Time,
+        /// Why the source had no frame.
+        reason: String,
+    },
     /// No usable GPU adapter/device, or a GPU render failed. Callers fall back to CPU.
     #[error("GPU backend unavailable: {0}")]
     Gpu(String),
+}
+
+/// Ticks as seconds with milliseconds, for messages.
+struct Seconds(Time);
+impl std::fmt::Display for Seconds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ms = i128::from(self.0.0) * 1000 / i128::from(animathio_core::TICKS_PER_SECOND);
+        write!(f, "{}.{:03}", ms / 1000, ms % 1000)
+    }
 }
 
 pub(crate) fn check_size(size: Size) -> Result<(u16, u16), Error> {
@@ -374,6 +394,43 @@ pub trait FrameSource {
     fn frame_index(&mut self, _asset: &AssetId, _media_time: Time) -> Option<i64> {
         None
     }
+    /// Why the last [`FrameSource::frame_at`] or [`FrameSource::shared_frame_at`] returned
+    /// no frame, when the source knows. Taking it clears it.
+    fn take_failure(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// A [`FrameSource`] that remembers the first frame its inner source could not supply.
+struct StrictSource<'a> {
+    source: &'a mut dyn FrameSource,
+    missing: Option<Error>,
+}
+impl StrictSource<'_> {
+    fn check<T>(&mut self, frame: Option<T>, asset: &AssetId, time: Time) -> Option<T> {
+        if frame.is_none() {
+            let reason = self.source.take_failure();
+            self.missing.get_or_insert_with(|| Error::VideoFrame {
+                asset: asset.clone(),
+                time,
+                reason: reason.unwrap_or_else(|| "no frame at this time".into()),
+            });
+        }
+        frame
+    }
+}
+impl FrameSource for StrictSource<'_> {
+    fn frame_at(&mut self, asset: &AssetId, media_time: Time) -> Option<Frame> {
+        let frame = self.source.frame_at(asset, media_time);
+        self.check(frame, asset, media_time)
+    }
+    fn shared_frame_at(&mut self, asset: &AssetId, media_time: Time) -> Option<SharedFrame> {
+        let frame = self.source.shared_frame_at(asset, media_time);
+        self.check(frame, asset, media_time)
+    }
+    fn frame_index(&mut self, asset: &AssetId, media_time: Time) -> Option<i64> {
+        self.source.frame_index(asset, media_time)
+    }
 }
 
 /// Accumulator pixels handled per pass of the blender: a small fixed buffer instead of
@@ -513,6 +570,9 @@ impl FrameSource for animathio_media::MediaPool {
 struct AssetFrameSource {
     pool: animathio_media::MediaPool,
     pending: AssetMap,
+    /// Assets the pool refused, with the reason.
+    refused: BTreeMap<AssetId, String>,
+    failure: Option<String>,
 }
 impl AssetFrameSource {
     /// Register the asset's bytes with the pool on first use.
@@ -521,23 +581,45 @@ impl AssetFrameSource {
             && let Err(error) = self.pool.add_asset(asset.clone(), &bytes)
         {
             eprintln!("video asset {asset:?}: {error}");
-            return false;
+            self.refused.insert(asset.clone(), error.to_string());
         }
-        true
+        !self.refused.contains_key(asset)
+    }
+    fn decode(&mut self, asset: &AssetId, time: Time) -> Option<Arc<animathio_media::Frame>> {
+        if !self.open(asset) {
+            self.failure = self.refused.get(asset).cloned();
+            return None;
+        }
+        match self.pool.frame_at(asset.clone(), time) {
+            Ok(frame) => Some(frame),
+            Err(error) => {
+                self.failure = Some(error.to_string());
+                None
+            }
+        }
     }
 }
 impl FrameSource for AssetFrameSource {
     fn frame_at(&mut self, asset: &AssetId, media_time: Time) -> Option<Frame> {
-        self.open(asset)
-            .then(|| FrameSource::frame_at(&mut self.pool, asset, media_time))?
+        let frame = self.decode(asset, media_time)?;
+        Some(Frame {
+            size: (frame.width, frame.height),
+            pixels: frame.pixels.to_vec(),
+        })
     }
     fn shared_frame_at(&mut self, asset: &AssetId, media_time: Time) -> Option<SharedFrame> {
-        self.open(asset)
-            .then(|| FrameSource::shared_frame_at(&mut self.pool, asset, media_time))?
+        let frame = self.decode(asset, media_time)?;
+        Some(SharedFrame {
+            size: (frame.width, frame.height),
+            pixels: frame.pixels.clone(),
+        })
     }
     fn frame_index(&mut self, asset: &AssetId, media_time: Time) -> Option<i64> {
         self.open(asset)
             .then(|| FrameSource::frame_index(&mut self.pool, asset, media_time))?
+    }
+    fn take_failure(&mut self) -> Option<String> {
+        self.failure.take()
     }
 }
 
@@ -586,6 +668,8 @@ impl RenderCtx {
                 animathio_media::MediaPoolConfig::default(),
             ),
             pending,
+            refused: BTreeMap::new(),
+            failure: None,
         };
         let mut ctx = Self::new(CpuBackend::default(), video);
         ctx.resources = resources;
@@ -623,6 +707,24 @@ pub fn render(scene: &Scene, ctx: &mut RenderCtx, size: Size) -> Result<Frame, E
     check_size(size)?;
     ctx.backend
         .render(scene, &mut ctx.resources, ctx.video.as_mut(), size)
+}
+
+/// [`render`] for finished output: a video frame that cannot be decoded is
+/// [`Error::VideoFrame`] instead of a placeholder in the picture.
+pub fn render_strict(scene: &Scene, ctx: &mut RenderCtx, size: Size) -> Result<Frame, Error> {
+    let _timer = animathio_core::timing::Timer::new("render-inclusive");
+    check_size(size)?;
+    let mut video = StrictSource {
+        source: ctx.video.as_mut(),
+        missing: None,
+    };
+    let frame = ctx
+        .backend
+        .render(scene, &mut ctx.resources, &mut video, size)?;
+    match video.missing {
+        Some(error) => Err(error),
+        None => Ok(frame),
+    }
 }
 
 /// Extra single-clip renders [`render_preview`] may spend per frame finding which clips

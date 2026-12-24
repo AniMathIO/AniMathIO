@@ -1,6 +1,6 @@
 //! MP4 export: H.264 video + AAC audio via the FilmCraft encoders.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, Write};
 
 use animathio_core::FrameRate;
 use filmcraft_aac::{Encoder as AacEncoder, EncoderConfig as AacEncoderConfig};
@@ -108,14 +108,16 @@ impl EncoderConfig {
     }
 }
 
-/// A streaming MP4 (H.264 + optional AAC) encoder writing to an in-memory buffer.
+/// A streaming MP4 (H.264 + optional AAC) encoder writing to `W`: an in-memory buffer by
+/// default, or a file ([`Mp4Encoder::with_writer`]) so the encoded media never has to fit in
+/// memory. The output has no size limit of its own.
 ///
 /// Frames are fed in presentation order — with the pipelined
 /// [`encode_video_frame_owned`](Self::encode_video_frame_owned) or the inline
 /// [`encode_video_frame`](Self::encode_video_frame); audio is fed as interleaved f32 PCM
 /// with [`encode_audio`](Self::encode_audio). The video stream signals BT.709 colour
 /// explicitly in its VUI.
-pub struct Mp4Encoder {
+pub struct Mp4Encoder<W: Write + Seek = Cursor<Vec<u8>>> {
     width: u32,
     height: u32,
     fps_den: u32,
@@ -123,20 +125,32 @@ pub struct Mp4Encoder {
     faststart: bool,
     h264: H264Encoder,
     aac: Option<AacEncoder>,
-    mux: Mp4Writer<Cursor<Vec<u8>>>,
+    mux: Mp4Writer<W>,
     video_track: usize,
     audio_track: Option<usize>,
     frame_index: u64,
     audio_buf: Vec<f32>,
     /// One frame of RGBA→YUV conversion running ahead of the codec.
     convert: ConvertAhead,
-    encoded_bytes: usize,
 }
 
 impl Mp4Encoder {
-    /// Create an encoder.
-    #[allow(clippy::too_many_lines)]
+    /// Create an encoder writing to memory.
     pub fn new(config: EncoderConfig) -> Result<Self> {
+        Self::with_writer(config, Cursor::new(Vec::new()))
+    }
+
+    /// Flush encoders and finish the MP4, returning the file bytes.
+    pub fn finish(self) -> Result<Vec<u8>> {
+        Ok(self.finish_writer()?.into_inner())
+    }
+}
+
+impl<W: Read + Write + Seek> Mp4Encoder<W> {
+    /// Create an encoder writing to `writer`. `faststart` reads the media back to move it
+    /// behind the index, so the writer must be readable too.
+    #[allow(clippy::too_many_lines)]
+    pub fn with_writer(config: EncoderConfig, writer: W) -> Result<Self> {
         let video = config.video;
         let audio_config = config.audio;
         crate::limits::frame_bytes(video.width, video.height)?;
@@ -212,27 +226,20 @@ impl Mp4Encoder {
             aac = Some(aac_encoder);
         }
 
-        let cursor = Cursor::new(Vec::new());
-        let mut mux = Mp4Writer::new(cursor, WriterOptions::new(Brand::Mp4))
-            .map_err(|e| MediaError::Decode(e.to_string()))?;
+        let mut mux = Mp4Writer::new(writer, WriterOptions::new(Brand::Mp4)).map_err(mux_error)?;
 
         let mut video_track_cfg = TrackConfig::new(video_entry, fps_num);
         if h264.delay() > 0 {
             video_track_cfg.media_start = Some(i64::from(fps_den));
         }
-        let video_track = mux
-            .add_track(video_track_cfg)
-            .map_err(|e| MediaError::Decode(e.to_string()))?;
+        let video_track = mux.add_track(video_track_cfg).map_err(mux_error)?;
 
         let mut audio_track = None;
         if let (Some(entry), Some(aac_encoder)) = (audio_entry, aac.as_ref()) {
             let sample_rate = audio_config.map_or(0, |a| a.sample_rate);
             let mut audio_track_cfg = TrackConfig::new(entry, sample_rate);
             audio_track_cfg.media_start = Some(i64::from(aac_encoder.priming_samples()));
-            audio_track = Some(
-                mux.add_track(audio_track_cfg)
-                    .map_err(|e| MediaError::Decode(e.to_string()))?,
-            );
+            audio_track = Some(mux.add_track(audio_track_cfg).map_err(mux_error)?);
         }
 
         Ok(Self {
@@ -249,7 +256,6 @@ impl Mp4Encoder {
             frame_index: 0,
             audio_buf: Vec::new(),
             convert: ConvertAhead::new(),
-            encoded_bytes: 0,
         })
     }
 
@@ -365,8 +371,8 @@ impl Mp4Encoder {
         Ok(())
     }
 
-    /// Flush encoders and finish the MP4, returning the file bytes.
-    pub fn finish(mut self) -> Result<Vec<u8>> {
+    /// Flush encoders and finish the MP4, returning the writer.
+    pub fn finish_writer(mut self) -> Result<W> {
         let _timer = animathio_core::timing::Timer::new("encode-flush-mux");
         // Encode the last submitted frame, whose conversion may still be running.
         while let Some(planes) = self.convert.take()? {
@@ -390,16 +396,12 @@ impl Mp4Encoder {
         for packet in &packets {
             self.write_video_packet(packet)?;
         }
-        let cursor = if self.faststart {
-            self.mux
-                .finish_faststart()
-                .map_err(|e| MediaError::Decode(e.to_string()))?
+        if self.faststart {
+            self.mux.finish_faststart()
         } else {
-            self.mux
-                .finish()
-                .map_err(|e| MediaError::Decode(e.to_string()))?
-        };
-        Ok(cursor.into_inner())
+            self.mux.finish()
+        }
+        .map_err(mux_error)
     }
 
     fn encode_audio_frame(&mut self, chunk: &[f32], channels: usize) -> Result<()> {
@@ -418,17 +420,7 @@ impl Mp4Encoder {
         Ok(())
     }
 
-    fn account_packet(&mut self, bytes: usize) -> Result<()> {
-        self.encoded_bytes = self
-            .encoded_bytes
-            .checked_add(bytes)
-            .filter(|n| *n <= crate::limits::MAX_INPUT_BYTES)
-            .ok_or_else(crate::limits::invalid)?;
-        Ok(())
-    }
-
     fn write_video_packet(&mut self, packet: &Packet) -> Result<()> {
-        self.account_packet(packet.data.len())?;
         self.mux
             .write_sample(
                 self.video_track,
@@ -439,11 +431,10 @@ impl Mp4Encoder {
                     is_sync: packet.keyframe,
                 },
             )
-            .map_err(|e| MediaError::Decode(e.to_string()))
+            .map_err(mux_error)
     }
 
     fn write_audio_access_unit(&mut self, au: &[u8]) -> Result<()> {
-        self.account_packet(au.len())?;
         let Some(track) = self.audio_track else {
             return Ok(());
         };
@@ -457,7 +448,15 @@ impl Mp4Encoder {
                     is_sync: true,
                 },
             )
-            .map_err(|e| MediaError::Decode(e.to_string()))
+            .map_err(mux_error)
+    }
+}
+
+/// A muxer failure; writing the file (a full disk) stays recognisable as an I/O error.
+fn mux_error(error: filmcraft_isobmff::Error) -> MediaError {
+    match error {
+        filmcraft_isobmff::Error::Io(error) => MediaError::Io(error.to_string()),
+        other => MediaError::Format(format!("MP4 muxer: {other}")),
     }
 }
 
@@ -823,6 +822,59 @@ mod tests {
             rgba_to_yuv420_single_into(&rgba, w, h, &mut y, &mut u, &mut v);
             assert_eq!((y, u, v), reference_yuv420(&rgba, w, h), "single {w}x{h}");
         }
+    }
+
+    /// A writer that keeps nothing: only its position and length are real.
+    #[derive(Default)]
+    struct NullFile {
+        pos: u64,
+        len: u64,
+    }
+    impl Write for NullFile {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.pos += buf.len() as u64;
+            self.len = self.len.max(self.pos);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Read for NullFile {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = usize::try_from(self.len - self.pos)
+                .unwrap_or(usize::MAX)
+                .min(buf.len());
+            self.pos += n as u64;
+            Ok(n)
+        }
+    }
+    impl Seek for NullFile {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.pos = match to {
+                std::io::SeekFrom::Start(n) => n,
+                std::io::SeekFrom::End(n) => self.len.checked_add_signed(n).unwrap(),
+                std::io::SeekFrom::Current(n) => self.pos.checked_add_signed(n).unwrap(),
+            };
+            Ok(self.pos)
+        }
+    }
+
+    /// The input limit (256 MiB per imported file) is not an output limit.
+    #[test]
+    fn mp4_output_may_exceed_the_input_limit() {
+        let rate = FrameRate::new(30, 1).expect("30 fps is valid");
+        let config = EncoderConfig::with_audio(
+            VideoConfig::new(32, 32, rate),
+            AudioConfig::new(48_000, 2, 128_000),
+        );
+        let mut encoder = Mp4Encoder::with_writer(config, NullFile::default()).expect("encoder");
+        let packet = vec![0; 1 << 20];
+        for _ in 0..300 {
+            encoder.write_audio_access_unit(&packet).expect("packet");
+        }
+        let file = encoder.finish_writer().expect("finish");
+        assert!(file.len > crate::limits::MAX_INPUT_BYTES as u64);
     }
 
     #[test]

@@ -73,6 +73,11 @@ impl AtomicOutput {
         &self.target
     }
 
+    /// The temporary file, for a writer that seeks.
+    pub(crate) fn file_mut(&mut self) -> &mut fs::File {
+        self.temp.as_file_mut()
+    }
+
     /// Append bytes to the temporary file.
     pub fn write_all(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.temp.as_file_mut().write_all(bytes)?;

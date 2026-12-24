@@ -27,6 +27,7 @@
 //! The one-byte count caps a file at [`MAX_CHAPTERS`] chapters; the first ones win.
 
 use animathio_core::{Marker, TICKS_PER_SECOND, TimeRange};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 /// Most chapters a `chpl` box can hold (its count is one byte).
@@ -58,6 +59,9 @@ pub enum ChapterError {
         /// The signed change of `moov`'s size.
         delta: i64,
     },
+    /// The file could not be read or written.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
 /// A chapter as `chpl` stores it.
@@ -223,6 +227,73 @@ pub fn embed_chapters(
     inject_chpl(mp4, &build_chpl(&chapters))
 }
 
+/// [`embed_chapters`] for the muxer's finished file: only `moov` is read into memory, and
+/// everything behind it moves up in place, so the size of the video does not matter.
+pub(crate) fn embed_chapters_in(
+    file: &mut (impl Read + Write + Seek),
+    markers: &[Marker],
+    range: TimeRange,
+) -> Result<(), ChapterError> {
+    let chapters = chapters_from_markers(markers, range);
+    if chapters.is_empty() {
+        return Ok(());
+    }
+    let end = file.seek(SeekFrom::End(0))?;
+    let mut pos = 0;
+    let (start, len) = loop {
+        if pos >= end {
+            return Err(ChapterError::NoMoov);
+        }
+        file.seek(SeekFrom::Start(pos))?;
+        let mut head = [0; 8];
+        file.read_exact(&mut head)?;
+        let size = match u32::from_be_bytes([head[0], head[1], head[2], head[3]]) {
+            0 => end - pos,
+            1 => {
+                let mut large = [0; 8];
+                file.read_exact(&mut large)?;
+                u64::from_be_bytes(large)
+            }
+            small => u64::from(small),
+        };
+        if size < 8 || size > end - pos {
+            return Err(ChapterError::Malformed("box size outside its parent"));
+        }
+        if &head[4..] == b"moov" {
+            break (pos, size);
+        }
+        pos += size;
+    };
+    let mut moov = vec![
+        0;
+        usize::try_from(len)
+            .map_err(|_| ChapterError::Malformed("box size exceeds memory"))?
+    ];
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut moov)?;
+    let moov = rebuild_moov(&moov, start, &build_chpl(&chapters))?;
+    let growth = (moov.len() as u64)
+        .checked_sub(len)
+        .ok_or(ChapterError::Malformed("the file already has chapters"))?;
+    // Back to front, so nothing is overwritten before it moved.
+    let mut buffer = vec![0; 1 << 20];
+    let mut cur = end;
+    while cur > start + len {
+        let chunk = usize::try_from(cur - (start + len))
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        cur -= chunk as u64;
+        file.seek(SeekFrom::Start(cur))?;
+        file.read_exact(&mut buffer[..chunk])?;
+        file.seek(SeekFrom::Start(cur + growth))?;
+        file.write_all(&buffer[..chunk])?;
+    }
+    file.seek(SeekFrom::Start(start))?;
+    file.write_all(&moov)?;
+    file.flush()?;
+    Ok(())
+}
+
 /// Put `chpl` (a complete box) into `moov/udta` and repair the chunk offsets.
 fn inject_chpl(mut mp4: Vec<u8>, chpl: &[u8]) -> Result<Vec<u8>, ChapterError> {
     let top = read_boxes(&mp4, 0..mp4.len())?;
@@ -238,24 +309,34 @@ fn inject_chpl(mut mp4: Vec<u8>, chpl: &[u8]) -> Result<Vec<u8>, ChapterError> {
         .iter()
         .find(|b| &b.kind == b"moov")
         .ok_or(ChapterError::NoMoov)?;
+    let new_moov = rebuild_moov(&mp4[moov.start..moov.end], moov.start as u64, chpl)?;
+    mp4.splice(moov.start..moov.end, new_moov);
+    Ok(mp4)
+}
 
+/// `old` (a complete `moov` box that starts at `start` in its file) with `chpl` in its
+/// `udta` and the chunk offsets behind it moved by the size change.
+fn rebuild_moov(old: &[u8], start: u64, chpl: &[u8]) -> Result<Vec<u8>, ChapterError> {
+    let moov = *read_boxes(old, 0..old.len())?
+        .first()
+        .ok_or(ChapterError::NoMoov)?;
     // New moov payload: every child verbatim, except that udta gains the chpl.
-    let mut payload = Vec::with_capacity(moov.end - moov.start + chpl.len());
+    let mut payload = Vec::with_capacity(old.len() + chpl.len());
     let mut had_udta = false;
-    for child in read_boxes(&mp4, moov.payload())? {
+    for child in read_boxes(old, moov.payload())? {
         if &child.kind == b"udta" && !had_udta {
             had_udta = true;
             let mut udta = Vec::new();
-            for entry in read_udta(&mp4, &child)? {
+            for entry in read_udta(old, &child)? {
                 if &entry.kind != b"chpl" {
-                    udta.extend_from_slice(&mp4[entry.start..entry.end]);
+                    udta.extend_from_slice(&old[entry.start..entry.end]);
                 }
             }
             udta.extend_from_slice(chpl);
             payload.extend(box_header(*b"udta", udta.len(), child.header == 16));
             payload.extend(udta);
         } else {
-            payload.extend_from_slice(&mp4[child.start..child.end]);
+            payload.extend_from_slice(&old[child.start..child.end]);
         }
     }
     if !had_udta {
@@ -266,11 +347,10 @@ fn inject_chpl(mut mp4: Vec<u8>, chpl: &[u8]) -> Result<Vec<u8>, ChapterError> {
     new_moov.extend(payload);
 
     let delta = i64::try_from(new_moov.len())
-        .and_then(|new| i64::try_from(moov.end - moov.start).map(|old| new - old))
+        .and_then(|new| i64::try_from(old.len()).map(|old| new - old))
         .map_err(|_| ChapterError::Malformed("moov exceeds the supported size"))?;
-    shift_chunk_offsets(&mut new_moov, moov.end as u64, delta)?;
-    mp4.splice(moov.start..moov.end, new_moov);
-    Ok(mp4)
+    shift_chunk_offsets(&mut new_moov, start + old.len() as u64, delta)?;
+    Ok(new_moov)
 }
 
 /// The boxes inside a `udta`. `QuickTime` may end the box with four zero bytes; those
@@ -772,6 +852,18 @@ mod tests {
                 .all(|c| c.title.len() <= 255 && c.title.chars().all(|ch| ch == 'é'))
         );
         assert_eq!(chapters[0].title.len(), 254);
+    }
+
+    #[test]
+    fn embedding_in_a_file_matches_embedding_in_memory() {
+        let (file, _) = faststart_file(&[]);
+        let markers = [marker(1, 0.0, "one"), marker(2, 1.0, "two")];
+        let range = TimeRange::new(Time(0), Time(TICKS_PER_SECOND * 2)).unwrap();
+        let expected = embed_chapters(file.clone(), &markers, range).unwrap();
+        assert_ne!(expected, file);
+        let mut output = std::io::Cursor::new(file);
+        embed_chapters_in(&mut output, &markers, range).unwrap();
+        assert_eq!(output.into_inner(), expected);
     }
 
     #[test]

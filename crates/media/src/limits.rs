@@ -1,7 +1,8 @@
 //! Resource bounds checked before codec work and before host-side allocations.
 use crate::{MediaError, Result};
 
-/// Maximum encoded bytes accepted for one asset (256 MiB).
+/// Maximum encoded bytes accepted for one input asset (256 MiB). It bounds what an untrusted
+/// file can make the demuxers hold and has nothing to do with the size of an export.
 pub const MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
 /// Maximum width or height accepted from media.
 pub const MAX_DIMENSION: u32 = 8192;
@@ -60,7 +61,14 @@ pub(crate) fn audio(rate: u32, channels: usize, frames: usize) -> Result<()> {
 }
 
 pub(crate) fn input(bytes: &[u8]) -> Result<()> {
-    if bytes.len() > MAX_INPUT_BYTES || bytes.len() < 8 {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(MediaError::Invalid(format!(
+            "the file is {} MiB, over the {} MiB limit for one video file",
+            bytes.len().div_ceil(1 << 20),
+            MAX_INPUT_BYTES >> 20
+        )));
+    }
+    if bytes.len() < 8 {
         return Err(invalid());
     }
     // Bound MP4/MOV's expanded sample tables *before* the demuxer allocates them.

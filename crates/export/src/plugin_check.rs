@@ -1,5 +1,6 @@
 //! Export must never bake placeholder boxes into a video: a plugin clip that was not
-//! resolved to a scene, or that resolved to an error, fails the export instead.
+//! resolved to a scene, a clip that resolved to an error and a stored error clip fail the
+//! export instead. (Video frames are checked by `render_strict` as they decode.)
 
 use animathio_core::{ClipId, ClipKind, Scene};
 
@@ -17,7 +18,8 @@ pub(crate) fn pending_plugins(scene: &Scene) -> Vec<(ClipId, String)> {
         .collect()
 }
 
-/// Fail if any of the `pending` plugin clips is still unresolved or errored in `resolved`.
+/// Fail if any of the `pending` plugin clips is still unresolved or errored in `resolved`, or
+/// if the project itself has an error clip there (an import whose image was missing).
 pub(crate) fn check_resolved(pending: &[(ClipId, String)], resolved: &Scene) -> Result<(), Error> {
     for (id, plugin) in pending {
         let Some(clip) = resolved.clips.iter().find(|clip| clip.id == *id) else {
@@ -37,6 +39,14 @@ pub(crate) fn check_resolved(pending: &[(ClipId, String)], resolved: &Scene) -> 
             plugin: plugin.clone(),
             message,
         });
+    }
+    for clip in &resolved.clips {
+        if let ClipKind::Error(message) = &clip.kind {
+            return Err(Error::Clip {
+                clip: clip.id.0,
+                message: message.clone(),
+            });
+        }
     }
     Ok(())
 }
