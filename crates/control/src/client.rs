@@ -129,17 +129,16 @@ impl ReconnectingClient {
 
 impl ControlHandler for ReconnectingClient {
     fn handle(&mut self, call: Call) -> Result<Value, ControlError> {
-        let client = match &mut self.client {
-            Some(client) => client,
-            None => {
-                let client = ControlClient::connect(&self.spec).map_err(|error| {
-                    ControlError::Other(format!(
-                        "the editor is not running with its control socket ({error}); start it \
-                         with `animathio --control` and call again"
-                    ))
-                })?;
-                self.client.insert(client)
-            }
+        let client = if let Some(client) = &mut self.client {
+            client
+        } else {
+            let client = ControlClient::connect(&self.spec).map_err(|error| {
+                ControlError::Other(format!(
+                    "the editor is not running with its control socket ({error}); start it \
+                     with `animathio --control` and call again"
+                ))
+            })?;
+            self.client.insert(client)
         };
         let result = client.call(call);
         if !client.lost {
