@@ -2,7 +2,12 @@
 //! Blender nor manim. The fakes parse the real command lines the bridge builds and
 //! write PNG frames where the real programs would.
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    fs,
+    io::Write as _,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use animathio_control::{Call, ControlHandler, HeadlessHandler};
 use animathio_core::ParamValue;
@@ -18,9 +23,22 @@ fn write_fixture(path: &Path) {
     image.save(path).unwrap();
 }
 
+/// Write an executable script through a child process.
+///
+/// Writing it here would race with the other tests: a renderer they spawn at that moment
+/// briefly inherits the open write descriptor, and starting the script then fails with
+/// `ETXTBSY` ("text file busy"). Only the child ever holds this one.
 fn executable(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    write!(stdin, "#!/bin/sh\n{body}").unwrap();
+    drop(stdin);
+    assert!(writer.wait().unwrap().success());
 }
 
 /// Fake `blender`: honours `-o .../frame_####`, `-s`/`-e` and `-f`, prints the marker.
