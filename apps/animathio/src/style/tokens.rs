@@ -75,13 +75,19 @@ pub mod color {
     pub const VIEWER_SHADOW: u32 = 0x000000;
 
     // Retired (2.2) tokens, kept as aliases so surface PRs still compile.
-    #[deprecated = "the viewer stage is color::STAGE (2.3)"]
+    #[deprecated(since = "2.3.0", note = "the viewer stage is color::STAGE (2.3)")]
     pub const VIEWER_STAGE: u32 = STAGE;
-    #[deprecated = "the violet-to-cyan gradient is retired; use color::ACCENT"]
+    #[deprecated(
+        since = "2.3.0",
+        note = "the violet-to-cyan gradient is retired; use color::ACCENT"
+    )]
     pub const ACCENT_FROM: u32 = ACCENT;
-    #[deprecated = "the violet-to-cyan gradient is retired; use color::ACCENT"]
+    #[deprecated(
+        since = "2.3.0",
+        note = "the violet-to-cyan gradient is retired; use color::ACCENT"
+    )]
     pub const ACCENT_TO: u32 = ACCENT;
-    #[deprecated = "snapping uses color::ACCENT"]
+    #[deprecated(since = "2.3.0", note = "snapping uses color::ACCENT")]
     pub const SNAP: u32 = ACCENT;
 }
 
@@ -106,7 +112,10 @@ pub mod radius {
 pub mod space {
     /// Panel inset between docked panels (2.2 value; prefer [`super::gutter`],
     /// which scales with UI scale).
-    #[deprecated = "use style::gutter(), which scales with UI scale"]
+    #[deprecated(
+        since = "2.3.0",
+        note = "use style::gutter(), which scales with UI scale"
+    )]
     pub const GUTTER: f32 = 6.0;
     pub const XS: f32 = 4.0;
     pub const SM: f32 = 8.0;
@@ -205,13 +214,16 @@ pub mod type_size {
     pub const TIMECODE: Rems = Rems(0.933);
 
     // 2.2 names, kept as aliases so surface PRs still compile.
-    #[deprecated = "use type_size::LABEL (same value)"]
+    #[deprecated(since = "2.3.0", note = "use type_size::LABEL (same value)")]
     pub const XS: Rems = LABEL;
-    #[deprecated = "use type_size::BODY (was 0.933)"]
+    #[deprecated(since = "2.3.0", note = "use type_size::BODY (was 0.933)")]
     pub const SM: Rems = BODY;
-    #[deprecated = "use type_size::TITLE (was 1.333)"]
+    #[deprecated(since = "2.3.0", note = "use type_size::TITLE (was 1.333)")]
     pub const LG: Rems = TITLE;
-    #[deprecated = "use a Role (see docs/design.md Type); 1rem has no role"]
+    #[deprecated(
+        since = "2.3.0",
+        note = "use a Role (see docs/design.md Type); 1rem has no role"
+    )]
     pub const BASE: Rems = Rems(1.0);
 }
 

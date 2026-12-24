@@ -51,6 +51,7 @@ Automation is configured in `renovate.json`, `release-plz.toml` and `.github/wor
 
 - **Renovate** (`renovate.json`) targets `baseBranchPatterns: ["main"]` (Renovate's current name for what was formerly `baseBranches`). Patch/minor/security updates are grouped and auto-merged once CI passes (GitHub auto-merge); majors are never auto-merged and get a `needs-human` label. Minor bumps of 0.x crates (breaking under Cargo semver) and the GPUI stack (`gpui`, `gpui_platform`, `gpui-base`, `gpui-component`, `gpui-kit-assets`) get their own groups and are treated like majors. The wasmtime crates pin each other exactly, so their patch/minor bumps share one `wasmtime` group. Lockfile maintenance runs weekly and vulnerability alerts are on. GitHub Actions are pinned by digest.
   - **Manual step:** the GitHub **Renovate** app must be enabled for the repo (an agent cannot enable it). Renovate reads config from the default branch (`main`). Auto-merge needs "Allow auto-merge" enabled in the repo settings and CI as a required status check.
+- **Rust version** (`rust-toolchain.toml`): CI and the installer builds use the pinned version, so a new Rust release cannot turn a tested commit red. Renovate proposes the update as its own PR, which merges only when CI is green. The Flatpak build uses the Freedesktop SDK's Rust instead.
 - **No Dependabot.** Do not add `.github/dependabot.yml`; Renovate covers it.
 - **release-plz** (`release-plz.toml` + `.github/workflows/release-plz.yml`) opens a release PR (version bump + git-cliff changelog) on pushes to `main`; merging it tags `v{{version}}` and creates the GitHub release (the `v2.0.0` baseline was tagged by hand at the swap). crates.io publishing stays off.
   - **Workspace changelog:** the pinned release-plz 0.4.3 only collects `changelog_include` histories from release-enabled packages that are publishable or in git-only mode. Keep workspace `git_only = true`, `git_tag_name = "v{{ version }}"` and `changelog_update = false`; the CLI overrides changelog updates and includes every other workspace member. Keep internal `git_tag_enable`/`git_release_enable` false, and do not set their `release = false` (it excludes their histories). Add new workspace members to the CLI include list, plus a `[[package]]` block with `git_only = false` until a `v2.*` tag contains them (0.4.3 fails with "cannot find package" when a git-only member is missing from the previous tag); remove that block after the release that first ships the crate. `cliff.toml` still filters non-user-facing commits.
@@ -138,7 +139,7 @@ tests never open a window on the desktop, so they do not go through `scripts/vir
 
 ## Commands
 
-The workspace uses stable Rust, edition 2024. Standalone `spikes/` projects are excluded.
+The workspace uses the stable Rust version pinned in `rust-toolchain.toml` (rustup installs it on first use), edition 2024. Standalone `spikes/` projects are excluded.
 Run from the repository root (the resource limits protect other work on shared machines):
 
 ```bash

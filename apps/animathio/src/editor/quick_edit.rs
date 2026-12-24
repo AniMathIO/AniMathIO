@@ -56,7 +56,7 @@ impl Editor {
         let started = self.quick_edit_flash?;
         let elapsed = started.elapsed().as_secs_f32();
         let total = QUICK_EDIT_FLASH_MS as f32 / 1000.;
-        (elapsed < total).then(|| elapsed / total)
+        (elapsed < total).then_some(elapsed / total)
     }
 
     /// The Quick edit section for the selected clip: its kind's most-used
