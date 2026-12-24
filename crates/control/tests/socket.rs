@@ -3,7 +3,7 @@
 
 use animathio_control::{
     Call, ControlClient, ControlError, ControlHandler, ControlServer, HeadlessHandler,
-    ProjectState, ReconnectingClient, RenderFrameParams, RenderFrameResult, SocketSpec, from_value,
+    ProjectState, RenderFrameParams, RenderFrameResult, SocketSpec, from_value,
 };
 use animathio_core::{Command, Time, Track, TrackId};
 
@@ -288,7 +288,7 @@ fn a_client_finds_the_restarted_editor() {
         },
     };
     let running = start();
-    let mut client = ReconnectingClient::connect(spec.clone()).unwrap();
+    let mut client = animathio_control::ReconnectingClient::connect(spec.clone()).unwrap();
     client.handle(add(1)).unwrap();
     drop(running);
 
