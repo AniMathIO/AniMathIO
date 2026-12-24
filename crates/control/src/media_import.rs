@@ -733,7 +733,7 @@ pub fn prepare_sequence_import_cached(
 mod tests {
     use super::split_png_pattern;
     use crate::{Call, ControlError, ControlHandler, HeadlessHandler, MediaAddSequenceParams};
-    use animathio_core::{ClipId, FrameRate, ParamValue};
+    use animathio_core::{ClipId, ClipKind, FrameRate, ParamValue, TICKS_PER_SECOND};
     use animathio_media::{MediaBackend, MediaKind};
 
     fn write_png(path: &std::path::Path, rgba: [u8; 4]) {
