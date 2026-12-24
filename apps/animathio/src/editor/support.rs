@@ -2099,7 +2099,7 @@ pub(super) fn autosave_path(path: &Path) -> PathBuf {
 /// may read it, or this one once the disk has room again.
 pub(super) fn set_autosave_aside(project: &Path) -> Option<PathBuf> {
     let autosave = autosave_path(project);
-    let kept = (1_u32..)
+    let kept = (1..=u32::MAX)
         .map(|n| {
             let mut name = autosave.as_os_str().to_owned();
             name.push(format!(".{n}"));
