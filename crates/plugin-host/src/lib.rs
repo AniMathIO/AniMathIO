@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::hash::BuildHasher;
 use std::io;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,7 +12,6 @@ use std::time::Duration;
 use animathio_core::{ClipKind, Scene as CoreScene, SceneClip, VectorScene};
 use animathio_plugin_api::{InspectorSchema, PluginKind, PluginManifestToml, PluginPackage};
 use animathio_typeset::{MathMode, TypesetEngine, TypesetResult, TypesetVerb};
-use lru::LruCache;
 use thiserror::Error;
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
@@ -117,8 +115,10 @@ mod discovery;
 mod effect_params;
 mod effects;
 mod importers;
+mod no_wait;
 mod presets;
 mod raster;
+mod scene_cache;
 mod text_layout;
 #[cfg(windows)]
 #[doc(hidden)]
@@ -916,7 +916,8 @@ pub struct PluginHost {
     limits: SandboxLimits,
     font_data: Arc<[u8]>,
     typeset: Arc<TypesetEngine>,
-    output_cache: LruCache<[u8; 32], VectorScene>,
+    /// Scenes rendered by vector plugins, bounded by entries and memory.
+    output_cache: scene_cache::SceneCache,
     /// Frames rendered by raster-source plugins, bounded by entries and pixel bytes, plus
     /// one dedicated slot that retains a single oversized frame up to a hard ceiling.
     raster_cache: raster::RasterCache,
@@ -990,6 +991,7 @@ impl PluginHost {
         let mut linker: Linker<HostState> = Linker::new(&engine);
 
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
+        no_wait::add_to_linker(&mut linker)?;
         SourcePlugin::add_to_linker::<HostState, HasSelf<HostState>>(&mut linker, |s| s)?;
         importer_world::animathio::plugin::import_files::add_to_linker::<
             HostState,
@@ -1011,7 +1013,7 @@ impl PluginHost {
             TypesetEngine::new().map_err(|e| HostError::CompilationFailed(e.to_string()))?,
         );
         let disk_cache = ComponentDiskCache::new(cache_dir);
-        let output_cache = LruCache::new(NonZeroUsize::new(512).unwrap());
+        let output_cache = scene_cache::SceneCache::new();
         let epoch_ticker = Arc::new(EpochTicker::start(engine.clone(), EPOCH_TICK_INTERVAL));
         let linker = Arc::new(linker);
         let audio_effects = Arc::new(audio::AudioRuntime::new(
@@ -1074,7 +1076,7 @@ impl PluginHost {
             typeset: Arc::clone(&self.typeset),
             // Same output-cache capacity as `PluginHost::new`; the raster cache
             // sizes come from the shared `raster::RASTER_CACHE_*` constants.
-            output_cache: LruCache::new(NonZeroUsize::new(512).unwrap()),
+            output_cache: scene_cache::SceneCache::new(),
             raster_cache: raster::RasterCache::new(
                 raster::RASTER_CACHE_ENTRIES,
                 raster::RASTER_CACHE_BYTES,
@@ -1927,7 +1929,29 @@ fn render_vector_source(
     scene
         .validate()
         .map_err(|e| HostError::InvalidOutput(e.to_string()))?;
+    check_text_length(&scene)?;
     Ok(scene)
+}
+
+/// Most text one scene may draw. The host lays the text out after the call, outside the
+/// plugin's time limit.
+const MAX_SCENE_TEXT_BYTES: usize = 1024 * 1024;
+
+fn check_text_length(scene: &VectorScene) -> Result<(), HostError> {
+    let bytes: usize = scene
+        .elements
+        .iter()
+        .map(|element| match element {
+            VectorElement::TextRun(text) => text.text.len(),
+            _ => 0,
+        })
+        .sum();
+    if bytes > MAX_SCENE_TEXT_BYTES {
+        return Err(HostError::InvalidOutput(format!(
+            "the scene draws {bytes} bytes of text (maximum {MAX_SCENE_TEXT_BYTES})"
+        )));
+    }
+    Ok(())
 }
 
 /// Which cached plugin output a [`SourceJob`] fills.
