@@ -372,11 +372,9 @@ impl Editor {
                                 .child(path.display().to_string()),
                         )
                         .child(div().text_role(Role::Caption).child(modified))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.open_path(&path, window, cx);
-                            }),
-                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_path(&path, window, cx);
+                        }))
                 }),
         )
     }
