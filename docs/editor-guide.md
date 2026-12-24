@@ -612,7 +612,8 @@ without inserting clips or changing the playhead. An import that would take the 
 media over 4 GiB (image sequences not counted) is refused, because such a project could not be
 opened again everywhere; a project that already is larger still opens in the editor. Files that cannot be imported are named in
 the error message together with the accepted formats (PNG, JPEG, WebP, BMP; WAV, MP3, FLAC, AAC,
-M4A, OGG; MP4, MOV, MKV, WebM); the other files in the same selection still import. Drag a library card onto a timeline
+M4A, OGG; MP4, MOV, MKV, WebM); the other files in the same selection still import. An MP4, MOV, MKV or WebM
+file without a picture is imported as audio. Drag a library card onto a timeline
 track to place it, or add it at the playhead with its + button, a double-click or Enter; a single click only selects the card. Use **Add track** in the timeline
 header to create an empty foreground layer at the top; adding a track is undoable.
 Foreground visual tracks appear above background tracks, with audio-only tracks below.

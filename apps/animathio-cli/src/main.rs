@@ -936,6 +936,10 @@ fn import_media(input: &Path, output: &Path) -> Result<()> {
     let mut project = Project::default();
     let range = TimeRange::new(Time(0), info.duration)?;
     let has_video = info.video.is_some();
+    let mut media_type = animathio_control::media_type_of(&name);
+    if !has_video && media_type.starts_with("video/") {
+        media_type = animathio_control::audio_only_media_type(media_type);
+    }
     let mut clip = Clip::new(
         ClipId(1),
         if has_video {
@@ -957,7 +961,7 @@ fn import_media(input: &Path, output: &Path) -> Result<()> {
             id: id.clone(),
             asset: Asset {
                 name,
-                media_type: animathio_control::media_type_of(&input.to_string_lossy()).into(),
+                media_type: media_type.into(),
             },
         },
         Command::AddTrack {

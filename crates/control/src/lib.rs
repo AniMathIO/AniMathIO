@@ -117,7 +117,7 @@ pub use method::{
     AssetInfo, Call, ClipAdded, ClipInfo, ExportParams, GraphAddParams, ImportManimParams,
     ImportManimResult, ImportV1Result, MathAddParams, MediaAddSequenceParams, PlaybackStats,
     ProjectState, RenderFrameParams, RenderFrameResult, RenderStatus, Timeline, TrackInfo,
-    clip_kind_label, media_type_of, timeline_of,
+    audio_only_media_type, clip_kind_label, media_type_of, timeline_of,
 };
 pub use path::{
     ensure_distinct_from_project, project_save_target, read_bounded, read_bounded_canonical,

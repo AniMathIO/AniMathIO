@@ -156,7 +156,7 @@ Times are **milliseconds** unless a tool explicitly specifies integer ticks (`se
 | `seek` | Move the playhead to a timeline time | `time_ms` |
 | `set_playing` | Start or pause timeline playback | `playing` (`bool`) |
 | `set_selection` | Replace the live editor's clip selection and inspector focus | `clips` (clip ids; empty clears), optional `primary` (must be one of `clips`); every id must exist |
-| `save_project` | Save the project to `.amio` or `project.json` | Optional `path` (`.amio` or `.json`; omitted overwrites the current file), `overwrite` (replace another existing file) |
+| `save_project` | Save the project to `.amio` or `project.json` | Optional `path` (`.amio` or `.json`; omitted overwrites the current file; an open editor saves new files as `.amio` only), `overwrite` (replace another existing file) |
 | `open_project` | Load a `.amio` archive or `project.json` file, replacing the project and clearing undo history | `path` (must be an existing regular file) |
 | `render_frame` | Render one frame to PNG (returns inline PNG image block + JSON metadata, or writes `output`) | Optional `frame`, `time_ms`, `width`, `height`, `output` path (`.png`), `overwrite` |
 | `render_status` | Read the live editor's preview render/presentation status and playback statistics | No parameters; requires a connected editor (headless reports an error) |
@@ -399,7 +399,7 @@ A closed editor bridge or dropped reply channel returns **-32004** immediately w
 | --- | --- | --- |
 | `project.get` | — | `ProjectState` (project, path, playhead, playing) |
 | `project.open` | `{ path }` | — |
-| `project.save` | `{ path?, overwrite? }` | saved path; without `path` the project's own file is written. Another `path` must end in `.amio` or `.json`, and an existing file there is refused unless `overwrite` is true |
+| `project.save` | `{ path?, overwrite? }` | saved path; without `path` the project's own file is written. Another `path` must end in `.amio` or, without an open editor, `.json`, and an existing file there is refused unless `overwrite` is true |
 | `command.apply` | `{ command }` | — (applied through the shared history) |
 | `history.undo` | — | whether an edit was undone |
 | `history.redo` | — | whether an edit was redone |

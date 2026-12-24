@@ -1791,21 +1791,37 @@ fn split_at_commands(project: &Project, times: &[Time]) -> Result<Vec<Command>, 
             }
         }
     }
-    // As in a single split, a companion lying wholly after a cut goes with the right half.
-    // Pushed last: the splits above look their group up on the clip.
-    for clip in project.tracks.iter().flat_map(|t| t.clips.values()) {
-        if let Some(group) = clip.link_group
-            && let Some((_, right)) = right_groups
+    commands.extend(relink_right_companions(project, &right_groups, |_| true));
+    Ok(commands)
+}
+
+/// As in a single split, a companion lying wholly after a cut goes with the right half.
+/// `right_groups` maps a cut linked group and the cut's time to the group of its right
+/// halves; `kept` leaves out clips the edit removes. Push the result after the splits,
+/// which look their group up on the clip. A companion on a locked track is not cut, so it
+/// keeps its link instead of making the lock refuse the whole edit.
+fn relink_right_companions(
+    project: &Project,
+    right_groups: &std::collections::BTreeMap<(ClipId, Time), ClipId>,
+    kept: impl Fn(&Clip) -> bool,
+) -> Vec<Command> {
+    project
+        .tracks
+        .iter()
+        .filter(|track| !track.locked)
+        .flat_map(|track| track.clips.values())
+        .filter(|clip| kept(clip))
+        .filter_map(|clip| {
+            let group = clip.link_group?;
+            let (_, right) = right_groups
                 .range((group, Time(i64::MIN))..=(group, clip.range.start))
-                .next_back()
-        {
-            commands.push(Command::SetClipLink {
+                .next_back()?;
+            Some(Command::SetClipLink {
                 id: clip.id,
                 group: Some(*right),
-            });
-        }
-    }
-    Ok(commands)
+            })
+        })
+        .collect()
 }
 
 /// The part of `clip` from timeline time `at` on, as clip `id`: the source offset
@@ -1889,6 +1905,8 @@ fn remove_range_commands(
     let shift = |t: i64| if ripple { t - length } else { t };
     let mut next = next_clip_id(project)?;
     let mut commands = Vec::new();
+    // As in `split_at_commands`: the group of the right halves of a linked group.
+    let mut right_groups = std::collections::BTreeMap::new();
     for track in &project.tracks {
         if tracks.is_some_and(|ids| !ids.contains(&track.id)) {
             continue;
@@ -1931,6 +1949,9 @@ fn remove_range_commands(
                     next = next
                         .checked_add(1)
                         .ok_or_else(|| invalid("clip id overflow"))?;
+                    if let Some(group) = clip.link_group {
+                        right_groups.entry((group, range.start)).or_insert(right_id);
+                    }
                     commands.push(Command::SplitClip {
                         id: clip.id,
                         right_id,
@@ -1948,6 +1969,9 @@ fn remove_range_commands(
             }
         }
     }
+    commands.extend(relink_right_companions(project, &right_groups, |clip| {
+        clip.range.end > range.end
+    }));
     if ripple
         && tracks.is_none_or(|ids| project.tracks.iter().all(|t| ids.contains(&t.id)))
         && project.duration.0 > cut_start

@@ -735,6 +735,17 @@ pub fn media_type_of(name: &str) -> &'static str {
     }
 }
 
+/// The media type of a video container (`.mp4`, `.webm`, ...) that turned out to hold only
+/// sound. The asset's type decides which kind of clip the library places.
+#[must_use]
+pub fn audio_only_media_type(video_type: &str) -> &'static str {
+    match video_type {
+        "video/webm" => "audio/webm",
+        "video/x-matroska" => "audio/x-matroska",
+        _ => "audio/mp4",
+    }
+}
+
 /// Human-readable kind label for a clip source.
 #[must_use]
 pub fn clip_kind_label(kind: &animathio_core::ClipKind) -> String {

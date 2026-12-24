@@ -636,6 +636,27 @@ fn import_media_preserves_companion_audio_and_video_only_sources() {
 }
 
 #[test]
+fn import_media_treats_a_video_container_without_a_picture_as_audio() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("voice.mp4");
+    let output = dir.path().join("import.amio");
+    fs::write(
+        &source,
+        include_bytes!("../../../crates/audio/tests/fixtures/opus_stereo.mp4"),
+    )
+    .unwrap();
+    ok(&["import-media", path(&source), "-o", path(&output)]);
+    let bundle = read_amio(File::open(&output).unwrap(), Limits::default()).unwrap();
+    let asset = bundle.project.assets().values().next().unwrap();
+    assert_eq!(asset.media_type, "audio/mp4");
+    let clips = bundle.project.tracks()[0].clips();
+    assert!(matches!(
+        clips.values().next().unwrap().kind,
+        animathio_core::ClipKind::Audio(_)
+    ));
+}
+
+#[test]
 fn markers_list_add_remove_and_beats_errors_without_audio() {
     let dir = tempdir().unwrap();
     let project = dir.path().join("sample.amio");

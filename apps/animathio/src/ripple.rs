@@ -317,8 +317,14 @@ fn trim_tracks(
             Some((c.id, TimeRange::new(c.range.start, end).ok()?))
         })
         .collect::<Option<_>>()?;
-    // Moving a clip moves its companions, also those that start before the cut.
-    let moved_groups: BTreeSet<ClipId> = clips()
+    let slides = |track: &Track| !track.is_locked() || track.id() == own.id();
+    // Moving a clip moves its companions, also those that start before the cut. A clip on a
+    // locked track stays, so it does not pull its companions either.
+    let moved_groups: BTreeSet<ClipId> = project
+        .tracks()
+        .iter()
+        .filter(|track| slides(track))
+        .flat_map(|track| track.clips().values())
         .filter(|c| c.range.start >= from)
         .filter_map(|c| c.link_group)
         .collect();
@@ -336,10 +342,7 @@ fn trim_tracks(
         });
     }
     let skip = BTreeSet::new();
-    for track in project.tracks() {
-        if track.is_locked() && track.id() != own.id() {
-            continue;
-        }
+    for track in project.tracks().iter().filter(|track| slides(track)) {
         commands.extend(slide_track(track, &skip, &fixed, &later)?);
     }
     batch(commands)
@@ -665,6 +668,38 @@ mod tests {
         assert_eq!(
             starts(&after),
             [(1, 0, 7), (2, 0, 5), (3, 7, 17), (4, 5, 17), (5, 17, 27)]
+        );
+    }
+
+    #[test]
+    fn all_tracks_trim_leaves_a_clip_before_the_cut_whose_partner_is_locked() {
+        // Clip 3 lies before the cut; its linked partner 4 lies after it on a locked track.
+        let mut project = project_with(&[
+            (1, &[(1, 10, 20), (2, 20, 30)][..]),
+            (2, &[(3, 5, 8), (5, 20, 30)][..]),
+            (3, &[(4, 25, 35)][..]),
+        ]);
+        crate::selection::tests::link(&mut project, &[3, 4]);
+        lock(&mut project, 3);
+        let command = trim_command(
+            &project,
+            ClipId(1),
+            TrimEdge::Right,
+            Time(16),
+            RippleScope::AllTracks,
+            MarkerRipple::Auto,
+        )
+        .unwrap();
+        let after = run(&mut project, &command);
+        assert_eq!(
+            starts(&after),
+            [
+                (1, 10, 16),
+                (2, 16, 26),
+                (3, 5, 8),
+                (4, 25, 35),
+                (5, 16, 26)
+            ]
         );
     }
 

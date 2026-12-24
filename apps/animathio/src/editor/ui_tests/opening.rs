@@ -161,6 +161,37 @@ fn control_saves_share_the_save_coordinator(cx: &mut TestAppContext) {
     std::fs::remove_file(path).ok();
 }
 
+/// #565: the editor writes `.amio` archives, so a control save refuses a new `.json` file. A
+/// project that already has such a name keeps saving to it.
+#[gpui::test]
+fn a_control_save_refuses_a_new_json_file(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx, Project::default(), BTreeMap::new());
+    let path = config_dir().join("control-save.json");
+    std::fs::remove_file(&path).ok();
+    ui.update(|editor, _, cx| {
+        let save = |path: Option<PathBuf>| animathio_control::Call::ProjectSave {
+            path,
+            overwrite: true,
+        };
+        let error = editor
+            .handle_control_call(save(Some(path.clone())), cx)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("saves projects as .amio"), "{error}");
+        assert!(!path.exists());
+        assert!(editor.path.is_none());
+        assert!(!editor.save_pending);
+
+        write_project(&path, &editor.project, &BTreeMap::new()).unwrap();
+        editor.path = Some(path.clone());
+        editor.handle_control_call(save(None), cx).unwrap();
+        editor
+            .handle_control_call(save(Some(path.clone())), cx)
+            .unwrap();
+    });
+    std::fs::remove_file(path).ok();
+}
+
 /// #418 review round 4: a symlink to a project names the same file as its real path, so an
 /// open through the link and a save to the real path (in either order) refuse each other.
 #[cfg(unix)]
