@@ -275,16 +275,19 @@ pub fn referenced_assets(project: &Project, assets: &AssetMap) -> AssetMap {
 /// Atomically replace a project only after validation and a durable temporary
 /// write. Bytes not referenced by the project's manifest are ignored without
 /// cloning the asset payloads, so callers may pass their full asset cache.
+/// A symbolic link stays a link: its target is replaced.
 pub fn save_amio(
     path: impl AsRef<std::path::Path>,
     project: &Project,
     assets: &AssetMap,
 ) -> Result<(), Error> {
-    save_amio_assets(path.as_ref(), path.as_ref(), project, assets)
+    let path = link_target(path.as_ref())?;
+    save_amio_assets(&path, &path, project, assets)
 }
 
-/// [`save_amio`] for a copy that sits beside the project `original` (an autosave): a new
-/// file gets the permissions of `original`, so the copy of a private project is private.
+/// [`save_amio`] for a copy that sits beside the project `original` (an autosave): it gets
+/// the permissions of `original`, so the copy of a private project is private, and a
+/// symbolic link found at `path`, which the user did not choose, is replaced.
 pub fn save_amio_copy(
     path: impl AsRef<std::path::Path>,
     original: impl AsRef<std::path::Path>,
@@ -321,9 +324,8 @@ fn save_amio_assets(
 /// Atomically replace a JSON project.
 pub fn save_json(path: impl AsRef<std::path::Path>, project: &Project) -> Result<(), Error> {
     project.validate()?;
-    atomic_write(path.as_ref(), path.as_ref(), |file| {
-        write_json(file, project)
-    })
+    let path = link_target(path.as_ref())?;
+    atomic_write(&path, &path, |file| write_json(file, project))
 }
 
 /// Atomically replace one `assets/<id>` file of a JSON project directory, streaming a
@@ -338,20 +340,19 @@ pub fn save_asset(path: impl AsRef<std::path::Path>, bytes: &AssetBytes) -> Resu
     })
 }
 
-/// Replace `path` (the target of a symbolic link, not the link) once `write` succeeded and
-/// the bytes are on disk. The file keeps its permissions; a new one gets those of
-/// `original`, or without that file what the umask allows.
+/// Replace `path` once `write` succeeded and the bytes are on disk. The file gets the
+/// permissions of `like` (`path` itself keeps them), or without that file what the umask
+/// allows.
 fn atomic_write(
     path: &std::path::Path,
-    original: &std::path::Path,
+    like: &std::path::Path,
     write: impl FnOnce(&mut std::fs::File) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let path = &link_target(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    let mut temporary = temporary_in(parent, &[path, original])?;
+    let mut temporary = temporary_in(parent, like)?;
     write(temporary.as_file_mut())?;
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|e| e.error)?;
@@ -378,17 +379,17 @@ fn link_target(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     Err(std::io::Error::other("too many symbolic links"))
 }
 
-/// A temporary file in `parent` with the permissions of the first of `like` that exists,
-/// else those the umask gives a new file (a plain temporary file is private to its owner).
+/// A temporary file in `parent` with the permissions of `like`, else those the umask gives a
+/// new file (a plain temporary file is private to its owner).
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn temporary_in(
     parent: &std::path::Path,
-    like: &[&std::path::Path],
+    like: &std::path::Path,
 ) -> std::io::Result<tempfile::NamedTempFile> {
     #[cfg(unix)]
     {
         use std::{fs::Permissions, os::unix::fs::PermissionsExt as _};
-        let Some(existing) = like.iter().find_map(|path| std::fs::metadata(path).ok()) else {
+        let Ok(existing) = std::fs::metadata(like) else {
             return tempfile::Builder::new()
                 .permissions(Permissions::from_mode(0o666))
                 .tempfile_in(parent);
@@ -704,6 +705,12 @@ mod atomic_tests {
         let copy = dir.path().join("project.amio.autosave");
         save_amio_copy(&copy, &path, &Project::default(), &AssetMap::new()).unwrap();
         assert_eq!(mode(&copy), 0o600);
+        // It replaces a link in its place instead of writing where that leads.
+        std::fs::remove_file(&copy).unwrap();
+        symlink(&plain, &copy).unwrap();
+        save_amio_copy(&copy, &path, &Project::default(), &AssetMap::new()).unwrap();
+        assert!(!copy.is_symlink());
+        assert_eq!(std::fs::read(&plain).unwrap(), b"");
 
         // A link stays a link and its target gets the bytes, also through a second link.
         std::fs::create_dir(dir.path().join("synced")).unwrap();
