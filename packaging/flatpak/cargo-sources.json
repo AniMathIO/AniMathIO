@@ -119,6 +119,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/adler32furious/adler32furious-0.1.2.crate",
+        "sha256": "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc",
+        "dest": "cargo/vendor/adler32furious-0.1.2"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc\", \"files\": {}}",
+        "dest": "cargo/vendor/adler32furious-0.1.2",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/aes/aes-0.9.4.crate",
         "sha256": "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1",
         "dest": "cargo/vendor/aes-0.9.4"
@@ -3668,14 +3681,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/flate2/flate2-1.1.11.crate",
-        "sha256": "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4",
-        "dest": "cargo/vendor/flate2-1.1.11"
+        "url": "https://static.crates.io/crates/flate2/flate2-1.2.0.crate",
+        "sha256": "975a0ab832310b6b56696e262b2e54af2f39ef6bdf51a5b82a2f559d5e3986c7",
+        "dest": "cargo/vendor/flate2-1.2.0"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4\", \"files\": {}}",
-        "dest": "cargo/vendor/flate2-1.1.11",
+        "contents": "{\"package\": \"975a0ab832310b6b56696e262b2e54af2f39ef6bdf51a5b82a2f559d5e3986c7\", \"files\": {}}",
+        "dest": "cargo/vendor/flate2-1.2.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -10441,6 +10454,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/sirocco/sirocco-0.4.3.crate",
+        "sha256": "fe0bb60b4d32f2b470fe03345e9595395ea33f6ae1e41d2b2d83a8d7efe03fab",
+        "dest": "cargo/vendor/sirocco-0.4.3"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"fe0bb60b4d32f2b470fe03345e9595395ea33f6ae1e41d2b2d83a8d7efe03fab\", \"files\": {}}",
+        "dest": "cargo/vendor/sirocco-0.4.3",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/skrifa/skrifa-0.40.0.crate",
         "sha256": "7fbdfe3d2475fbd7ddd1f3e5cf8288a30eb3e5f95832829570cd88115a7434ac",
         "dest": "cargo/vendor/skrifa-0.40.0"
@@ -11650,14 +11676,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/tokio/tokio-1.55.0.crate",
-        "sha256": "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e",
-        "dest": "cargo/vendor/tokio-1.55.0"
+        "url": "https://static.crates.io/crates/tokio/tokio-1.55.1.crate",
+        "sha256": "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec",
+        "dest": "cargo/vendor/tokio-1.55.1"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e\", \"files\": {}}",
-        "dest": "cargo/vendor/tokio-1.55.0",
+        "contents": "{\"package\": \"a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec\", \"files\": {}}",
+        "dest": "cargo/vendor/tokio-1.55.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -15623,6 +15649,19 @@
         "type": "inline",
         "contents": "{\"package\": \"bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3\", \"files\": {}}",
         "dest": "cargo/vendor/zvariant_utils-4.2.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/flate2/flate2-1.1.11.crate",
+        "sha256": "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4",
+        "dest": "cargo/vendor/flate2-1.1.11"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4\", \"files\": {}}",
+        "dest": "cargo/vendor/flate2-1.1.11",
         "dest-filename": ".cargo-checksum.json"
     },
     {
