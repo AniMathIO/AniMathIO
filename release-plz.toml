@@ -17,7 +17,10 @@ repo_url = "https://github.com/AniMathIO/AniMathIO"
 # `git cliff` can also run standalone for a dry run.
 changelog_config = "cliff.toml"
 changelog_update = false
-dependencies_update = true
+# Dependencies change only in reviewed Renovate PRs (its lock file maintenance runs
+# weekly). With `true`, the release PR runs `cargo update` and ships versions that
+# renovate.json holds for review: v2.14.4 took gpui-component 1.2 that way.
+dependencies_update = false
 
 # Internal crates are analyzed, but only the canonical artifact creates a tag
 # and GitHub release. Do not set release = false: that removes their histories.
