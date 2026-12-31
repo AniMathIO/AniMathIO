@@ -6398,14 +6398,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/lru/lru-0.19.3.crate",
-        "sha256": "a73e2c2d89a95379363dcc3c623d9775d3b198f7c381291b665d6976a3828b8a",
-        "dest": "cargo/vendor/lru-0.19.3"
+        "url": "https://static.crates.io/crates/lru/lru-0.19.4.crate",
+        "sha256": "ff56637cdfba018759748ea568cb6d057413505ad2bed452026a0fe720576b4d",
+        "dest": "cargo/vendor/lru-0.19.4"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"a73e2c2d89a95379363dcc3c623d9775d3b198f7c381291b665d6976a3828b8a\", \"files\": {}}",
-        "dest": "cargo/vendor/lru-0.19.3",
+        "contents": "{\"package\": \"ff56637cdfba018759748ea568cb6d057413505ad2bed452026a0fe720576b4d\", \"files\": {}}",
+        "dest": "cargo/vendor/lru-0.19.4",
         "dest-filename": ".cargo-checksum.json"
     },
     {
