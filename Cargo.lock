@@ -5618,9 +5618,9 @@ dependencies = [
 
 [[package]]
 name = "lru"
-version = "0.19.3"
+version = "0.19.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a73e2c2d89a95379363dcc3c623d9775d3b198f7c381291b665d6976a3828b8a"
+checksum = "ff56637cdfba018759748ea568cb6d057413505ad2bed452026a0fe720576b4d"
 dependencies = [
  "hashbrown 0.17.2",
 ]
