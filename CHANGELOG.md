@@ -4,6 +4,10 @@ All notable changes to AniMathIO 2.x are documented in this file. It is generate
 from [Conventional Commits](https://www.conventionalcommits.org) by release-plz and
 git-cliff. Changes to 1.x are in the [v1 release notes](https://github.com/AniMathIO/AniMathIO/releases?q=animathio-v1).
 
+## [2.14.5](https://github.com/AniMathIO/AniMathIO/compare/v2.14.4...v2.14.5) - 2027-01-02
+
+
+
 ## [2.14.4](https://github.com/AniMathIO/AniMathIO/compare/v2.14.3...v2.14.4) - 2026-12-31
 
 
